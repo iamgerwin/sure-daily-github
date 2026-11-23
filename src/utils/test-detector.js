@@ -241,7 +241,10 @@ export function killActiveTests() {
 // processes it spawned. Resolves { code, signal, timedOut, output }; never
 // rejects. `signal` names the signal that killed the command (code is then
 // null), so a test run ended by the OOM killer or a crash is not reported as
-// an unexplained failure.
+// an unexplained failure. A timeoutMs that is not a positive number means no
+// time limit, as in runProcess: passed to setTimeout as is, a missing (NaN) or
+// zero delay fires after 1ms, killing the suite at once and reporting it as
+// timed out.
 export function runTestCommand(command, { cwd, env, timeoutMs }) {
   return new Promise((resolve) => {
     let output = '';
@@ -269,10 +272,12 @@ export function runTestCommand(command, { cwd, env, timeoutMs }) {
     child.stdout.on('data', append);
     child.stderr.on('data', append);
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killGroup(child);
-    }, clampTimerMs(timeoutMs));
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+        timedOut = true;
+        killGroup(child);
+      }, clampTimerMs(timeoutMs))
+      : null;
 
     // Once the command itself exits, anything it left running in its group
     // (a backgrounded server or watcher) is an orphan: kill it so it cannot
