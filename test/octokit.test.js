@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createOctokit, getRetryDelayMs, SECONDARY_RATE_LIMIT_DELAY_MS, MAX_RETRY_DELAY_MS, getRequestRetries, getRequestTimeoutMs, isIdempotentRequest, parseRetryAfterMs, graphqlRateLimitError } from '../src/github/octokit.js';
+import { createOctokit, getRetryDelayMs, SECONDARY_RATE_LIMIT_DELAY_MS, MAX_RETRY_DELAY_MS, getRequestRetries, getRequestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS, isIdempotentRequest, parseRetryAfterMs, graphqlRateLimitError } from '../src/github/octokit.js';
 import { MAX_TIMER_MS } from '../src/utils/process.js';
 
 // Serves the queued responses in order, recording each request method
@@ -420,6 +420,24 @@ test('getRequestTimeoutMs caps GITHUB_REQUEST_TIMEOUT_MS at the timer limit', ()
     assert.equal(getRequestTimeoutMs(), 45000);
     process.env.GITHUB_REQUEST_TIMEOUT_MS = '-1';
     assert.equal(getRequestTimeoutMs(), 30000);
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+  }
+});
+
+test('getRequestTimeoutMs keeps the default unless GITHUB_REQUEST_TIMEOUT_MS is whole positive milliseconds', () => {
+  try {
+    // Number() would read these as deadlines of a few milliseconds (or less),
+    // aborting every request before GitHub could answer
+    for (const raw of ['0x10', '1.5', '0.5', '1e1', '+20', '30s', '', '   ', '0', '00']) {
+      process.env.GITHUB_REQUEST_TIMEOUT_MS = raw;
+      assert.equal(getRequestTimeoutMs(), DEFAULT_REQUEST_TIMEOUT_MS, `value ${JSON.stringify(raw)}`);
+    }
+    // Surrounding whitespace from a systemd Environment= or env-file line is ignored
+    process.env.GITHUB_REQUEST_TIMEOUT_MS = ' 45000\n';
+    assert.equal(getRequestTimeoutMs(), 45000);
+    process.env.GITHUB_REQUEST_TIMEOUT_MS = '9'.repeat(400);
+    assert.equal(getRequestTimeoutMs(), MAX_TIMER_MS);
   } finally {
     delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
   }
