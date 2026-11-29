@@ -112,7 +112,10 @@ export function targetLifecycle(pr) {
   if (isConflicted(pr)) {
     return {
       label: 'sdg:conflict',
-      why: `merge conflicts with \`${pr.baseRefName}\``,
+      // The base branch name is not ours to write: one like `claude/...` or
+      // `fix/@bob` fails the sticky's text policy, which escalates the PR for
+      // good and trips the breaker. GitHub already shows the base branch.
+      why: 'merge conflicts with the base branch',
       next: 'resolve the conflicts (the automatic resolver ships in a later release)'
     };
   }

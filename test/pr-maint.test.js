@@ -11,7 +11,7 @@ import { PrMaintGitHub, normalizePullRequest } from '../src/github/pr-labels.js'
 import { PrMaintLedger } from '../src/utils/pr-maint-ledger.js';
 import { acquireRunLock } from '../src/utils/run-lock.js';
 import { PR_MAINT_DEFAULTS } from '../src/config/loader.js';
-import { MARKERS, MERGE_POLICY_CONTEXT, NEEDS_HUMAN, PAUSED, NEEDS_HUMAN_WINDOW_MS, MAX_TEXT_BYTES } from '../src/core/policy.js';
+import { MARKERS, MERGE_POLICY_CONTEXT, NEEDS_HUMAN, PAUSED, NEEDS_HUMAN_WINDOW_MS, MAX_TEXT_BYTES, check } from '../src/core/policy.js';
 
 const OWNER = 'iamgerwin';
 const NOW = Date.UTC(2026, 9, 17, 12);
@@ -60,6 +60,19 @@ test('decide: CONFLICTING moves a PR to sdg:conflict, removing the old lifecycle
   assert.deepEqual(labelOps(row), ['-sdg:waiting', '+sdg:conflict']);
   assert.equal(row.lifecycle, 'sdg:conflict');
   assert.equal(row.blocker, 'merge conflicts');
+});
+
+test('decide: a conflict sticky passes the text policy whatever the base branch is named', () => {
+  for (const base of ['claude/stacked-base', 'anthropic-sync', 'fix/@bob', 'co-authored-by', 'ghp_x', 'a`b']) {
+    const [row] = only([pr(2, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY', baseRefName: base })]);
+    assert.equal(row.why, 'merge conflicts with the base branch', base);
+    const sticky = row.actions.find(a => a.type === 'comment.upsert');
+    assert.ok(sticky, base);
+    assert.equal(sticky.payload.body.includes(base), false, base);
+    const fresh = pr(2, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY', baseRefName: base });
+    const ctx = { mode: 'act', owner: OWNER, authors: [OWNER], caps: { writesPerPrPerTick: 20, writesPerHour: 200 }, writes: { pr: 0, hour: 0 }, now: NOW };
+    assert.deepEqual(check(sticky, fresh, ctx), { allowed: true }, base);
+  }
 });
 
 test('decide: a DIRTY merge state counts as a conflict', () => {
