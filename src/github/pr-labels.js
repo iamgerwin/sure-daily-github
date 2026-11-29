@@ -43,7 +43,7 @@ const SNAPSHOT_QUERY = `
           mergeable
           mergeStateStatus
           author { login }
-          labels(first: 50) { nodes { name } }
+          labels(first: 100) { totalCount nodes { name } }
           reviewThreads(first: 100) {
             totalCount
             nodes {
@@ -180,6 +180,14 @@ export function unreadCount(connection) {
   return reviewThreadCount(connection) - (connection?.nodes?.length || 0);
 }
 
+// False when the PR carries more labels than the snapshot read, so a label past
+// them (automation-paused, needs-human, a lifecycle label) may be unseen. A
+// response without totalCount is complete.
+export function labelsComplete(connection) {
+  const total = connection?.totalCount;
+  return !(Number.isInteger(total) && total > (connection?.nodes || []).length);
+}
+
 export function normalizePullRequest(node) {
   const connection = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
   const contexts = connection?.nodes || [];
@@ -194,6 +202,7 @@ export function normalizePullRequest(node) {
     mergeStateStatus: node.mergeStateStatus,
     author: node.author?.login || null,
     labels: (node.labels?.nodes || []).map(l => l.name),
+    labelsComplete: labelsComplete(node.labels),
     reviewThreads: (node.reviewThreads?.nodes || []).map(t => ({
       id: t.id,
       isResolved: Boolean(t.isResolved),
