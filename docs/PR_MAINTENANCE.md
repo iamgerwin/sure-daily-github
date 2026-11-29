@@ -87,7 +87,7 @@ dashboard handler. Shadow mode also never creates labels, and never re-reads PRs
 ```
 
 **Fingerprint.** A PR is only decided again when
-`sha1(headSha, mergeable, mergeStateStatus, checks, thread ids + last comment ids, review ids, labels − managed labels)`
+`sha1(headSha, base branch, mergeable, mergeStateStatus, checks, thread ids + last comment ids, review ids, labels − managed labels)`
 changes, the mode changes, or its managed labels differ from what the ledger recorded after our own last writes (so a
 managed label someone else added or removed is reconciled). `checks` is computed from the check contexts *without*
 `sdg/merge-policy`, and the sticky comment isn't part of the snapshot, so none of our own writes wake a PR. `checks` is
