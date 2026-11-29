@@ -91,6 +91,18 @@ test('decide: automation-paused PRs are skipped with no actions at all', () => {
   assert.deepEqual(row.actions, []);
 });
 
+test('decide: a PR with more labels than the snapshot read is skipped with no actions', () => {
+  // A conflicting PR would otherwise get sdg:conflict, even if a label past
+  // the ones read is automation-paused or another lifecycle label
+  const [row] = only([pr(9, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY', labelsComplete: false })]);
+  assert.equal(row.skip, 'labels');
+  assert.deepEqual(row.actions, []);
+  assert.match(row.blocker, /more labels than pr-maint reads/);
+  // A paused PR still reports the kill switch first
+  const [paused] = only([pr(10, { labels: [PAUSED], labelsComplete: false })]);
+  assert.equal(paused.skip, 'paused');
+});
+
 test('decide: fork and non-allowlisted PRs are skipped', () => {
   const rows = only([pr(7, { isCrossRepository: true }), pr(8, { author: 'stranger' })]);
   assert.deepEqual(rows.map(r => [r.number, r.skip, r.actions.length]), [[7, 'fork', 0], [8, 'author', 0]]);

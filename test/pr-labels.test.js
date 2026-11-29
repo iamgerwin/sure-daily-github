@@ -251,6 +251,28 @@ test('fetchSnapshot normalizes every page and detects a paused dashboard', async
   assert.deepEqual(calls.map(c => c.params.cursor), [null, 'c1']);
 });
 
+test('fetchSnapshot reads up to 100 labels and flags a PR with more as incomplete', async () => {
+  const labels = (count, totalCount) => ({ totalCount, nodes: Array.from({ length: count }, (_, i) => ({ name: `l-${i}` })) });
+  const node = (number, connection) => ({
+    number, headRefOid: 'a'.repeat(40), mergeable: 'MERGEABLE', author: { login: OWNER }, labels: connection
+  });
+  const { github, calls } = await client({
+    graphql: () => ({
+      repository: {
+        pausedIssues: { nodes: [] },
+        pullRequests: {
+          nodes: [node(1, labels(100, 101)), node(2, labels(100, 100)), node(3, { nodes: [{ name: 'babysit' }] })],
+          pageInfo: { hasNextPage: false, endCursor: null }
+        }
+      }
+    })
+  });
+  const snapshot = await github.fetchSnapshot(OWNER, 'demo');
+  assert.match(calls[0].query, /labels\(first: 100\) \{ totalCount nodes \{ name \} \}/);
+  assert.deepEqual(snapshot.prs.map(p => p.labelsComplete), [false, true, true]);
+  assert.equal(snapshot.prs[0].labels.length, 100);
+});
+
 test('fetchSnapshot reads the check context count and fails closed past the 100 it reads', async () => {
   const passing = Array.from({ length: 100 }, (_, i) => ({ __typename: 'CheckRun', name: `job-${i}`, status: 'COMPLETED', conclusion: 'SUCCESS' }));
   const node = (number, contexts) => ({

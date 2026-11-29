@@ -135,6 +135,7 @@ Transitions in this release:
 ```
 [automation-paused] on the PR                  ⇒ skipped, no actions
 fork head branch / author not in prMaint.authors ⇒ skipped
+more than 100 labels on the PR                 ⇒ skipped (a label past the 100 read could be the kill switch)
 mergeable CONFLICTING or mergeState DIRTY      ⇒ sdg:conflict (other lifecycle labels removed first)
 sdg:conflict, no longer conflicting (a push)   ⇒ sdg:waiting
 no lifecycle label, not conflicting            ⇒ sdg:waiting
