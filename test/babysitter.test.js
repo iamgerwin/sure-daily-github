@@ -521,6 +521,23 @@ test('dry run triages and reports planned actions without pushing, replying, or 
   assert.equal(remote.remote('rev-parse', 'refs/heads/feature'), remote.headSha);
 });
 
+test('general.dryRun in the config makes a scan started without options a dry run', async (t) => {
+  const state = useTmpState(t);
+  const remote = setupRemote();
+  const { client, calls } = stubClient({ pulls: { 7: pull(remote.headSha) }, reviewComments: [inlineAlice], issueComments: [bobComment] });
+  const { engine, calls: engineCalls } = stubEngine({ actions: { 'review_comment:11': 'fix' } });
+
+  // The scheduler calls execute(config) with no options
+  const result = await babysitter(remote, client, engine).execute({ ...makeConfig(), general: { dryRun: true } });
+  assert.equal(result.dryRun, true);
+  assert.deepEqual(result.results[0].planned.map(p => [p.id, p.action]), [['review_comment:11', 'fix']]);
+  assert.equal(engineCalls.implement, 0);
+  assert.equal(calls.replies.length, 0);
+  assert.equal(calls.issueComments.length, 0);
+  assert.equal(fs.existsSync(state.ledgerFile), false);
+  assert.equal(remote.remote('rev-parse', 'refs/heads/feature'), remote.headSha);
+});
+
 test('the temporary clone is removed after each pull request', async (t) => {
   useTmpState(t);
   const remote = setupRemote();

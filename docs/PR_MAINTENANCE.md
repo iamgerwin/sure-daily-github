@@ -36,7 +36,7 @@ The tick is meant to run from cron every 5 minutes on the host that holds the Gi
 | `--repo <owner/repo>` | Restricts the tick to a configured repository (repeatable) |
 | `--pr <N>` | Only PR N gets actions; the dashboard still lists every PR. Needs exactly one `--repo` |
 | `--once` | Runs one tick and exits. This is also the default |
-| `--dry-run` | Decides and prints the planned actions and policy verdicts. Writes nothing: no GitHub writes, no state file, no decisions log |
+| `--dry-run` | Decides and prints the planned actions and policy verdicts. Writes nothing: no GitHub writes, no state file, no decisions log. `general.dryRun: true` has the same effect on an enabled tick |
 
 A tick takes its own lock, `data/pr-maint.lock`, separate from the `run.lock` that `run`, `babysit` and `fix-conflicts`
 share. A tick still running when cron fires again makes the new one exit 0 without doing anything.
