@@ -449,7 +449,10 @@ async function resolveFile(git, cwd, file, info, mergeBase, sourceHunks) {
   }
 
   const resolved = renderResolution(segments, winners, kept);
-  if (hasConflictMarkers(resolved)) {
+  // Only the lines taken from a conflict side can carry a leftover marker; the
+  // text outside the hunks was already in the file (a Markdown heading
+  // underlined with exactly seven "=") and git's --check skips it as well
+  if (kept.some(lines => hasConflictMarkers(lines.join('')))) {
     throw new ManualReviewError(`${file}: conflict markers left after resolution`);
   }
   // Safety net for the union: the merged file must keep at least as many tests
