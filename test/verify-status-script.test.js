@@ -17,13 +17,14 @@ function makeAppDir() {
   return dir;
 }
 
-function run(appDir, env = {}) {
+function run(appDir, env = {}, cwd = undefined) {
   const baseEnv = { ...process.env };
   delete baseEnv.CONFIG_PATH;
   delete baseEnv.SDG_ISSUE_STATE_FILE;
   delete baseEnv.SDG_HEARTBEAT_FILE;
   return execFileSync('bash', [path.join(appDir, 'scripts/verify-status.sh')], {
     encoding: 'utf8',
+    cwd,
     // systemctl and pgrep complaints on hosts without systemd are not under test
     stdio: ['ignore', 'pipe', 'ignore'],
     env: { ...baseEnv, ...env }
@@ -128,4 +129,77 @@ test('verify-status honors SDG_HEARTBEAT_FILE', (t) => {
   const output = run(appDir, { SDG_HEARTBEAT_FILE: heartbeatFile });
 
   assert.match(output, /Last tick: 2026-11-04T02:00:00\.000Z \(0 minutes ago\)/);
+});
+
+// The service loads CONFIG_PATH, SDG_ISSUE_STATE_FILE and SDG_HEARTBEAT_FILE
+// from .env through dotenv; verify-status is run by hand without it, so it must
+// read the same file or it reports moved files as missing
+test('verify-status reads moved paths from the app .env as the service does', (t) => {
+  const appDir = makeAppDir();
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-verify-env-'));
+  t.after(() => {
+    fs.rmSync(appDir, { recursive: true, force: true });
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+  });
+
+  fs.writeFileSync(path.join(elsewhere, 'custom.yaml'), 'schedule:\n  cron: "7 3 * * *"\n');
+  fs.writeFileSync(path.join(elsewhere, 'state.json'),
+    JSON.stringify({ lastDailyReset: '2026-11-02T16:00:00.000Z' }, null, 2));
+  fs.writeFileSync(path.join(elsewhere, 'hb.json'), JSON.stringify({ lastTickAt: '2026-11-04T03:00:00.000Z', pid: 1 }));
+  fs.writeFileSync(path.join(appDir, '.env'), [
+    'GITHUB_TOKEN=ghp_x',
+    '# CONFIG_PATH=/nowhere.yaml',
+    `CONFIG_PATH="${elsewhere}/custom.yaml"`,
+    `export SDG_ISSUE_STATE_FILE='${elsewhere}/state.json'`,
+    `SDG_HEARTBEAT_FILE = ${elsewhere}/hb.json   # off the data volume\r`,
+    ''
+  ].join('\n'));
+
+  const output = run(appDir);
+
+  assert.match(output, /cron: "7 3 \* \* \*"/);
+  assert.match(output, /Last reset: 2026-11-02T16:00:00\.000Z/);
+  assert.match(output, /Last tick: 2026-11-04T03:00:00\.000Z/);
+});
+
+test('verify-status prefers the environment over the app .env', (t) => {
+  const appDir = makeAppDir();
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-verify-envwin-'));
+  t.after(() => {
+    fs.rmSync(appDir, { recursive: true, force: true });
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+  });
+
+  const configFile = path.join(elsewhere, 'env.yaml');
+  fs.writeFileSync(configFile, 'schedule:\n  cron: "9 9 * * *"\n');
+  fs.writeFileSync(path.join(appDir, '.env'), 'CONFIG_PATH=/nowhere/config.yaml\n');
+
+  const output = run(appDir, { CONFIG_PATH: configFile });
+
+  assert.match(output, /cron: "9 9 \* \* \*"/);
+  assert.doesNotMatch(output, /nowhere/);
+});
+
+// .env.example ships CONFIG_PATH=./config/config.yaml; run from any other
+// directory, a cwd-relative lookup reported the config as missing
+test('verify-status resolves relative paths against the app directory, not the caller cwd', (t) => {
+  const appDir = makeAppDir();
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-verify-cwd-'));
+  t.after(() => {
+    fs.rmSync(appDir, { recursive: true, force: true });
+    fs.rmSync(cwd, { recursive: true, force: true });
+  });
+
+  fs.mkdirSync(path.join(appDir, 'custom'));
+  fs.writeFileSync(path.join(appDir, 'config/config.yaml'), 'schedule:\n  cron: "1 2 * * *"\n');
+  fs.writeFileSync(path.join(appDir, 'custom/state.json'),
+    JSON.stringify({ lastDailyReset: '2026-11-03T16:00:00.000Z' }, null, 2));
+  fs.writeFileSync(path.join(appDir, 'custom/hb.json'), JSON.stringify({ lastTickAt: '2026-11-04T04:00:00.000Z', pid: 1 }));
+  fs.writeFileSync(path.join(appDir, '.env'), 'CONFIG_PATH=./config/config.yaml\nSDG_HEARTBEAT_FILE=custom/hb.json\n');
+
+  const output = run(appDir, { SDG_ISSUE_STATE_FILE: 'custom/state.json' }, cwd);
+
+  assert.match(output, /cron: "1 2 \* \* \*"/);
+  assert.match(output, /Last reset: 2026-11-03T16:00:00\.000Z/);
+  assert.match(output, /Last tick: 2026-11-04T04:00:00\.000Z/);
 });
