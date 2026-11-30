@@ -69,8 +69,7 @@ class AdvancedIssueHandler {
     } catch (error) {
       if (error.code !== 'ENOENT') {
         // Keep the unreadable file for inspection instead of silently discarding progress
-        const backup = `${this.stateFile}.corrupt-${Date.now()}`;
-        await fs.copyFile(this.stateFile, backup).catch(() => {});
+        const backup = await this.backupCorruptState();
         logger.error('Failed to load issue state, starting fresh', { error: error.message, backup });
       }
       // Initialize default state
@@ -79,6 +78,26 @@ class AdvancedIssueHandler {
         repositories: {}
       };
     }
+  }
+
+  // Copies the unreadable state file to `<file>.corrupt-<time>` and returns that
+  // path. `status` and dry runs never save, so the corrupt file stays in place
+  // and every later load would add another identical copy (a scheduler left in
+  // dry-run mode, every tick): an existing backup with the same bytes is reused.
+  async backupCorruptState() {
+    const dir = path.dirname(this.stateFile);
+    const prefix = `${path.basename(this.stateFile)}.corrupt-`;
+    const raw = await fs.readFile(this.stateFile).catch(() => null);
+    if (raw) {
+      const names = (await fs.readdir(dir).catch(() => [])).filter(name => name.startsWith(prefix)).sort();
+      for (const name of names) {
+        const existing = await fs.readFile(path.join(dir, name)).catch(() => null);
+        if (existing && existing.equals(raw)) return path.join(dir, name);
+      }
+    }
+    const backup = `${this.stateFile}.corrupt-${Date.now()}`;
+    await fs.copyFile(this.stateFile, backup).catch(() => {});
+    return backup;
   }
 
   // Throws on failure: if progress cannot be persisted, creating more issues
