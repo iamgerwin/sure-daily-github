@@ -34,7 +34,7 @@ The tick is meant to run from cron every 5 minutes on the host that holds the Gi
 |---|---|
 | `--mode shadow\|act\|autonomous` | Overrides `prMaint.mode` for this tick |
 | `--repo <owner/repo>` | Restricts the tick to a configured repository (repeatable) |
-| `--pr <N>` | Only PR N gets actions; the dashboard still lists every PR. Needs exactly one `--repo` |
+| `--pr <N>` | Only PR N gets actions and appears in the output and its counts (which say so when N is not an open pull request); the dashboard still lists every PR. Needs exactly one `--repo` |
 | `--once` | Runs one tick and exits. This is also the default |
 | `--dry-run` | Decides and prints the planned actions and policy verdicts. Writes nothing: no GitHub writes, no state file, no decisions log |
 
