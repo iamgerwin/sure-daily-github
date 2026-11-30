@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { acquireRunLock } from '../src/utils/run-lock.js';
+import { acquireRunLock, runLockFilePath } from '../src/utils/run-lock.js';
 import executor from '../src/core/executor.js';
 
 function useTmpLockFile(t) {
@@ -298,4 +298,64 @@ test('acquireRunLock leaves no moved-aside file after reclaiming a stale lock', 
   assert.equal(result.acquired, true);
   assert.deepEqual(lockDirEntries(filePath), ['run.lock']);
   result.release();
+});
+
+const PROJECT_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+
+function withRunLockEnv(t, value) {
+  const previous = process.env.SDG_RUN_LOCK_FILE;
+  if (value === undefined) delete process.env.SDG_RUN_LOCK_FILE;
+  else process.env.SDG_RUN_LOCK_FILE = value;
+  t.after(() => {
+    if (previous === undefined) delete process.env.SDG_RUN_LOCK_FILE;
+    else process.env.SDG_RUN_LOCK_FILE = previous;
+  });
+}
+
+test('the default run lock file sits under the project root', (t) => {
+  withRunLockEnv(t, undefined);
+  assert.equal(runLockFilePath(), path.join(PROJECT_ROOT, 'data', 'run.lock'));
+});
+
+test('a blank or whitespace-only SDG_RUN_LOCK_FILE keeps the default lock', (t) => {
+  for (const value of ['', '   ', '\t\n']) {
+    withRunLockEnv(t, value);
+    assert.equal(runLockFilePath(), path.join(PROJECT_ROOT, 'data', 'run.lock'), JSON.stringify(value));
+  }
+});
+
+test('an absolute SDG_RUN_LOCK_FILE is used as is, ignoring surrounding whitespace', (t) => {
+  const file = path.join(os.tmpdir(), 'sdg-run.lock');
+  withRunLockEnv(t, `  ${file}\n`);
+  assert.equal(runLockFilePath(), file);
+});
+
+test('a relative SDG_RUN_LOCK_FILE is one lock no matter the working directory', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-lock-rel-'));
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-lock-cwd-'));
+  const lockFile = path.join(dir, 'run.lock');
+  const cwd = process.cwd();
+  t.after(() => {
+    process.chdir(cwd);
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+  });
+  withRunLockEnv(t, path.relative(PROJECT_ROOT, lockFile));
+
+  process.chdir(PROJECT_ROOT);
+  assert.equal(runLockFilePath(), lockFile);
+  const first = acquireRunLock();
+  assert.equal(first.acquired, true);
+  assert.ok(fs.existsSync(lockFile));
+
+  // A second execution started from another directory must see the same lock
+  process.chdir(elsewhere);
+  assert.equal(runLockFilePath(), lockFile);
+  const second = acquireRunLock();
+  assert.equal(second.acquired, false);
+  assert.equal(second.holder.pid, process.pid);
+  assert.equal(fs.readdirSync(elsewhere).length, 0);
+
+  first.release();
+  assert.equal(fs.existsSync(lockFile), false);
 });

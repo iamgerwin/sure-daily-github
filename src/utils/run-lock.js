@@ -4,12 +4,19 @@ import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Anchored to the project root so the service and a manual `cli.js run` share it
-const DEFAULT_LOCK_FILE = path.join(__dirname, '../../data/run.lock');
+const PROJECT_ROOT = path.join(__dirname, '../..');
+const DEFAULT_LOCK_FILE = path.join(PROJECT_ROOT, 'data/run.lock');
 // Fallback for PID reuse: a lock older than this is reclaimed even if its PID is alive
 const DEFAULT_STALE_MS = 2 * 60 * 60 * 1000;
 
-function lockFilePath() {
-  return process.env.SDG_RUN_LOCK_FILE || DEFAULT_LOCK_FILE;
+// A relative override is anchored to the project root like the default:
+// resolved against the working directory, the scheduler service and a manual
+// `cli.js run` started elsewhere would take two different locks and update
+// the state files at the same time. Surrounding whitespace (a systemd
+// Environment= line) is ignored, and a blank value keeps the default.
+export function runLockFilePath() {
+  const text = String(process.env.SDG_RUN_LOCK_FILE ?? '').trim();
+  return text ? path.resolve(PROJECT_ROOT, text) : DEFAULT_LOCK_FILE;
 }
 
 function staleMs() {
@@ -115,7 +122,7 @@ function reclaimStaleLock(filePath, staleRaw) {
 // scheduler service plus a manual `run`) cannot race on the state files.
 // Returns { acquired: true, release } or { acquired: false, holder }.
 // `filePath` selects a separate lock (pr-maint ticks must not wait on `run`).
-export function acquireRunLock({ now = Date.now(), filePath = lockFilePath() } = {}) {
+export function acquireRunLock({ now = Date.now(), filePath = runLockFilePath() } = {}) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
 
   for (let attempt = 0; attempt < 2; attempt++) {
