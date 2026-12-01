@@ -252,3 +252,13 @@ test('runTestCommand kills processes the command left running after it exits', a
 test('tailLines keeps the last lines of output', () => {
   assert.equal(tailLines('a\nb\nc\n', 2), 'b\nc');
 });
+
+test('runTestCommand trims long output to its tail without splitting a surrogate pair', async (t) => {
+  // 32768 two-unit emoji plus one char is 65537 units; a plain 64 KiB tail
+  // would start with the low half of the first emoji
+  const script = "process.stdout.write('\\u{1F600}'.repeat(32768) + 'x')";
+  const result = await runTestCommand(`"${process.execPath}" -e "${script}"`, { cwd: repoDir(t), env: process.env, timeoutMs: 10000 });
+  assert.equal(result.code, 0);
+  assert.equal(result.output.isWellFormed(), true);
+  assert.equal(result.output, '\u{1F600}'.repeat(32767) + 'x');
+});
