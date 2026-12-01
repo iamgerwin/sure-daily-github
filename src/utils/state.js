@@ -6,14 +6,26 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import '../config/env.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_STATE_FILE = path.join(__dirname, '../../data/state.json');
+const PROJECT_ROOT = path.join(__dirname, '../..');
+const DEFAULT_STATE_FILE = path.join(PROJECT_ROOT, 'data/state.json');
+
+// A relative override is anchored to the project root like the default:
+// resolved against the working directory, the scheduler service and a manual
+// `cli.js run` started elsewhere would read two different state files, and the
+// second would repeat every commit and issue the first already counted today.
+// Surrounding whitespace (a systemd Environment= line) is ignored, and a blank
+// value keeps the default.
+export function stateFilePath() {
+  const text = String(process.env.SDG_STATE_FILE ?? '').trim();
+  return text ? path.resolve(PROJECT_ROOT, text) : DEFAULT_STATE_FILE;
+}
 
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const isCount = (value) => Number.isInteger(value) && value >= 0;
 
 export class StateManager {
   constructor(options = {}) {
-    this.filePath = options.filePath || process.env.SDG_STATE_FILE || DEFAULT_STATE_FILE;
+    this.filePath = options.filePath || stateFilePath();
     this.state = this.load();
   }
 

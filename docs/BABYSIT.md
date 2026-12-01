@@ -111,6 +111,10 @@ system**, not by the prompt:
   - the `ssh`, `ext`, and `git` protocols set to `never`, plus
     `GIT_SSH_COMMAND=false`
   - `GH_CONFIG_DIR=/dev/null`
+  - `core.hooksPath=/dev/null`, `core.fsmonitor=false`, and
+    `commit.gpgSign=false`: a hook, fsmonitor command, or `gpg.program` the
+    engine writes into the clone's `.git/` never runs through its own
+    `git commit` or `git status`
 
   So even a command the policy misses finds no git or `gh` credential under
   `HOME`.
@@ -154,9 +158,12 @@ interpreter gap completely requires running the engine in a container.
    stdout is never parsed. A leading byte order mark, or one markdown code
    fence around the whole file (```` ```json ... ``` ````), is removed before
    the file is parsed and validated; this also applies to the implement
-   report. Text outside the fence still makes the file invalid. Each comment gets one action: `fix`, `defer`,
-   `wontfix`, or `note`. Anything the engine changed during triage is
-   discarded.
+   report. Text outside the fence still makes the file invalid. Each comment
+   gets one action: `fix`, `defer`, `wontfix`, or `note`. A comment listed
+   twice with the same action keeps its first entry; a comment listed with
+   different actions (say `wontfix` and `fix`) gets no decision, so neither
+   is acted on and it is charged an attempt like any other undecided
+   comment. Anything the engine changed during triage is discarded.
 5. **Implement** (only if there are `fix` items). The engine applies the
    fixes, adds tests, and commits with conventional messages. If it leaves
    uncommitted edits, babysit commits them as
@@ -260,8 +267,10 @@ change the work tree after the engine is done.
 `data/babysitter-state.json` (override with `SDG_BABYSITTER_STATE_FILE`)
 records each comment, keyed by repository, PR, and comment id. Each entry
 holds its state, the PR head SHA at handling time, the action, the reply id,
-and the commit SHA. Writes are atomic (write, then rename). A corrupt file is
-backed up to `.bak` and the ledger starts fresh.
+and the commit SHA. Writes are atomic (write, then rename). A corrupt or
+unreadable file is copied to `.bak` and the ledger starts fresh; the error
+line says whether that copy was kept or failed (in which case the next save
+replaces the only copy, and already answered comments may be answered again).
 
 | State       | Meaning | Reprocessed? |
 |-------------|---------|--------------|
