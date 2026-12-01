@@ -12,7 +12,7 @@ import { isConflicted, selectRepositories, gateReason } from './conflict-fixer.j
 import {
   LIFECYCLE_LABELS, MANAGED_LABELS, NEEDS_HUMAN, BABYSIT, PAUSED, MARKERS, MERGE_POLICY_CONTEXT,
   NEVER_AUTO_CLEAR, NEEDS_HUMAN_CLEAR_LIMIT, NEEDS_HUMAN_WINDOW_MS, DEFAULT_CAPS, MAX_TEXT_BYTES,
-  CLEAR_CONDITIONS, clearConditionMet, clearsNeedsHuman
+  CLEAR_CONDITIONS, clearConditionMet, clearsNeedsHuman, unsafeTextReason
 } from './policy.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -306,8 +306,12 @@ export function renderDashboard(rows, { mode, configuredMode, breaker = null, ca
   // act mode would do
   lines.push('| PR | State | Next step | Blocker | Pending |', '|---|---|---|---|---|');
   const sorted = [...rows].sort((a, b) => dashboardTier(a) - dashboardTier(b) || a.number - b.number);
-  const omittedLine = (n) => `${n} more pull request${n === 1 ? '' : 's'} not listed (the dashboard is capped)`
-    + (repo ? `: https://github.com/${repo}/pulls` : '.');
+  // The link is the only repository-derived text in the body: one the text
+  // policy would refuse (a repository named "claude-tools") is left out, or
+  // the whole dashboard would be denied and trip the breaker every tick
+  const link = repo ? `https://github.com/${repo}/pulls` : null;
+  const linkSuffix = link && !unsafeTextReason(link) ? `: ${link}` : '.';
+  const omittedLine = (n) => `${n} more pull request${n === 1 ? '' : 's'} not listed (the dashboard is capped)${linkSuffix}`;
   // Room for the footer and the longest possible omitted line
   let used = utf8Bytes([...lines, ...footer].join('\n')) + utf8Bytes(`\n\n${omittedLine(sorted.length)}`);
   let shown = 0;

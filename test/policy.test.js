@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   check, RULES, ACTION_TYPES, MARKERS, MERGE_POLICY_CONTEXT, NEEDS_HUMAN, PAUSED, MAX_TEXT_BYTES,
-  NEEDS_HUMAN_WINDOW_MS, downgradeMode, mentions
+  NEEDS_HUMAN_WINDOW_MS, downgradeMode, mentions, unsafeTextReason
 } from '../src/core/policy.js';
 
 const OWNER = 'iamgerwin';
@@ -305,4 +305,15 @@ test('downgradeMode steps autonomous to act to shadow', () => {
   assert.equal(downgradeMode('autonomous'), 'act');
   assert.equal(downgradeMode('act'), 'shadow');
   assert.equal(downgradeMode('shadow'), 'shadow');
+});
+
+test('unsafeTextReason names the text-safety refusal and passes ordinary text', () => {
+  assert.equal(unsafeTextReason('https://github.com/iamgerwin/claude-tools/pulls'), 'text contains attribution');
+  assert.equal(unsafeTextReason('token ghp_abc123'), 'text contains a secret pattern');
+  assert.equal(unsafeTextReason('https://github.com/iamgerwin/demo/pulls'), null);
+  // The rule and the helper agree
+  const body = `${MARKERS.dashboard}\nhttps://github.com/iamgerwin/claude-tools/pulls`;
+  const verdict = check({ type: 'comment.upsert', scope: 'dashboard', payload: { marker: 'dashboard', body } }, null, { mode: 'act', owner: OWNER });
+  assert.equal(verdict.rule, 'text-safety');
+  assert.equal(verdict.reason, unsafeTextReason(body));
 });

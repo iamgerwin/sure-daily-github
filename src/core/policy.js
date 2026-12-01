@@ -86,6 +86,16 @@ export function actionText(action) {
   return null;
 }
 
+// Why the text-safety rule would refuse this text, or null when it passes.
+// Exported so renderers can leave out repository-derived text (an owner or
+// repository name such as "claude-tools") instead of writing a body the rule
+// denies as impossible, which trips the breaker on every tick.
+export function unsafeTextReason(text) {
+  if (ATTRIBUTION_PATTERN.test(text)) return 'text contains attribution';
+  if (SECRET_PATTERN.test(text)) return 'text contains a secret pattern';
+  return null;
+}
+
 export function mentions(text) {
   return [...String(text).matchAll(MENTION_PATTERN)].map(match => match[2]);
 }
@@ -152,10 +162,7 @@ export const RULES = [
     kind: 'impossible',
     check: (action) => {
       const text = actionText(action);
-      if (text === null) return null;
-      if (ATTRIBUTION_PATTERN.test(text)) return 'text contains attribution';
-      if (SECRET_PATTERN.test(text)) return 'text contains a secret pattern';
-      return null;
+      return text === null ? null : unsafeTextReason(text);
     }
   },
   {

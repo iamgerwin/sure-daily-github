@@ -11,7 +11,7 @@ import { PrMaintGitHub, normalizePullRequest } from '../src/github/pr-labels.js'
 import { PrMaintLedger } from '../src/utils/pr-maint-ledger.js';
 import { acquireRunLock } from '../src/utils/run-lock.js';
 import { PR_MAINT_DEFAULTS } from '../src/config/loader.js';
-import { MARKERS, MERGE_POLICY_CONTEXT, NEEDS_HUMAN, PAUSED, NEEDS_HUMAN_WINDOW_MS, MAX_TEXT_BYTES } from '../src/core/policy.js';
+import { MARKERS, MERGE_POLICY_CONTEXT, NEEDS_HUMAN, PAUSED, NEEDS_HUMAN_WINDOW_MS, MAX_TEXT_BYTES, check } from '../src/core/policy.js';
 
 const OWNER = 'iamgerwin';
 const NOW = Date.UTC(2026, 9, 17, 12);
@@ -581,7 +581,7 @@ test('dry run works while prMaint is disabled; a real tick does not', async (t) 
 test('repositories outside the conflictFixer allowlist are never read or written', async (t) => {
   const files = tmpFiles(t);
   const fake = fakeGitHub({ prs: OPEN_PRS() });
-  const result = await makeRunner(fake, files).execute(makeConfig({ mode: 'act' }, {
+  const result = await makeRunner(fake, files).execute(makeConfig({}, {
     conflictFixer: { mode: 'allowlist', allowlist: [], denylist: [] }
   }));
   assert.deepEqual(result.results.map(r => [r.skipped, r.reason]), [[true, 'not-allowlisted']]);
@@ -857,6 +857,34 @@ test('shadow tick with many open PRs still publishes the dashboard within the te
   const body = fake.state.issues[0].body;
   assert.ok(Buffer.byteLength(body, 'utf8') <= MAX_TEXT_BYTES);
   assert.match(body, /more pull requests not listed/);
+});
+
+test('renderDashboard leaves out an overflow link the text policy would refuse', () => {
+  const rows = Array.from({ length: 120 }, (_, i) => ({ number: i + 1, lifecycle: 'sdg:waiting', next: 'waiting' }));
+  for (const repo of ['iamgerwin/claude-tools', 'Anthropic/sdk', 'iamgerwin/ghp_mirror']) {
+    const body = renderDashboard(rows, { mode: 'act', configuredMode: 'act', now: NOW, repo });
+    assert.match(body, /more pull requests not listed \(the dashboard is capped\)\.\n/, repo);
+    assert.ok(!body.includes(repo), `${repo} is not written into the body`);
+    const verdict = check({ type: 'comment.upsert', scope: 'dashboard', payload: { marker: 'dashboard', body } }, null, { mode: 'act', owner: OWNER });
+    assert.deepEqual(verdict, { allowed: true }, repo);
+  }
+  // An ordinary name keeps its link
+  const plain = renderDashboard(rows, { mode: 'act', configuredMode: 'act', now: NOW, repo: 'iamgerwin/claudette' });
+  assert.match(plain, /: https:\/\/github\.com\/iamgerwin\/claudette\/pulls/);
+});
+
+test('a tick on a repository whose name the text policy refuses publishes the overflowing dashboard without tripping the breaker', async (t) => {
+  const files = tmpFiles(t);
+  const fake = fakeGitHub({ prs: Array.from({ length: 120 }, (_, i) => ({ number: i + 1, headRefOid: sha('a') })) });
+  const result = await makeRunner(fake, files).execute(makeConfig({}, {
+    repositories: [{ owner: OWNER, repo: 'claude-tools', enabled: true, conflictFixer: null }],
+    conflictFixer: { mode: 'allowlist', allowlist: [`${OWNER}/claude-tools`], denylist: [] }
+  }));
+  assert.equal(result.results[0].dashboard, 'done');
+  assert.equal(getPrMaintExitCode(result), 0);
+  const state = JSON.parse(fs.readFileSync(files.ledger, 'utf8'));
+  assert.equal(state.breaker, null);
+  assert.match(fake.state.issues[0].body, /more pull requests not listed \(the dashboard is capped\)\./);
 });
 
 test('a dashboard the policy refuses is surfaced: failed tick, error log, decisions record', async (t) => {
