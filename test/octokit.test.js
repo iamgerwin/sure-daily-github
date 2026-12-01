@@ -443,6 +443,32 @@ test('getRequestTimeoutMs keeps the default unless GITHUB_REQUEST_TIMEOUT_MS is 
   }
 });
 
+test('getRequestTimeoutMs never returns a fractional delay for a fractional GITHUB_REQUEST_TIMEOUT_MS', () => {
+  process.env.GITHUB_REQUEST_TIMEOUT_MS = '1500.7';
+  try {
+    // Whole milliseconds only: a fractional value keeps the default rather than
+    // reaching AbortSignal.timeout, which throws a RangeError for it
+    assert.ok(Number.isInteger(getRequestTimeoutMs()));
+    assert.equal(getRequestTimeoutMs(), DEFAULT_REQUEST_TIMEOUT_MS);
+    process.env.GITHUB_REQUEST_TIMEOUT_MS = '0.5';
+    assert.equal(getRequestTimeoutMs(), 30000);
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+  }
+});
+
+test('a fractional GITHUB_REQUEST_TIMEOUT_MS does not fail every request', async () => {
+  process.env.GITHUB_REQUEST_TIMEOUT_MS = '30000.5';
+  const srv = await startServer([{ status: 200 }]);
+  try {
+    const { data } = await srv.octokit.request('GET /user');
+    assert.equal(data.login, 'me');
+  } finally {
+    srv.close();
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+  }
+});
+
 test('a very long GITHUB_REQUEST_TIMEOUT_MS does not abort requests at once', async () => {
   process.env.GITHUB_REQUEST_TIMEOUT_MS = '9999999999';
   const srv = await startServer([{ status: 200 }]);

@@ -18,7 +18,9 @@ const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD']);
 // would abort every request at once. Whole milliseconds only, ignoring
 // surrounding whitespace, as GITHUB_REQUEST_RETRIES: Number() reads "0x10" as
 // 16 and "1.5" as 1.5, a deadline that aborts every request before GitHub
-// answers, so any other form keeps the default.
+// answers, so any other form keeps the default. This also keeps fractional
+// delays away from AbortSignal.timeout, which throws a RangeError for them and
+// would fail every GitHub request.
 export function getRequestTimeoutMs() {
   const text = String(process.env.GITHUB_REQUEST_TIMEOUT_MS ?? '').trim();
   const value = Number(text);
