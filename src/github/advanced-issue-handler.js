@@ -10,7 +10,17 @@ import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Anchored to the project root (like StateManager) so it does not depend on cwd
-const DEFAULT_STATE_FILE = path.join(__dirname, '../../data/issue-state.json');
+const PROJECT_ROOT = path.join(__dirname, '../..');
+const DEFAULT_STATE_FILE = path.join(PROJECT_ROOT, 'data/issue-state.json');
+
+// A relative SDG_ISSUE_STATE_FILE is anchored to the project root too, so a
+// run started from another directory still sees today's issue counts and
+// pending intervals instead of starting a fresh file and creating them again.
+// Surrounding whitespace is ignored, and a blank value keeps the default.
+export function issueStateFilePath() {
+  const text = String(process.env.SDG_ISSUE_STATE_FILE ?? '').trim();
+  return text ? path.resolve(PROJECT_ROOT, text) : DEFAULT_STATE_FILE;
+}
 
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const isCount = (value) => Number.isInteger(value) && value >= 0;
@@ -37,7 +47,7 @@ class AdvancedIssueHandler {
   constructor(token) {
     this.token = token;
     this.client = null;
-    this.stateFile = process.env.SDG_ISSUE_STATE_FILE || DEFAULT_STATE_FILE;
+    this.stateFile = issueStateFilePath();
     // Persists the round-robin cursor shared with the simple issue handler
     this.cursorStore = stateManager;
   }
