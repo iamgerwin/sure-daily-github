@@ -1,11 +1,14 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { clampTimerMs } from './process.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Anchored to the project root so the service and a manual `cli.js run` share it
 const DEFAULT_LOCK_FILE = path.join(__dirname, '../../data/run.lock');
-// Fallback for PID reuse: a lock older than this is reclaimed even if its PID is alive
+// Fallback for PID reuse: a lock older than this is reclaimed even if its PID is
+// alive. A live holder refreshes its start time (see startRefresh), so only a
+// lock nobody refreshes, one left behind under a reused PID, gets this old.
 const DEFAULT_STALE_MS = 2 * 60 * 60 * 1000;
 
 function lockFilePath() {
@@ -123,7 +126,15 @@ export function acquireRunLock({ now = Date.now(), filePath = lockFilePath() } =
       const contents = JSON.stringify({ pid: process.pid, startedAt: now });
       createLockFile(filePath, contents);
       heldLocks.set(filePath, contents);
-      return { acquired: true, release: () => releaseRunLock(filePath, contents) };
+      const held = { contents };
+      const stopRefresh = startRefresh(filePath, held);
+      return {
+        acquired: true,
+        release: () => {
+          stopRefresh();
+          releaseRunLock(filePath, held.contents);
+        }
+      };
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
     }
@@ -134,6 +145,46 @@ export function acquireRunLock({ now = Date.now(), filePath = lockFilePath() } =
       return { acquired: false, holder };
     }
     reclaimStaleLock(filePath, raw);
+  }
+}
+
+// A run that outlasts the stale age (a babysit scan of several PRs, a long
+// test gate) would otherwise have its live lock reclaimed by the next tick or
+// a manual run, and both would update the state files at once. While held,
+// the lock's start time is rewritten every quarter of the stale age, so its
+// age never reaches the limit. Only a lock still holding this acquisition's
+// contents is refreshed; one that was released or reclaimed stops the timer.
+// The timer is unref'd so it never keeps the process alive.
+function startRefresh(filePath, held) {
+  const timer = setInterval(() => {
+    const next = refreshLock(filePath, held.contents);
+    if (next === null) {
+      clearInterval(timer);
+      return;
+    }
+    if (heldLocks.get(filePath) === held.contents) heldLocks.set(filePath, next);
+    held.contents = next;
+  }, clampTimerMs(Math.max(10, Math.floor(staleMs() / 4))));
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
+// Replaces the lock with a fresh start time through a temp file and rename, so
+// a reader never sees it partly written. Returns the new contents, the current
+// ones when the rewrite failed (a full disk; the next tick tries again), or
+// null when the lock is no longer ours. Never throws: it runs from a timer,
+// where an exception would crash the process.
+function refreshLock(filePath, current) {
+  if (readRaw(filePath) !== current) return null;
+  const next = JSON.stringify({ pid: process.pid, startedAt: Date.now() });
+  const tmpFile = `${filePath}.${process.pid}.${Date.now()}.refresh.tmp`;
+  try {
+    fs.writeFileSync(tmpFile, next, { flag: 'wx' });
+    fs.renameSync(tmpFile, filePath);
+    return next;
+  } catch (_) {
+    try { fs.rmSync(tmpFile, { force: true }); } catch (_) {}
+    return current;
   }
 }
 
