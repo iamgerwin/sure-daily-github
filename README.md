@@ -348,7 +348,7 @@ node src/cli.js run --dry-run
 
 Every GitHub API call goes through a shared retry layer (`src/github/octokit.js`):
 
-- Rate-limited requests (HTTP 429, a 403 with `retry-after` or `x-ratelimit-remaining: 0`, a secondary rate limit, or a GraphQL `RATE_LIMITED` error) are retried for any method, after the wait GitHub asks for (`retry-after`, or `x-ratelimit-reset` once the primary limit is spent). A secondary rate limit without either header waits at least 60 seconds.
+- Rate-limited requests (HTTP 429, a 403 with `retry-after` or `x-ratelimit-remaining: 0`, a secondary rate limit, or a GraphQL `RATE_LIMITED` error) are retried for any method, after the wait GitHub asks for (`retry-after`, or `x-ratelimit-reset` once the primary limit is spent). A rate-limited response without either header (a secondary rate limit, a bare 429, or a GraphQL `RATE_LIMITED` error) waits at least 60 seconds, as GitHub asks.
 - A required wait longer than 60 seconds is not slept through: the request fails and the run reports it, so a spent hourly quota cannot stall a scheduled execution.
 - Server errors (5xx), network failures and timeouts are retried with exponential backoff (1s, 2s, ...) only for reads (`GET`, `HEAD` and read-only GraphQL queries); a create that may already have been applied is never repeated.
 - `GITHUB_REQUEST_RETRIES` sets how many retries follow the first attempt (a whole number, default `2`; `0` disables them, and a blank or non-numeric value keeps the default) and `GITHUB_REQUEST_TIMEOUT_MS` aborts each attempt after that many milliseconds (default `30000`).
