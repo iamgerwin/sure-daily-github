@@ -24,7 +24,7 @@ const dashboard = () => ({
   payload: { marker: 'dashboard', body: `${MARKERS.dashboard}\nok` }
 });
 
-function setup(t, { mode = 'act', policy, fresh, caps, dryRun = false } = {}) {
+function setup(t, { mode = 'act', policy, fresh, caps, dryRun = false, decisionsMaxBytes } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-pr-maint-exec-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const calls = [];
@@ -46,13 +46,14 @@ function setup(t, { mode = 'act', policy, fresh, caps, dryRun = false } = {}) {
     dryRun,
     now: () => NOW,
     decisionsFile: path.join(dir, 'decisions.jsonl'),
+    ...(decisionsMaxBytes ? { decisionsMaxBytes } : {}),
     ...(policy ? { policy } : {})
   });
   const decisions = () => {
     const file = path.join(dir, 'decisions.jsonl');
     return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
   };
-  return { executor, calls, state, decisions };
+  return { executor, calls, state, decisions, dir };
 }
 
 test('shadow executor writes only the dashboard, even when the policy allows everything', async (t) => {
@@ -191,6 +192,38 @@ test('a dry run evaluates and simulates but writes nothing, not even the decisio
   assert.deepEqual(calls, []);
   assert.deepEqual(decisions(), []);
   assert.equal(executor.decisions.length, 1);
+});
+
+test('a decisions log that reached its size limit moves to .1 and a fresh log starts', async (t) => {
+  const { executor, decisions, dir } = setup(t, { decisionsMaxBytes: 64 });
+  const file = path.join(dir, 'decisions.jsonl');
+  fs.writeFileSync(`${file}.1`, 'oldest\n');
+  fs.writeFileSync(file, `${'x'.repeat(64)}\n`);
+  await executor.run(labelAdd('sdg:waiting'), { snapshotPr: snapshotPr() });
+  assert.equal(fs.readFileSync(`${file}.1`, 'utf8'), `${'x'.repeat(64)}\n`);
+  assert.deepEqual(decisions().map(d => [d.type, d.verdict]), [['label.add', 'allow']]);
+});
+
+test('a decisions log under its size limit keeps growing in place', async (t) => {
+  const { executor, decisions, dir } = setup(t, { decisionsMaxBytes: 1024 * 1024 });
+  await executor.run(labelAdd('sdg:waiting'), { snapshotPr: snapshotPr() });
+  await executor.run(labelAdd('sdg:ready', 8), { snapshotPr: snapshotPr({ number: 8 }) });
+  assert.equal(decisions().length, 2);
+  assert.equal(fs.existsSync(path.join(dir, 'decisions.jsonl.1')), false);
+});
+
+test('a decisions log that cannot be rotated still gets the decision', async (t) => {
+  const { executor, decisions, dir } = setup(t, { decisionsMaxBytes: 8 });
+  const file = path.join(dir, 'decisions.jsonl');
+  fs.writeFileSync(file, `${JSON.stringify({ old: true })}\n`);
+  // A directory at <file>.1 makes the rename fail
+  fs.mkdirSync(`${file}.1`);
+  fs.writeFileSync(path.join(`${file}.1`, 'keep'), '');
+  await executor.run(labelAdd('sdg:waiting'), { snapshotPr: snapshotPr() });
+  const lines = decisions();
+  assert.equal(lines.length, 2);
+  assert.deepEqual(lines[0], { old: true });
+  assert.equal(lines[1].type, 'label.add');
 });
 
 test('status posts reach their handler with the pinned head', async (t) => {
