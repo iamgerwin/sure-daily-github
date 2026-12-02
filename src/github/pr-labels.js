@@ -119,6 +119,13 @@ const sameLogin = (a, b) => typeof a === 'string' && typeof b === 'string' && a.
 // A deleted issue answers 410 Gone, a missing one 404
 const isGone = (error) => error.status === 404 || error.status === 410;
 
+// The issue or pull request number an issue comment belongs to, read from its
+// issue_url (".../issues/<number>"); null when the URL is missing or malformed
+export function commentIssueNumber(comment) {
+  const match = /\/issues\/(\d+)$/.exec(String(comment?.issue_url ?? ''));
+  return match ? Number(match[1]) : null;
+}
+
 // REST mergeability in the GraphQL vocabulary; null (not computed yet) is UNKNOWN
 export function restMergeable(data) {
   const mergeable = data.mergeable === true ? 'MERGEABLE' : data.mergeable === false ? 'CONFLICTING' : 'UNKNOWN';
@@ -284,13 +291,17 @@ export class PrMaintGitHub {
     return String(item?.body || '').includes(marker) && sameLogin(item?.user?.login, this.login);
   }
 
-  // One sticky comment per PR, edited only when its body changed
+  // One sticky comment per PR, edited only when its body changed. The cached
+  // id comes from the ledger, not GitHub: comment ids are repository-wide, so
+  // a stale or mismatched entry could name our sticky on another pull request,
+  // and editing it would overwrite that PR's status. It is used only when the
+  // comment is on this pull request; otherwise the comments are listed.
   async upsertSticky(owner, repo, number, body, { commentId = null } = {}) {
     let existing = null;
     if (commentId) {
       try {
         const { data } = await this.octokit.rest.issues.getComment({ owner, repo, comment_id: commentId });
-        if (this.isOurs(data, MARKERS.status)) existing = data;
+        if (this.isOurs(data, MARKERS.status) && commentIssueNumber(data) === Number(number)) existing = data;
       } catch (error) {
         if (error.status !== 404) throw error;
       }

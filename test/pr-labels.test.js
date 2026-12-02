@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PrMaintGitHub, LABEL_DEFINITIONS, DASHBOARD_TITLE, rollupState, mergePolicyState, contextsState } from '../src/github/pr-labels.js';
+import { PrMaintGitHub, LABEL_DEFINITIONS, DASHBOARD_TITLE, rollupState, mergePolicyState, contextsState, commentIssueNumber } from '../src/github/pr-labels.js';
 import { MARKERS, MERGE_POLICY_CONTEXT, PAUSED } from '../src/core/policy.js';
 
 const OWNER = 'iamgerwin';
@@ -181,9 +181,54 @@ test('upsertSticky ignores a marker pasted by someone else', async () => {
 
 test('upsertSticky uses the cached comment id without listing comments', async () => {
   const body = `${MARKERS.status}\nsame`;
-  const { github, calls } = await client({ getComment: () => ({ data: { id: 4, body, user: { login: OWNER } } }) });
+  const { github, calls } = await client({
+    getComment: () => ({ data: { id: 4, body, user: { login: OWNER }, issue_url: `https://api.github.com/repos/${OWNER}/demo/issues/1` } })
+  });
   assert.deepEqual(await github.upsertSticky(OWNER, 'demo', 1, body, { commentId: 4 }), { written: 0, id: 4 });
   assert.deepEqual(names(calls), ['getComment']);
+});
+
+test('upsertSticky does not edit a cached sticky that is on another pull request', async () => {
+  const other = { id: 4, body: `${MARKERS.status}\nPR 2 status`, user: { login: OWNER }, issue_url: `https://api.github.com/repos/${OWNER}/demo/issues/2` };
+  const { github, calls } = await client({ getComment: () => ({ data: other }) });
+  const body = `${MARKERS.status}\nPR 1 status`;
+  assert.deepEqual(await github.upsertSticky(OWNER, 'demo', 1, body, { commentId: 4 }), { written: 1, id: 5 });
+  assert.deepEqual(names(calls), ['getComment', 'listComments', 'createComment']);
+  assert.equal(calls[2].params.issue_number, 1);
+  assert.equal(other.body, `${MARKERS.status}\nPR 2 status`);
+});
+
+test('upsertSticky falls back to listing when the cached comment is gone, foreign, or has no issue_url', async () => {
+  const sticky = { id: 9, body: `${MARKERS.status}\nold`, user: { login: OWNER }, issue_url: `https://api.github.com/repos/${OWNER}/demo/issues/1` };
+  let respond;
+  const { github, calls } = await client({ getComment: () => respond(), listComments: () => ({ data: [sticky] }) });
+  const body = `${MARKERS.status}\nnew`;
+  for (const cached of [
+    () => { throw Object.assign(new Error('Not Found'), { status: 404 }); },
+    () => ({ data: { ...sticky, id: 4, user: { login: 'mallory' } } }),
+    () => ({ data: { ...sticky, id: 4, issue_url: undefined } })
+  ]) {
+    respond = cached;
+    calls.length = 0;
+    assert.deepEqual(await github.upsertSticky(OWNER, 'demo', 1, body, { commentId: 4 }), { written: 1, id: 9 });
+    assert.deepEqual(names(calls), ['getComment', 'listComments', 'updateComment']);
+    assert.equal(calls[2].params.comment_id, 9);
+  }
+});
+
+test('upsertSticky and removeLabel rethrow errors other than not found', async () => {
+  const boom = () => { throw Object.assign(new Error('boom'), { status: 500 }); };
+  const { github, calls } = await client({ getComment: boom, removeLabel: boom });
+  await assert.rejects(github.upsertSticky(OWNER, 'demo', 1, `${MARKERS.status}\nx`, { commentId: 4 }), /boom/);
+  assert.deepEqual(names(calls), ['getComment']);
+  await assert.rejects(github.removeLabel(OWNER, 'demo', 1, 'sdg:waiting'), /boom/);
+});
+
+test('commentIssueNumber reads the number from the issue_url', () => {
+  assert.equal(commentIssueNumber({ issue_url: 'https://api.github.com/repos/o/r/issues/42' }), 42);
+  assert.equal(commentIssueNumber({ issue_url: 'https://api.github.com/repos/o/r/issues/42/extra' }), null);
+  assert.equal(commentIssueNumber({}), null);
+  assert.equal(commentIssueNumber(null), null);
 });
 
 test('upsertDashboard creates and pins the issue once, then edits only on change', async () => {
