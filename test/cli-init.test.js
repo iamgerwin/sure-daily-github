@@ -26,6 +26,8 @@ test('init writes to CONFIG_PATH, not config/ under the working directory', () =
   assert.equal(result.status, 0, result.stderr);
   assert.ok(fs.existsSync(configFile));
   assert.equal(fs.existsSync(path.join(cwd, 'config')), false);
+  // Without --config, start reads the same default path, so npm start applies
+  assert.match(result.stdout, /then: npm start\n/);
 
   // The other commands find it through the same path
   const validate = runCli(['validate'], { cwd, env: { CONFIG_PATH: configFile } });
@@ -40,6 +42,9 @@ test('init --config writes there and refuses to overwrite an existing file', () 
   const first = runCli(['init', '--config', configFile], { cwd: dir });
   assert.equal(first.status, 0, first.stderr);
   assert.match(first.stdout, new RegExp(`run --dry-run --config ${configFile}`));
+  // `npm start` would read the default config path, not the file just written
+  assert.match(first.stdout, new RegExp(`then: node src/cli\\.js start --config ${configFile}\\n`));
+  assert.doesNotMatch(first.stdout, /npm start/);
 
   fs.writeFileSync(configFile, 'keep: me\n');
   const second = runCli(['init', '--config', configFile], { cwd: dir });

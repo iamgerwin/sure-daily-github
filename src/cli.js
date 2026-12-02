@@ -490,7 +490,9 @@ contentTemplate:
       console.log(`1. Edit ${configPath} with your settings`);
       console.log('2. Set GITHUB_TOKEN in .env file');
       console.log(`3. Try it: node src/cli.js run --dry-run${configFlag}`);
-      console.log('4. To run on a schedule, set schedule.enabled: true, then: npm start');
+      // `npm start` reads the default config path, not a file written elsewhere
+      const startCommand = options.config ? `node src/cli.js start${configFlag}` : 'npm start';
+      console.log(`4. To run on a schedule, set schedule.enabled: true, then: ${startCommand}`);
     } catch (error) {
       console.error('❌ Error:', error.message);
       process.exit(1);
