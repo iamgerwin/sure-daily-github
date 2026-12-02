@@ -119,7 +119,7 @@ sudo journalctl -u sure-daily-github -f
 ```bash
 sudo su - suredaily
 cd /opt/sure-daily-github
-git pull origin main
+git pull origin master
 npm install
 exit
 sudo systemctl restart sure-daily-github
