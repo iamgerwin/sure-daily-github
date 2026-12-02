@@ -1,4 +1,20 @@
 import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const PROJECT_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+// The ledger path from an environment override, or `defaultFile` (relative to
+// the project root) when it is unset. A relative override is anchored to the
+// project root like the default, not the working directory: otherwise the
+// scheduler service and a manual run started elsewhere keep two ledgers, and
+// the second repeats the writes, replies and fix attempts the first recorded.
+// Surrounding whitespace (a systemd Environment= line) is ignored, and a blank
+// value keeps the default.
+export function ledgerFilePath(envName, defaultFile) {
+  const text = String(process.env[envName] ?? '').trim();
+  return path.resolve(PROJECT_ROOT, text || defaultFile);
+}
 
 // Contents already copied to .bak, per file, so the repeated loads of one run
 // (scan, start, finish) report and copy the same broken file only once

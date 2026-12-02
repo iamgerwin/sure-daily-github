@@ -1,10 +1,9 @@
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
-import { readLedgerObject } from './ledger-file.js';
+import { readLedgerObject, ledgerFilePath } from './ledger-file.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_LEDGER_FILE = path.join(__dirname, '../../data/conflict-fixer-state.json');
+// SDG_CONFLICT_FIXER_STATE_FILE, a relative value anchored to the project root
+export const fixerLedgerFilePath = () => ledgerFilePath('SDG_CONFLICT_FIXER_STATE_FILE', 'data/conflict-fixer-state.json');
 
 const FINISHED_STATUSES = new Set(['fixed', 'needs-manual-review', 'failed']);
 
@@ -52,7 +51,7 @@ function pruneExpired(entries, now, { attemptTtlMs, retryCooldownMs }) {
 // runs do not clone and test the same commit again
 export class FixerLedger {
   constructor({ filePath } = {}) {
-    this.filePath = filePath || process.env.SDG_CONFLICT_FIXER_STATE_FILE || DEFAULT_LEDGER_FILE;
+    this.filePath = filePath || fixerLedgerFilePath();
   }
 
   load() {
