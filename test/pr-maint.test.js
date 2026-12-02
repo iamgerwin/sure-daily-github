@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   PrMaint, decide, fingerprint, recordEscalation, renderDashboard, prMaintLockFile, getPrMaintExitCode, sha1, renderSticky,
-  MAX_DASHBOARD_ROWS
+  MAX_DASHBOARD_ROWS, targetLifecycle, unreadThreads
 } from '../src/core/pr-maint.js';
 import { PrMaintGitHub, normalizePullRequest } from '../src/github/pr-labels.js';
 import { PrMaintLedger } from '../src/utils/pr-maint-ledger.js';
@@ -237,6 +237,31 @@ test('fingerprint ignores managed labels but sees human labels, pushes, threads 
   const withThread = fingerprint(pr(1, { reviewThreads: [thread] }));
   assert.notEqual(withThread, base);
   assert.notEqual(fingerprint(pr(1, { reviewThreads: [{ ...thread, lastCommentId: 'C2' }] })), withThread);
+});
+
+test('fingerprint wakes on a review thread added past the ones the snapshot read', () => {
+  const threads = Array.from({ length: 100 }, (_, i) => ({ id: `T${i}`, isResolved: true, lastCommentId: `C${i}` }));
+  // A count no larger than what was read leaves the fingerprint as before
+  assert.equal(fingerprint(pr(1, { reviewThreads: threads, reviewThreadCount: 100 })), fingerprint(pr(1, { reviewThreads: threads })));
+  assert.equal(fingerprint(pr(1)), fingerprint(pr(1, { reviewThreadCount: 0 })));
+  const past = fingerprint(pr(1, { reviewThreads: threads, reviewThreadCount: 101 }));
+  assert.notEqual(past, fingerprint(pr(1, { reviewThreads: threads, reviewThreadCount: 100 })));
+  assert.notEqual(fingerprint(pr(1, { reviewThreads: threads, reviewThreadCount: 102 })), past);
+});
+
+test('the waiting status never reports review threads as done when some were not read', () => {
+  const threads = [{ id: 'T1', isResolved: false, lastCommentId: 'C1' }, { id: 'T2', isResolved: true, lastCommentId: 'C2' }];
+  assert.equal(unreadThreads(pr(1, { reviewThreads: threads })), 0);
+  assert.equal(unreadThreads(pr(1, { reviewThreads: threads, reviewThreadCount: 5 })), 3);
+  assert.equal(targetLifecycle(pr(1, { reviewThreads: threads })).next, '1 unresolved review thread');
+  assert.equal(targetLifecycle(pr(1, { reviewThreads: threads, reviewThreadCount: 5 })).next,
+    '1 unresolved of the first 2 review threads, 3 more not read');
+  // All read threads resolved still does not fall through to the merge policy step
+  const resolved = threads.map(t => ({ ...t, isResolved: true }));
+  assert.equal(targetLifecycle(pr(1, { reviewThreads: resolved, reviewThreadCount: 3 })).next,
+    '0 unresolved of the first 2 review threads, 1 more not read');
+  // Failing checks still come first
+  assert.equal(targetLifecycle(pr(1, { checks: 'FAILURE', reviewThreads: resolved, reviewThreadCount: 3 })).next, 'checks are failing');
 });
 
 test('fingerprint is stable across label order and unaffected by our own merge-policy status', () => {

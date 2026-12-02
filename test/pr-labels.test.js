@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PrMaintGitHub, LABEL_DEFINITIONS, DASHBOARD_TITLE, rollupState, mergePolicyState, contextsState } from '../src/github/pr-labels.js';
+import { PrMaintGitHub, LABEL_DEFINITIONS, DASHBOARD_TITLE, rollupState, mergePolicyState, contextsState, reviewThreadCount } from '../src/github/pr-labels.js';
 import { MARKERS, MERGE_POLICY_CONTEXT, PAUSED } from '../src/core/policy.js';
 
 const OWNER = 'iamgerwin';
@@ -271,6 +271,36 @@ test('fetchSnapshot reads the check context count and fails closed past the 100 
   const snapshot = await github.fetchSnapshot(OWNER, 'demo');
   assert.match(calls[0].query, /contexts\(first: 100\) \{\s*totalCount/);
   assert.deepEqual(snapshot.prs.map(p => p.checks), ['PENDING', 'SUCCESS']);
+});
+
+test('fetchSnapshot reads the review thread count so threads past the 100 read are not lost', async () => {
+  const threads = (count) => Array.from({ length: count }, (_, i) => ({ id: `T${i}`, isResolved: true, latest: { nodes: [{ id: `C${i}` }] } }));
+  const node = (number, reviewThreads) => ({
+    number, headRefOid: 'a'.repeat(40), mergeable: 'MERGEABLE', author: { login: OWNER }, labels: { nodes: [] }, reviewThreads
+  });
+  const { github, calls } = await client({
+    graphql: () => ({
+      repository: {
+        pausedIssues: { nodes: [] },
+        pullRequests: {
+          nodes: [node(1, { totalCount: 130, nodes: threads(100) }), node(2, { totalCount: 100, nodes: threads(100) }), node(3, { nodes: threads(2) })],
+          pageInfo: { hasNextPage: false, endCursor: null }
+        }
+      }
+    })
+  });
+  const snapshot = await github.fetchSnapshot(OWNER, 'demo');
+  assert.match(calls[0].query, /reviewThreads\(first: 100\) \{\s*totalCount/);
+  assert.deepEqual(snapshot.prs.map(p => p.reviewThreadCount), [130, 100, 2]);
+  assert.deepEqual(snapshot.prs.map(p => p.reviewThreads.length), [100, 100, 2]);
+});
+
+test('reviewThreadCount never reports fewer threads than were read', () => {
+  const nodes = [{ id: 'T1' }, { id: 'T2' }];
+  assert.equal(reviewThreadCount({ totalCount: 5, nodes }), 5);
+  assert.equal(reviewThreadCount({ totalCount: 1, nodes }), 2);
+  assert.equal(reviewThreadCount({ nodes }), 2, 'no totalCount reads as complete');
+  assert.equal(reviewThreadCount(undefined), 0);
 });
 
 test('rollupState leaves out our own status and reports the worst remaining state', () => {

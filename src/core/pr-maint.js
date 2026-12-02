@@ -40,7 +40,7 @@ const shortSha = (sha) => String(sha || 'none').slice(0, 7);
 // (an issue comment, which is not part of the snapshot) are excluded. Managed
 // labels are reconciled separately against what we last wrote (managedLabels).
 export function fingerprint(pr) {
-  return sha1(JSON.stringify([
+  const parts = [
     pr.headRefOid,
     pr.mergeable,
     pr.mergeStateStatus ?? null,
@@ -48,7 +48,17 @@ export function fingerprint(pr) {
     pr.reviewThreads.map(t => `${t.id}:${t.lastCommentId}:${t.isResolved}`).sort(),
     pr.reviews.map(r => r.id).sort(),
     pr.labels.filter(l => !MANAGED_LABELS.includes(l)).sort()
-  ]));
+  ];
+  // Threads past the ones read are only visible through their count. Added
+  // only when some went unread, so every other PR keeps its fingerprint.
+  if (unreadThreads(pr) > 0) parts.push({ reviewThreadCount: pr.reviewThreadCount });
+  return sha1(JSON.stringify(parts));
+}
+
+// Review threads GitHub reported beyond the ones the snapshot read
+export function unreadThreads(pr) {
+  const count = pr.reviewThreadCount;
+  return Number.isInteger(count) ? Math.max(0, count - pr.reviewThreads.length) : 0;
 }
 
 // Our managed labels on a PR, in a stable order
@@ -95,6 +105,9 @@ function waitingNext(pr) {
   if (pr.checks === 'FAILURE') return 'checks are failing';
   if (pr.checks === 'PENDING') return 'waiting for checks';
   const open = pr.reviewThreads.filter(t => !t.isResolved).length;
+  // Unread threads may be unresolved: never report the threads as done
+  const unread = unreadThreads(pr);
+  if (unread) return `${open} unresolved of the first ${pr.reviewThreads.length} review threads, ${unread} more not read`;
   if (open) return `${open} unresolved review thread${open === 1 ? '' : 's'}`;
   return 'waiting for the merge policy (ships in a later release)';
 }
