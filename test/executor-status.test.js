@@ -52,15 +52,18 @@ test('getStatus in simple issue mode reports the randomization daily cap that ru
 
   state.recordAction('me', 'randomized', { type: 'issue', timezone });
 
-  // dailyTarget 1 is already met, but run keeps creating issues up to issueCount.max
+  // dailyTarget 1 is already met, but run keeps creating issues up to the
+  // target rolled from issueCount for today, which status reports unchanged
   const [status] = (await executor.getStatus()).status;
-  assert.equal(status.target, 4);
+  assert.ok(status.target >= 2 && status.target <= 4, `rolled ${status.target}`);
   assert.equal(status.today, 1);
   assert.equal(status.needsCommit, true);
+  assert.equal((await executor.getStatus()).status[0].target, status.target);
 
-  for (let i = 0; i < 3; i++) state.recordAction('me', 'randomized', { type: 'issue', timezone });
+  for (let i = 1; i < status.target; i++) state.recordAction('me', 'randomized', { type: 'issue', timezone });
   const [after] = (await executor.getStatus()).status;
-  assert.equal(after.today, 4);
+  assert.equal(after.target, status.target);
+  assert.equal(after.today, status.target);
   assert.equal(after.needsCommit, false);
 });
 
@@ -82,7 +85,8 @@ test('getStatus in simple issue mode uses timeVariations.daily when time variati
 
   // The hourly cap pauses run for this hour, but today's target is not met
   const [status] = (await executor.getStatus()).status;
-  assert.equal(status.target, 6);
+  // Rolled from timeVariations.daily, not issueCount (at most 2)
+  assert.ok(status.target >= 3 && status.target <= 6, `rolled ${status.target}`);
   assert.equal(status.today, 1);
   assert.equal(status.needsCommit, true);
 });
