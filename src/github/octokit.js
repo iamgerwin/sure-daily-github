@@ -92,7 +92,12 @@ export function getRetryDelayMs(error, request, attempt, baseDelayMs = DEFAULT_R
 
   if (isRateLimited(error)) {
     const headers = error.response?.headers || {};
-    const fallback = isSecondaryRateLimit(error) ? Math.max(backoff, SECONDARY_RATE_LIMIT_DELAY_MS) : backoff;
+    // GitHub asks for at least a minute whenever a rate-limited response gives
+    // no usable retry-after or x-ratelimit-reset, whatever its message says: a
+    // plain 429 or a GraphQL RATE_LIMITED retried after the 1-2s backoff is
+    // refused again, spending every retry, and repeated early retries can
+    // extend the limit or get the integration banned
+    const fallback = Math.max(backoff, SECONDARY_RATE_LIMIT_DELAY_MS);
     let delay = fallback;
     if (headers['retry-after'] !== undefined) {
       delay = parseRetryAfterMs(headers['retry-after']);
