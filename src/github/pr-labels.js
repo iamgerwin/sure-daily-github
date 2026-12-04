@@ -45,6 +45,7 @@ const SNAPSHOT_QUERY = `
           author { login }
           labels(first: 50) { nodes { name } }
           reviewThreads(first: 100) {
+            totalCount
             nodes {
               id
               isResolved
@@ -161,6 +162,16 @@ export function mergePolicyState(contexts = []) {
   return contexts.find(c => c?.context === MERGE_POLICY_CONTEXT)?.state || null;
 }
 
+// How many review threads the PR has. Only the first (oldest) 100 are read, so
+// on a longer PR the newest threads are unseen; the count lets the fingerprint
+// wake on a thread added past them and the status line say they were not
+// read. A response without totalCount is complete.
+export function reviewThreadCount(connection) {
+  const read = connection?.nodes?.length || 0;
+  const total = connection?.totalCount;
+  return Number.isInteger(total) && total > read ? total : read;
+}
+
 export function normalizePullRequest(node) {
   const connection = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
   const contexts = connection?.nodes || [];
@@ -181,6 +192,7 @@ export function normalizePullRequest(node) {
       author: t.opener?.nodes?.[0]?.author?.login || null,
       lastCommentId: t.latest?.nodes?.[0]?.id || null
     })),
+    reviewThreadCount: reviewThreadCount(node.reviewThreads),
     reviews: (node.reviews?.nodes || []).map(r => ({ id: r.id, state: r.state, author: r.author?.login || null })),
     checks: contextsState(connection),
     mergePolicy: mergePolicyState(contexts)

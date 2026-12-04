@@ -94,7 +94,9 @@ managed label someone else added or removed is reconciled). `checks` is computed
 `SUCCESS` only when every context passes the way a required status check does (`SUCCESS`, `NEUTRAL` or `SKIPPED`); a
 failed one makes it `FAILURE`, and anything else (in progress, `STALE`, or a value GitHub adds later) `PENDING`. Only the first 100 check contexts of the head commit are read; on a PR
 with more, `checks` can never be `SUCCESS` (it is `FAILURE` when a read context failed, `PENDING` otherwise), so a failing
-check past them cannot mark the PR ready or clear `tests-red`. An idle tick
+check past them cannot mark the PR ready or clear `tests-red`. Only the first (oldest) 100 review threads are read,
+together with their total count; on a PR with more, the count joins the fingerprint, so a thread added past them still
+wakes the PR, and the waiting status says how many threads were not read instead of reporting them done. An idle tick
 costs one GraphQL query, one dashboard read, and no writes.
 
 **Idempotency.** GitHub is the source of truth. Labels are compared against the snapshot. The status is only posted when
