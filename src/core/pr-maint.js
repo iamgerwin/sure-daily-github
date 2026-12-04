@@ -550,11 +550,14 @@ export class PrMaint {
           ...repoLedger.prs[key], fingerprint: row.fingerprint, mode, escalationAt: row.escalationAt, managedLabels: managedLabels(labels)
         };
       }
+      // `--pr N` acts on PR N alone; the other rows (filtered or skipped)
+      // only feed the dashboard, so listing them (with pending changes this
+      // run never makes) and counting them would misreport what the tick did
+      if (pr !== null && pr !== undefined && row.number !== pr) continue;
       prResults.push({
         number: row.number,
         lifecycle: row.lifecycle,
         skip: row.skip,
-        filtered: row.filtered,
         priority: row.priority,
         changed: row.changed,
         pending: row.pending,
@@ -617,7 +620,9 @@ export class PrMaint {
     }
 
     const failed = prResults.some(p => p.outcomes.some(o => o.status === 'error')) || dashboardFailed(dashboard);
-    return { owner, repo, success: !failed, mode: executor.mode, dashboard, dashboardError, prs: prResults };
+    // The snapshot lists every open PR, so a --pr it lacks is closed, merged or missing
+    const notOpen = pr !== null && pr !== undefined && !byNumber.has(pr);
+    return { owner, repo, success: !failed, mode: executor.mode, dashboard, dashboardError, prs: prResults, ...(notOpen ? { notOpen: pr } : {}) };
   }
 }
 

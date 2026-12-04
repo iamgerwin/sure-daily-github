@@ -202,6 +202,7 @@ program
           continue;
         }
         console.log(`📋 ${name} (dashboard ${r.dashboard})`);
+        if (r.notOpen) console.log(`   #${r.notOpen} is not an open pull request; no pull request was acted on`);
         for (const p of r.prs) {
           const state = p.skip ? `skipped (${p.skip})` : (p.lifecycle || 'none');
           const notes = [p.priority, p.changed ? null : 'unchanged'].filter(Boolean).join(', ');

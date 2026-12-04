@@ -598,6 +598,29 @@ test('--mode overrides the configured mode and --pr limits writes to that PR', a
   assert.deepEqual([...touched].filter(n => n !== dashboardNumber).sort(), [2]);
 });
 
+test('--pr reports and counts only that PR, and flags a PR that is not open', async (t) => {
+  const files = tmpFiles(t);
+  const fake = fakeGitHub({ prs: OPEN_PRS() });
+  const result = await makeRunner(fake, files).execute(makeConfig({ mode: 'shadow' }), { pr: 2 });
+  assert.equal(result.success, true);
+  assert.deepEqual(result.results[0].prs.map(p => p.number), [2]);
+  assert.equal(result.results[0].notOpen, undefined);
+  assert.equal(result.summary.prs, 1);
+  // The dashboard still lists every open PR
+  assert.match(fake.state.issues[0].body, /#1\b/);
+  assert.match(fake.state.issues[0].body, /#6\b/);
+
+  const missing = await makeRunner(fake, files).execute(makeConfig({ mode: 'shadow' }), { pr: 999 });
+  assert.equal(missing.success, true);
+  assert.deepEqual(missing.results[0].prs, []);
+  assert.equal(missing.results[0].notOpen, 999);
+  assert.equal(missing.summary.prs, 0);
+
+  const full = await makeRunner(fake, files).execute(makeConfig({ mode: 'shadow' }));
+  assert.equal(full.results[0].notOpen, undefined);
+  assert.deepEqual(full.results[0].prs.map(p => p.number).sort(), [1, 2, 3, 4, 5, 6]);
+});
+
 test('pr-maint holds its own lock, separate from run.lock', async (t) => {
   const files = tmpFiles(t);
   process.env.SDG_RUN_LOCK_FILE = path.join(files.dir, 'run.lock');
