@@ -566,6 +566,27 @@ test('dry run decides and reports but writes nothing: no GitHub writes, ledger, 
   assert.equal(fs.existsSync(files.decisions), false);
 });
 
+test('general.dryRun in the config makes a tick a dry run: no GitHub writes, ledger, or decisions log', async (t) => {
+  const files = tmpFiles(t);
+  const fake = fakeGitHub({ prs: OPEN_PRS() });
+  const result = await makeRunner(fake, files).execute(makeConfig({ mode: 'act' }, { general: { dryRun: true } }));
+  assert.equal(result.dryRun, true);
+  const planned = result.results[0].prs.flatMap(p => p.outcomes);
+  assert.ok(planned.length > 0);
+  assert.ok(planned.every(o => o.status === 'planned'));
+  assert.deepEqual(fake.writes(), []);
+  assert.equal(fs.existsSync(files.ledger), false);
+  assert.equal(fs.existsSync(files.decisions), false);
+});
+
+test('general.dryRun does not start a tick while prMaint is disabled', async (t) => {
+  const files = tmpFiles(t);
+  const fake = fakeGitHub({ prs: OPEN_PRS() });
+  const result = await makeRunner(fake, files).execute(makeConfig({ enabled: false }, { general: { dryRun: true } }));
+  assert.equal(result.skipped, true);
+  assert.deepEqual(fake.calls, []);
+});
+
 test('dry run works while prMaint is disabled; a real tick does not', async (t) => {
   const files = tmpFiles(t);
   const fake = fakeGitHub({ prs: OPEN_PRS() });

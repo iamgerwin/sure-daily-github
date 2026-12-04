@@ -412,6 +412,9 @@ export class PrMaint {
     if (!settings.enabled && !dryRun) {
       return { success: true, skipped: true, reason: 'prMaint.enabled is false', results: [], summary: summarize([]) };
     }
+    // general.dryRun applies as it does to run and fix-conflicts. Folded in
+    // after the enabled check, so it never starts a tick that is turned off.
+    dryRun = dryRun || cfg.general?.dryRun === true;
 
     const results = [];
     try {
