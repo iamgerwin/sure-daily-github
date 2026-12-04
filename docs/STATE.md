@@ -22,8 +22,8 @@ All windows respect `general.timezone` from your configuration (default: `UTC`).
 
 Limits are evaluated before each action:
 
-- In issue mode with fixed targets (the simple issue handler), when `randomization.timeVariations.enabled: true`, the `max` values for `hourly`, `daily`, and `weekly` are treated as hard caps. Commit mode and the advanced issue handler do not read them.
-- In issue mode with fixed targets (the simple issue handler) and `randomization.enabled: true`, the daily cap is `timeVariations.daily.max` when time variations are enabled, otherwise `randomization.issueCount.max`; the repository `dailyTarget` is not used.
+- In issue mode with fixed targets (the simple issue handler), when `randomization.timeVariations.enabled: true`, the `max` values for `hourly` and `weekly` are treated as hard caps, and the `daily` range sets the rolled daily cap described below. Commit mode and the advanced issue handler do not read them.
+- In issue mode with fixed targets (the simple issue handler) and `randomization.enabled: true`, the daily cap is one target per repository per day rolled from `timeVariations.daily` when time variations are enabled, otherwise from `randomization.issueCount`; the repository `dailyTarget` is not used. The roll is stored as `dailyTarget: { day, min, max, value }` in that repository's state, as in commit mode, so every run that day and `status` use the same value, and a new day or a changed range rolls a new target.
 - Otherwise, the repository `dailyTarget` (number or range) determines the daily cap.
 - A dry run of the simple issue handler records nothing, so when one run rolls several issues it previews only as many as the hourly, daily, and weekly caps still allow, then reports the rest as `limit_reached`, the same as a real run.
 - A `dailyTarget` range (`{ min, max }`) in commit mode rolls one target per repository per day, stored as `dailyTarget: { day, min, max, value }` in that repository's state, so every run that day and `status` use the same value. A new day or a changed range rolls a new target.

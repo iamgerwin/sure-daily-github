@@ -91,7 +91,13 @@ class IssueHandler {
       ? (timeVar?.enabled ? timeVar.daily : null) ?? randomization.issueCount
       : null;
     const actualTarget = targetCount || randomTarget || dailyTarget;
-    const dailyMax = typeof actualTarget === 'object' ? actualTarget.max : actualTarget;
+    // A range rolls one target per repository per day, persisted like commit
+    // mode's, so every run that day and `status` share it. Capping at the
+    // range max instead let a schedule with several runs a day reach max
+    // every day, so the "issues per day" range was never actually random.
+    const dailyMax = actualTarget && typeof actualTarget === 'object'
+      ? state.getDailyTarget(owner, repo, actualTarget, timezone, now)
+      : actualTarget;
     const hourlyMax = timeVar?.enabled ? timeVar?.hourly?.max : undefined;
     const weeklyMax = timeVar?.enabled ? timeVar?.weekly?.max : undefined;
 
