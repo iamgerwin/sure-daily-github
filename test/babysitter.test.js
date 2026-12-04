@@ -1201,3 +1201,28 @@ test('a held run lock skips the scan without touching GitHub', async (t) => {
   assert.equal(getBabysitExitCode(result), 0);
   assert.equal(fs.existsSync(state.lockFile), true, 'foreign lock must be left in place');
 });
+
+test('a timed-out test gate logs the output tail, as a failed one does', async (t) => {
+  const { default: logger } = await import('../src/utils/logger.js');
+  const warn = t.mock.method(logger, 'warn', () => {});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-babysit-gate-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const output = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\n');
+  const ctx = { settings: { testTimeoutMinutes: 1 } };
+  const repoCfg = { owner: 'me', repo: 'demo', testCommand: 'npm test' };
+
+  const timedOut = new Babysitter({ runCommand: async () => ({ code: null, timedOut: true, output }) });
+  const result = await timedOut.runTestGate(ctx, repoCfg, dir);
+  assert.deepEqual(result, { ok: false, error: 'tests timed out after 1 minutes (npm test)' });
+  assert.equal(warn.mock.callCount(), 1);
+  const [message, meta] = warn.mock.calls[0].arguments;
+  assert.equal(message, 'Babysit test gate timed out');
+  assert.equal(meta.command, 'npm test');
+  assert.equal(meta.output.split('\n')[0], 'line 16');
+  assert.ok(meta.output.endsWith('line 30'));
+
+  const failed = new Babysitter({ runCommand: async () => ({ code: 1, timedOut: false, output }) });
+  assert.deepEqual(await failed.runTestGate(ctx, repoCfg, dir), { ok: false, error: 'tests failed (npm test)' });
+  assert.equal(warn.mock.calls[1].arguments[0], 'Babysit test gate failed');
+  assert.equal(warn.mock.calls[1].arguments[1].output, meta.output);
+});

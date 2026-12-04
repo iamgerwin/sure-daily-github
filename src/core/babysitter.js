@@ -935,7 +935,10 @@ export class Babysitter {
 
     for (const { command, label } of steps) {
       const result = await this.runCommand(command, { cwd: dir, env, timeoutMs });
+      // What a hung command printed last shows where it stopped, so a timeout
+      // logs the output tail just as a failure does (fix-conflicts keeps both)
       if (result.timedOut) {
+        logger.warn('Babysit test gate timed out', { command, output: tailLines(result.output, OUTPUT_TAIL_LINES) });
         return { ok: false, error: `${label} timed out after ${ctx.settings.testTimeoutMinutes} minutes (${command})` };
       }
       if (result.code !== 0) {
