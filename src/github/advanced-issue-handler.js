@@ -82,9 +82,8 @@ class AdvancedIssueHandler {
         // A file that cannot be read (permissions, a directory) usually cannot
         // be copied either; naming a backup that does not exist would hide that
         // the next save replaces the only copy
-        const backup = `${this.stateFile}.corrupt-${Date.now()}`;
         try {
-          await fs.copyFile(this.stateFile, backup);
+          const backup = await this.backupCorruptState();
           logger.error('Failed to load issue state, starting fresh', { error: error.message, backup });
         } catch (copyError) {
           logger.error('Failed to load issue state, starting fresh; the original could not be backed up and the next save replaces it', {
@@ -99,6 +98,27 @@ class AdvancedIssueHandler {
         repositories: {}
       };
     }
+  }
+
+  // Copies the unreadable state file to `<file>.corrupt-<time>` and returns that
+  // path. `status` and dry runs never save, so the corrupt file stays in place
+  // and every later load would add another identical copy (a scheduler left in
+  // dry-run mode, every tick): an existing backup with the same bytes is reused.
+  // Throws when the copy fails so the caller does not name a missing backup.
+  async backupCorruptState() {
+    const dir = path.dirname(this.stateFile);
+    const prefix = `${path.basename(this.stateFile)}.corrupt-`;
+    const raw = await fs.readFile(this.stateFile).catch(() => null);
+    if (raw) {
+      const names = (await fs.readdir(dir).catch(() => [])).filter(name => name.startsWith(prefix)).sort();
+      for (const name of names) {
+        const existing = await fs.readFile(path.join(dir, name)).catch(() => null);
+        if (existing && existing.equals(raw)) return path.join(dir, name);
+      }
+    }
+    const backup = `${this.stateFile}.corrupt-${Date.now()}`;
+    await fs.copyFile(this.stateFile, backup);
+    return backup;
   }
 
   // Throws on failure: if progress cannot be persisted, creating more issues

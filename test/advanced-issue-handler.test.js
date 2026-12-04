@@ -265,6 +265,35 @@ test('backs up a corrupt state file instead of silently discarding it', async ()
   assert.ok(fs.readdirSync(dir).some(f => f.startsWith('issue-state.json.corrupt-')));
 });
 
+// status and dry runs load without saving, so the corrupt file stays in place
+test('keeps one backup when the same corrupt state file is loaded again', async () => {
+  const { handler } = createHandler();
+  const dir = path.dirname(handler.stateFile);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(handler.stateFile, '{"repositories": {');
+  const backups = () => fs.readdirSync(dir).filter(f => f.startsWith('issue-state.json.corrupt-'));
+
+  await handler.loadState();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await handler.loadState();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  // A later process (the next `status` or scheduled dry run) reuses it too
+  const nextProcess = new AdvancedIssueHandler('ghp_test');
+  nextProcess.stateFile = handler.stateFile;
+  await nextProcess.loadState();
+
+  assert.equal(backups().length, 1);
+  assert.equal(fs.readFileSync(path.join(dir, backups()[0]), 'utf8'), '{"repositories": {');
+
+  // Different corrupt content is new information and gets its own copy
+  fs.writeFileSync(handler.stateFile, 'not json');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await handler.loadState();
+
+  assert.equal(backups().length, 2);
+  assert.ok(backups().some(f => fs.readFileSync(path.join(dir, f), 'utf8') === 'not json'));
+});
+
 function captureErrors(t) {
   const calls = [];
   const original = logger.error;
