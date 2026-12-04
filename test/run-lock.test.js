@@ -299,3 +299,57 @@ test('acquireRunLock leaves no moved-aside file after reclaiming a stale lock', 
   assert.deepEqual(lockDirEntries(filePath), ['run.lock']);
   result.release();
 });
+
+const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+test('a held lock keeps refreshing its start time so a long run is not reclaimed', async (t) => {
+  const filePath = useTmpLockFile(t);
+  process.env.SDG_RUN_LOCK_STALE_MS = '200';
+
+  const lock = acquireRunLock({ now: Date.now() - 10 * 60 * 1000 });
+  assert.equal(lock.acquired, true);
+  t.after(() => lock.release());
+
+  // Several refresh intervals (a quarter of the stale age) pass while it is held
+  await wait(400);
+  const holder = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  assert.equal(holder.pid, process.pid);
+  // Another process measures the age from this start time: it stays fresh
+  assert.ok(Date.now() - holder.startedAt < 200, `lock age ${Date.now() - holder.startedAt}ms`);
+
+  // Still held against a second acquire, and released by the original handle
+  assert.equal(acquireRunLock().acquired, false);
+  lock.release();
+  assert.equal(fs.existsSync(filePath), false);
+  assert.deepEqual(fs.readdirSync(path.dirname(filePath)), []);
+});
+
+test('a released lock stops refreshing and never recreates the lock file', async (t) => {
+  const filePath = useTmpLockFile(t);
+  process.env.SDG_RUN_LOCK_STALE_MS = '100';
+
+  const lock = acquireRunLock();
+  lock.release();
+  await wait(150);
+  assert.equal(fs.existsSync(filePath), false);
+
+  // A lock taken by another process afterwards is left as written
+  writeForeignLock(filePath, { startedAt: 12345 });
+  await wait(150);
+  assert.deepEqual(JSON.parse(fs.readFileSync(filePath, 'utf8')), { pid: process.ppid, startedAt: 12345 });
+});
+
+test('a held lock replaced by another process is not overwritten by the refresh', async (t) => {
+  const filePath = useTmpLockFile(t);
+  process.env.SDG_RUN_LOCK_STALE_MS = '100';
+
+  const lock = acquireRunLock();
+  // Reclaimed by someone else (e.g. after this process was suspended past the limit)
+  fs.writeFileSync(filePath, JSON.stringify({ pid: process.ppid, startedAt: 12345 }));
+  await wait(150);
+  assert.deepEqual(JSON.parse(fs.readFileSync(filePath, 'utf8')), { pid: process.ppid, startedAt: 12345 });
+
+  // Releasing the old handle leaves the other process's lock in place
+  lock.release();
+  assert.equal(fs.existsSync(filePath), true);
+});
