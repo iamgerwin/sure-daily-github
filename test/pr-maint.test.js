@@ -239,6 +239,26 @@ test('fingerprint ignores managed labels but sees human labels, pushes, threads 
   assert.notEqual(fingerprint(pr(1, { reviewThreads: [{ ...thread, lastCommentId: 'C2' }] })), withThread);
 });
 
+test('fingerprint sees the base branch, which the sticky names for a conflicting PR', () => {
+  assert.notEqual(fingerprint(pr(1, { baseRefName: 'develop' })), fingerprint(pr(1)));
+});
+
+test('decide: retargeting a still-conflicting PR re-decides it and refreshes the sticky with the new base', () => {
+  const conflicting = (base) => pr(1, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY', labels: ['sdg:conflict'], baseRefName: base, mergePolicy: 'PENDING' });
+  const [first] = only([conflicting('develop')]);
+  const body = first.actions.find(a => a.type === 'comment.upsert').payload.body;
+  assert.match(body, /merge conflicts with `develop`/);
+
+  const ledger = emptyLedger();
+  ledger.prs['1'] = { fingerprint: first.fingerprint, mode: 'act', stickyHash: sha1(body), managedLabels: first.managedLabels };
+  assert.deepEqual(only([conflicting('develop')], ledger)[0].actions, []);
+
+  const [retargeted] = only([conflicting('master')], ledger);
+  assert.equal(retargeted.changed, true);
+  assert.deepEqual(types(retargeted), ['comment.upsert']);
+  assert.match(retargeted.actions[0].payload.body, /merge conflicts with `master`/);
+});
+
 test('fingerprint is stable across label order and unaffected by our own merge-policy status', () => {
   assert.equal(fingerprint(pr(1, { labels: ['b', 'a'] })), fingerprint(pr(1, { labels: ['a', 'b'] })));
   const node = (contexts) => ({

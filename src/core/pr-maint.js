@@ -39,9 +39,13 @@ const shortSha = (sha) => String(sha || 'none').slice(0, 7);
 // labels, our status context (left out of `checks`), and our sticky comment
 // (an issue comment, which is not part of the snapshot) are excluded. Managed
 // labels are reconciled separately against what we last wrote (managedLabels).
+// The base branch is included because the sticky comment names it: retargeting
+// a still-conflicting PR changes nothing else in the snapshot, so without it the
+// comment would keep naming the old base.
 export function fingerprint(pr) {
   return sha1(JSON.stringify([
     pr.headRefOid,
+    pr.baseRefName ?? null,
     pr.mergeable,
     pr.mergeStateStatus ?? null,
     pr.checks,
