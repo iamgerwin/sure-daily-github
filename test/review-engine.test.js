@@ -75,6 +75,12 @@ test('the opencode policy denies network, push, credential, and wrapper commands
     assert.equal(permission.bash[`${command} *`], 'deny', `${command} *`);
   }
   assert.equal(permission.bash['*/git *'], 'deny');
+  // An absolute path must not slip past a non-git deny (/usr/bin/curl, /bin/sh -c)
+  for (const command of ['gh', 'curl', 'wget', 'ssh', 'scp', 'sftp', 'rsync', 'nc', 'ncat', 'socat', 'telnet', 'ftp', 'sudo', 'env', 'xargs', 'bash -c', 'sh -c', 'zsh -c']) {
+    assert.equal(permission.bash[`*/${command}`], 'deny', `*/${command}`);
+    assert.equal(permission.bash[`*/${command} *`], 'deny', `*/${command} *`);
+  }
+  assert.ok(!Object.keys(permission.bash).some(key => key.startsWith('*/git ') && key !== '*/git *'), 'git forms rely on */git *');
   assert.equal(permission.edit, 'allow');
   assert.equal(permission.external_directory, 'deny');
   assert.equal(permission.webfetch, 'deny');

@@ -88,7 +88,8 @@ system**, not by the prompt:
     `ncat`, `socat`, `telnet`, `ftp`
   - `sudo`
   - bypass forms: `git -c/-C/--git-dir/--work-tree/...`, `*/git …`, `env`,
-    `eval`, `exec`, `command`, `xargs`, `bash/sh/zsh -c`
+    `eval`, `exec`, `command`, `xargs`, `bash/sh/zsh -c`, and each non-git
+    command above by absolute path (`*/curl …`, `*/sh -c …`)
 
   `edit` is allowed, `external_directory` is denied (edits and reads stay in
   the checkout), and `webfetch` and `websearch` are denied.
