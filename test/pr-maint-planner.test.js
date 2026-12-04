@@ -180,7 +180,7 @@ test('targetLifecycle moves a conflicted pull request to sdg:conflict', () => {
   for (const conflict of [{ mergeable: 'CONFLICTING' }, { mergeStateStatus: 'DIRTY' }]) {
     const target = targetLifecycle(pr({ labels: ['sdg:waiting'], ...conflict }));
     assert.equal(target.label, 'sdg:conflict', JSON.stringify(conflict));
-    assert.match(target.why, /`master`/);
+    assert.equal(target.why, 'merge conflicts with the base branch');
   }
 });
 
