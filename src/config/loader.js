@@ -117,6 +117,11 @@ function validateRepoPath(repoPath, label, errors) {
   if (repoPath === undefined || repoPath === null) return;
   if (typeof repoPath !== 'string' && typeof repoPath !== 'number') {
     errors.push(`${label} must be a directory path string`);
+  } else if (typeof repoPath === 'number' && !(Number.isSafeInteger(repoPath) && repoPath >= 0)) {
+    // YAML reads an unquoted 1.10 as 1.1, -1 as a negative number and .inf as
+    // Infinity, so the folder written would not be the one in the config;
+    // only a plain whole number keeps its digits (like a numeric owner or repo)
+    errors.push(`${label} must be quoted unless it is a whole number (YAML read it as ${repoPath})`);
   } else if (typeof repoPath === 'string' && repoPath !== '' && !repoPath.trim()) {
     errors.push(`${label} must not be blank`);
   } else if (repoPathText(repoPath).split('/').some(segment => segment === '.' || segment === '..')) {
@@ -634,7 +639,11 @@ class ConfigLoader {
           // every commit target a branch that does not exist
           branch: repo.branch === undefined || repo.branch === null ? null : String(repo.branch).trim(),
           dailyTarget: normalizeDailyTarget(repoTarget),
-          path: (typeof repo.path === 'string' ? repo.path.trim() : repo.path) || 'daily-updates',
+          // A numeric folder name is kept as its string form; `|| default`
+          // on the raw value would turn `path: 0` into daily-updates
+          path: repo.path === undefined || repo.path === null
+            ? 'daily-updates'
+            : repoPathText(repo.path) || 'daily-updates',
           commitMessage: repo.commitMessage || 'docs: daily update ${date}',
           labels: repo.labels || ['automated'],
           weight: repo.weight || 1,
