@@ -209,6 +209,13 @@ interpreter gap completely requires running the engine in a container.
    and only once per pushed head, even if it opened several threads. Humans
    are never mentioned.
 
+   Every reply body, and the reasoning kept in the ledger, has credentials
+   replaced with `[redacted]` before it is queued: GitHub tokens (`ghp_`,
+   `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`) and Anthropic keys
+   (`sk-ant-`) of 20 or more characters after the prefix. The engine reads
+   PR code and command output, so its reasoning can quote a key; the reply is
+   still posted, without it.
+
 ## Reply delivery
 
 Deciding an outcome and delivering its reply are separate steps:

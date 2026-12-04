@@ -27,6 +27,20 @@ const PUSH_BLOCKED_PROTOCOLS = ['ext', 'file', 'git', 'ssh'];
 export const REPLY_MARKER = '<!-- sdg-babysit -->';
 export const ATTRIBUTION_PATTERN = /Co-Authored-By|Generated with/i;
 
+// Credentials a reply must never publish: GitHub classic, OAuth, user, server
+// and refresh tokens, fine-grained PATs, and Anthropic API keys. The engine
+// reads the PR checkout and its own output, so a key from a planted file or a
+// failing command can end up in its reasoning; the length floor leaves bare
+// prefixes and identifiers such as `ghs_token` readable.
+const SECRET_TOKEN_PATTERN = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,})/g;
+export const REDACTED = '[redacted]';
+
+// Replies are queued in the ledger and posted publicly, so engine-written text
+// is redacted rather than refused: the reviewer still gets the reply.
+export function redactSecrets(text) {
+  return String(text).replace(SECRET_TOKEN_PATTERN, REDACTED);
+}
+
 const ACTION_STATES = { fix: 'addressed', defer: 'deferred', wontfix: 'wontfix', note: 'noted' };
 const STATE_LABELS = { addressed: 'fixed', deferred: 'deferred', wontfix: "won't fix", noted: 'noted' };
 const MAX_HUNK_CHARS = 2000;
@@ -189,7 +203,7 @@ export function inlineReplyBody(comment, decision, fix, { reReview = true } = {}
     default:
       text = `${lead}Noted. ${decision.reasoning}${decision.plan ? `\n\nSee: ${decision.plan}` : ''}`;
   }
-  return `${text}\n\n${REPLY_MARKER}`;
+  return redactSecrets(`${text}\n\n${REPLY_MARKER}`);
 }
 
 function giveUpText(error) {
@@ -198,7 +212,7 @@ function giveUpText(error) {
 
 function giveUpReplyBody(comment, error) {
   const mention = mentionFor(comment.user);
-  return `${mention ? `${mention} ` : ''}${giveUpText(error)}\n\n${REPLY_MARKER}`;
+  return redactSecrets(`${mention ? `${mention} ` : ''}${giveUpText(error)}\n\n${REPLY_MARKER}`);
 }
 
 // One PR comment covering review bodies and issue comments, which (unlike
@@ -225,7 +239,7 @@ export function summaryCommentBody(entries, fix, asked = new Set()) {
     parts.push('', `${reReview.join(' ')} please re-review the latest changes.`);
   }
   parts.push('', REPLY_MARKER);
-  return parts.join('\n');
+  return redactSecrets(parts.join('\n'));
 }
 
 function forkNoticeBody(pr, label) {
@@ -971,7 +985,8 @@ export class Babysitter {
         pr: number,
         headSha,
         action: decision.action,
-        reasoning: decision.reasoning,
+        // The ledger is kept on disk (and copied to .bak when unreadable)
+        reasoning: decision.reasoning == null ? decision.reasoning : redactSecrets(decision.reasoning),
         commitSha: decision.action === 'fix' ? fix.commitSha : null
       }, { save: false });
       if (comment.kind !== 'review_comment') {
