@@ -275,8 +275,8 @@ repositorySelection:
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `enabled` | boolean | `false` | Enable automatic scheduling |
-| `cron` | string | `"0 */6 * * *"` | Cron expression |
-| `timezone` | string | `UTC` | Scheduler timezone |
+| `cron` | string | none | Cron expression; required when `enabled` is `true` (the example config and `init` set one) |
+| `timezone` | string | `general.timezone` | Timezone the cron expression fires in |
 
 ### Repository Settings
 
