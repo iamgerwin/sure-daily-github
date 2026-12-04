@@ -6,13 +6,29 @@ import { clampTimerMs } from './process.js';
 // Keep only the end of the output: that is where test runners print failures
 const MAX_OUTPUT_CHARS = 64 * 1024;
 
-function readPackageJson(dir) {
+function readJson(dir, file) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    return JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
   } catch (_) {
     return null;
   }
 }
+
+const readPackageJson = (dir) => readJson(dir, 'package.json');
+
+// Composer allows a script to be one command or a list of them
+function hasComposerTestScript(dir) {
+  const script = readJson(dir, 'composer.json')?.scripts?.test;
+  if (typeof script === 'string') return script.trim() !== '';
+  return Array.isArray(script) && script.some(step => typeof step === 'string' && step.trim() !== '');
+}
+
+// A fresh clone has no vendor/ directory, so a PHP suite needs an install
+// first (from composer.lock when committed; otherwise Composer resolves and
+// writes one, which stays untracked and is never pushed). Composer stops a
+// script after 300 seconds by default; the gate's own timeout applies instead.
+const COMPOSER_INSTALL = 'composer install --no-interaction --no-progress';
+const COMPOSER_TEST = 'composer run-script --timeout=0 test';
 
 // A rule line whose target list includes `test` (`test:`, `test::`, `unit test:`),
 // but not a variable assignment such as `test := ...` or `test ::= ...`
@@ -90,6 +106,12 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
 
   if (hasMakeTestTarget(dir)) {
     return { install: null, test: 'make test' };
+  }
+
+  // Checked after npm and make, which a repo may use to wrap it; its install
+  // is Composer's alone, since the npm lockfile does not serve a PHP suite
+  if (hasComposerTestScript(dir)) {
+    return { install: installDeps ? COMPOSER_INSTALL : null, test: COMPOSER_TEST };
   }
 
   // Go and Cargo fetch dependencies themselves, so there is no install step
