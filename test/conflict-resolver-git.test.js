@@ -337,3 +337,33 @@ test('resolveConflicts refuses a resolution that still contains markers', async 
   assert.equal(result.resolved, false);
   assert.match(result.reason, /conflict markers left/);
 });
+
+test('resolveConflicts resolves a file that already had a marker-like line outside the hunks', async (t) => {
+  // A Markdown heading underlined with exactly seven "=" reads like a separator
+  const readme = (overrides) => `License\n=======\n\n${numbered(overrides)}`;
+  const dir = await conflictedRepo(t, {
+    base: { 'README.md': readme() },
+    master: [[{ 'README.md': readme({ 10: 'master 10' }) }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'README.md': readme({ 10: 'feature 10' }) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file: 'README.md', hunks: ['theirs'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, 'README.md'), 'utf8'), readme({ 10: 'master 10' }));
+});
+
+test('resolveConflicts refuses a winning side that adds a marker-like line to a file that had one', async (t) => {
+  const readme = (overrides) => `License\n=======\n\n${numbered(overrides)}`;
+  const dir = await conflictedRepo(t, {
+    base: { 'README.md': readme() },
+    master: [[{ 'README.md': readme({ 10: '=======' }) }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'README.md': readme({ 10: 'feature 10' }) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.match(result.reason, /conflict markers left/);
+});
