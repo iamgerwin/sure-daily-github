@@ -4,6 +4,7 @@ import http from 'node:http';
 import scheduler from '../src/core/scheduler.js';
 import executor from '../src/core/executor.js';
 import babysitter from '../src/core/babysitter.js';
+import logger from '../src/utils/logger.js';
 import cron from 'node-cron';
 import { createOctokit } from '../src/github/octokit.js';
 import fs from 'node:fs';
@@ -333,4 +334,36 @@ test('runScheduledTask returns a locked or failed execution result unchanged', a
   // The babysit scan is independent of the execution outcome
   assert.equal(babysitRuns, 1);
   assert.equal(scheduler.executing, false);
+});
+
+test('runScheduledTask logs repositories that failed in a completed execution', async (t) => {
+  const originalExecute = executor.execute;
+  const originalError = logger.error;
+  const errors = [];
+  logger.error = (message, meta) => { errors.push({ message, meta }); };
+  t.after(() => {
+    executor.execute = originalExecute;
+    logger.error = originalError;
+  });
+
+  const partial = {
+    success: true,
+    results: [
+      { owner: 'o', repo: 'ok', success: true },
+      { owner: 'o', repo: 'bad', success: false, error: 'Not Found' }
+    ],
+    summary: { total: 2, successful: 1, previewed: 0, skipped: 0, failed: 1 }
+  };
+  executor.execute = async () => partial;
+  assert.equal(await scheduler.runScheduledTask({}), partial);
+  assert.deepEqual(errors, [{
+    message: 'Scheduled task had failures',
+    meta: { summary: partial.summary, failures: ['o/bad: Not Found'] }
+  }]);
+
+  // A run with no failed repositories logs no error
+  errors.length = 0;
+  executor.execute = async () => ({ success: true, results: [], summary: { total: 0, failed: 0 } });
+  await scheduler.runScheduledTask({});
+  assert.deepEqual(errors, []);
 });
