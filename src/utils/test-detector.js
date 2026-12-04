@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { spawn } from 'child_process';
-import { clampTimerMs } from './process.js';
+import { clampTimerMs, keepTail } from './process.js';
 
 // Keep only the end of the output: that is where test runners print failures
 const MAX_OUTPUT_CHARS = 64 * 1024;
@@ -123,7 +123,7 @@ export function runTestCommand(command, { cwd, env, timeoutMs }) {
     let output = '';
     let timedOut = false;
     const append = (chunk) => {
-      output = (output + chunk).slice(-MAX_OUTPUT_CHARS);
+      output = keepTail(output + chunk, MAX_OUTPUT_CHARS);
     };
 
     const child = spawn(command, { cwd, env, shell: true, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
