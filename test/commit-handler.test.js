@@ -368,3 +368,56 @@ test('init reports why GitHub authentication failed', async () => {
   handler.client.validate = async () => ({ success: false, error: 'Bad credentials' });
   await assert.rejects(() => handler.init(), { message: 'GitHub authentication failed: Bad credentials' });
 });
+
+test('commit-mode status reports the target, today\'s count, totals and the last commit date without a token', async () => {
+  const handler = new CommitHandler();
+  const now = new Date('2026-05-20T10:00:00Z');
+  const repo = { ...repoConfig, repo: 'status-met', dailyTarget: { min: 2, max: 2 } };
+  state.recordCommit('me', 'status-met', 'UTC', new Date('2026-05-20T08:00:00Z'));
+  state.recordCommit('me', 'status-met', 'UTC', new Date('2026-05-20T09:00:00Z'));
+
+  const [status] = await handler.getStatus([repo], 'UTC', now);
+
+  assert.deepEqual(status, {
+    owner: 'me',
+    repo: 'status-met',
+    target: 2,
+    today: 2,
+    total: 2,
+    lastCommit: '2026-05-20',
+    needsCommit: false
+  });
+});
+
+test('commit-mode status starts a new day at midnight in the configured timezone', async () => {
+  const handler = new CommitHandler();
+  const repo = { ...repoConfig, repo: 'status-midnight', dailyTarget: { min: 1, max: 1 } };
+  state.recordCommit('me', 'status-midnight', 'Asia/Manila', new Date('2026-10-14T15:59:59Z')); // 23:59:59 local
+
+  const [sameDay] = await handler.getStatus([repo], 'Asia/Manila', new Date('2026-10-14T15:59:59Z'));
+  assert.equal(sameDay.today, 1);
+  assert.equal(sameDay.needsCommit, false);
+
+  const [nextDay] = await handler.getStatus([repo], 'Asia/Manila', new Date('2026-10-14T16:00:01Z'));
+  assert.equal(nextDay.today, 0);
+  assert.equal(nextDay.needsCommit, true);
+  assert.equal(nextDay.total, 1);
+  assert.equal(nextDay.lastCommit, '2026-10-14');
+});
+
+test('commit-mode status shows the daily target rolled for the day it is read at', async () => {
+  const handler = new CommitHandler();
+  const range = { min: 1, max: 1000 };
+  const repo = { ...repoConfig, repo: 'status-range', dailyTarget: range };
+  const now = new Date('2026-07-01T12:00:00Z');
+  const tomorrow = new Date('2026-07-02T12:00:00Z');
+
+  const [first] = await handler.getStatus([repo], 'UTC', now);
+  assert.equal(first.target, state.getDailyTarget('me', 'status-range', range, 'UTC', now));
+
+  // Reading at another instant rolls that day's target, not the target of the
+  // moment getStatus happens to run
+  const [later] = await handler.getStatus([repo], 'UTC', tomorrow);
+  assert.equal(later.target, state.getDailyTarget('me', 'status-range', range, 'UTC', tomorrow));
+  assert.equal(state.getRepoState('me', 'status-range').dailyTarget.day, '2026-07-02');
+});
