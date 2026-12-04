@@ -297,6 +297,22 @@ test('health-check reads a limit with a leading zero as decimal', (t) => {
   assert.match(log, /\(limit 90,/);
 });
 
+// Bash arithmetic wraps at 64 bits: 2^64 + 1 would read as a 1-minute limit,
+// and 153722867280912931 minutes overflows to a negative number of seconds
+for (const maxAge of ['18446744073709551617', '153722867280912931', '99999999999999999999']) {
+  test(`health-check does not restart a healthy service for a huge limit (${maxAge})`, (t) => {
+    const { calls, status } = runHealthCheck(t, { heartbeatAgeMinutes: 120, maxAge });
+    assert.equal(status, 0);
+    assert.ok(!calls.some(c => c.startsWith('restart')), calls.join('\n'));
+  });
+}
+
+test('health-check does not count leading zeros toward the huge-limit cap', (t) => {
+  const { calls, log } = runHealthCheck(t, { heartbeatAgeMinutes: 120, maxAge: '0000000000090' });
+  assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
+  assert.match(log, /\(limit 90,/);
+});
+
 test('health-check does not restart again when the last hang restart left the heartbeat stale', (t) => {
   const dir = tmpDir(t);
   const first = runHealthCheck(t, { dir, heartbeatAgeMinutes: 120, maxAge: 90 });
