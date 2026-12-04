@@ -187,6 +187,11 @@ function decidePr(pr, repoLedger, opts) {
   };
 
   if (pr.labels.includes(PAUSED)) return { ...row, skip: 'paused', blocker: `\`${PAUSED}\`` };
+  // Planning on a partial label list could miss the kill switch or an
+  // escalation, or add a second lifecycle label: leave the PR for a human
+  if (pr.labelsComplete === false) {
+    return { ...row, skip: 'labels', blocker: 'more labels than pr-maint reads (100)' };
+  }
   if (pr.isCrossRepository) return { ...row, skip: 'fork', blocker: 'head branch is on a fork' };
   if (!(opts.authors || []).some(author => sameLogin(author, pr.author))) {
     return { ...row, skip: 'author', blocker: 'author is not allowlisted' };
