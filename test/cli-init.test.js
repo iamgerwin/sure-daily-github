@@ -80,3 +80,33 @@ test('init template leaves branch unset so commits go to the repository default 
   const cfg = config.validate(written);
   assert.equal(cfg.repositories[0].branch, null);
 });
+
+test('init template lists every placeholder the commit and issue handlers fill', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-cli-init-'));
+  const configFile = path.join(dir, 'config.yaml');
+  execFileSync(process.execPath, [cliPath, 'init', '--config', configFile], {
+    env: { ...process.env, LOG_LEVEL: 'error' },
+    encoding: 'utf8'
+  });
+  const text = fs.readFileSync(configFile, 'utf8');
+
+  const { default: CommitHandler } = await import('../src/github/commit-handler.js');
+  const { default: IssueHandler } = await import('../src/github/issue-handler.js');
+  const commits = new CommitHandler(null);
+  const issues = new IssueHandler(null);
+  const now = new Date('2026-03-04T05:06:07Z');
+
+  for (const name of ['date', 'time', 'timestamp', 'repo']) {
+    const placeholder = `\${${name}}`;
+    // Each documented placeholder is one the handlers really replace
+    assert.ok(!commits.generateCommitMessage(placeholder, 'r', 'UTC', now).includes(placeholder), name);
+    assert.ok(!commits.generateContent({ body: placeholder }, 'UTC', now, 'r').includes(placeholder), name);
+    assert.ok(!issues.generateIssueContent({ title: placeholder, body: placeholder }, 'UTC', now, 'r').body.includes(placeholder), name);
+
+    // ...and the generated config names it for both the commit message and contentTemplate
+    const commitLine = text.split('\n').find(line => line.trim().startsWith('commitMessage:'));
+    const variablesLine = text.split('\n').find(line => line.includes('# Variables:'));
+    assert.ok(commitLine.includes(placeholder), `commitMessage comment lacks ${placeholder}`);
+    assert.ok(variablesLine.includes(placeholder), `contentTemplate comment lacks ${placeholder}`);
+  }
+});

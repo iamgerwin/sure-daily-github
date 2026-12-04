@@ -475,10 +475,10 @@ repositories:
     repo: "your-repo"
     enabled: true
     # branch: "main"  # Omit to use the repository's default branch
-    commitMessage: "docs: daily update \${date}"
+    commitMessage: "docs: daily update \${date}"  # Also \${time}, \${timestamp}, \${repo}
 
 contentTemplate:
-  # Variables: \${date}, \${time} (in general.timezone), \${timestamp} (UTC ISO)
+  # Variables: \${date}, \${time} (in general.timezone), \${timestamp} (UTC ISO), \${repo}
   title: "Daily Update"
   body: "Automated update for \${date} at \${timestamp}"
 `;
