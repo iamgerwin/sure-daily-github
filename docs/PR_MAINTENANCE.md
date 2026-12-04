@@ -195,7 +195,8 @@ log is the dataset you review before promoting to `act`.
   published fails the tick (exit 1), is logged as an error, and gets a `dashboard.publish` line in the decisions log.
 - **Sticky comment** per PR, marker `<!-- sdg:status -->`: lifecycle state, why, next step, mode, head, priority, and the
   escalation with its `<!-- sdg:escalation reason=… clear=… n=… -->` record. It has no timestamps, so it's only edited
-  when something changed.
+  when something changed. The comment id cached in the ledger is used only when that comment is still ours, carries the
+  marker, and is on the same pull request; otherwise the PR's comments are listed to find the sticky.
 
 ## CI workflow
 
