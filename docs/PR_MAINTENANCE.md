@@ -184,7 +184,9 @@ hours, effective immediately for the rest of the tick. The dashboard shows it.
 
 **Decisions log.** `data/pr-maint-decisions.jsonl` gets one line per planned action: time, repository, PR, type, head,
 mode, verdict, rule, reason and outcome. Comment bodies are stored only as a SHA-1 and a byte count. In shadow mode this
-log is the dataset you review before promoting to `act`.
+log is the dataset you review before promoting to `act`. Once the log reaches 10 MB it is moved to
+`pr-maint-decisions.jsonl.1` (replacing an older one) and a fresh log is started, so it keeps one previous generation
+and never grows without bound. A rotation that fails is logged as an error and the line is still appended.
 
 ### Dashboard and sticky comment
 
