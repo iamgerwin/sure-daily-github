@@ -44,6 +44,64 @@ test('writeHeartbeat reports a failure instead of throwing', (t) => {
   assert.equal(writeHeartbeat({ filePath: path.join(dir, 'blocker', 'heartbeat.json') }), false);
 });
 
+test('writeHeartbeat preserves the previous heartbeat and removes a partial temporary write', (t) => {
+  const file = path.join(tmpDir(t), 'heartbeat.json');
+  const original = '{"lastTickAt":"2026-10-30T01:02:03.000Z","pid":123}';
+  fs.writeFileSync(file, original);
+  const writeFileSync = fs.writeFileSync;
+  const warning = t.mock.method(logger, 'warn', () => {});
+  const write = t.mock.method(fs, 'writeFileSync', (target) => {
+    writeFileSync(target, '{"lastTickAt":');
+    throw new Error('disk full');
+  });
+
+  assert.equal(writeHeartbeat({ filePath: file }), false);
+  assert.equal(write.mock.callCount(), 1);
+  assert.equal(write.mock.calls[0].arguments[0], `${file}.${process.pid}.tmp`);
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ['heartbeat.json']);
+  assert.deepEqual(warning.mock.calls[0].arguments, [
+    'Failed to write scheduler heartbeat', { file, error: 'disk full' }
+  ]);
+});
+
+test('writeHeartbeat preserves the previous heartbeat when publishing the replacement fails', (t) => {
+  const file = path.join(tmpDir(t), 'heartbeat.json');
+  const original = '{"lastTickAt":"2026-10-30T01:02:03.000Z","pid":123}';
+  fs.writeFileSync(file, original);
+  const now = new Date('2026-10-30T02:03:04.000Z');
+  let replacement;
+  const rename = t.mock.method(fs, 'renameSync', (source) => {
+    replacement = JSON.parse(fs.readFileSync(source, 'utf8'));
+    throw new Error('read-only file system');
+  });
+
+  assert.equal(writeHeartbeat({ now, filePath: file }), false);
+  assert.equal(rename.mock.callCount(), 1);
+  assert.deepEqual(rename.mock.calls[0].arguments, [`${file}.${process.pid}.tmp`, file]);
+  assert.deepEqual(replacement, { lastTickAt: now.toISOString(), pid: process.pid });
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ['heartbeat.json']);
+});
+
+test('writeHeartbeat reports the publishing error even when temporary-file cleanup also fails', (t) => {
+  const file = path.join(tmpDir(t), 'heartbeat.json');
+  const warning = t.mock.method(logger, 'warn', () => {});
+  t.mock.method(fs, 'renameSync', () => { throw new Error('publish failed'); });
+  const remove = t.mock.method(fs, 'rmSync', () => { throw new Error('cleanup failed'); });
+  // Restore before tmpDir's cleanup hook, which also uses rmSync.
+  try {
+    assert.equal(writeHeartbeat({ filePath: file }), false);
+    assert.deepEqual(remove.mock.calls[0].arguments, [`${file}.${process.pid}.tmp`, { force: true }]);
+    assert.deepEqual(warning.mock.calls[0].arguments, [
+      'Failed to write scheduler heartbeat', { file, error: 'publish failed' }
+    ]);
+    assert.equal(fs.existsSync(file), false);
+  } finally {
+    remove.mock.restore();
+  }
+});
+
 test('heartbeatFilePath honors SDG_HEARTBEAT_FILE', (t) => {
   useHeartbeatFile(t, '/tmp/custom-heartbeat.json');
   assert.equal(heartbeatFilePath(), '/tmp/custom-heartbeat.json');
