@@ -365,6 +365,57 @@ test('an unwritable state file fails the run before any issue is created', async
   assert.equal(getRunExitCode({ success: true, summary: summarize(results) }), 1);
 });
 
+for (const target of [1, 3]) {
+  test(`a post-creation state save failure stops a ${target}-issue batch and allows recovery`, async (t) => {
+    const repo = `save-after-create-${target}`;
+    const config = { ...repoConfig(repo), dailyTarget: { min: target, max: target } };
+    const { handler, calls } = createHandler();
+    const delays = [];
+    handler.delay = async (ms) => { delays.push(ms); };
+    state.getCounts('me', repo);
+    const before = structuredClone(state.getRepoState('me', repo));
+    const renameSync = fs.renameSync;
+    let saves = 0;
+    const rename = t.mock.method(fs, 'renameSync', (...args) => {
+      saves++;
+      // The preflight succeeds; the count cannot be persisted after creation.
+      if (saves === 2) throw new Error('disk full after issue creation');
+      return renameSync(...args);
+    });
+
+    const failed = await handler.processRepositories([config], {}, false, {});
+    rename.mock.restore();
+
+    assert.equal(saves, 2);
+    assert.equal(calls.length, 1, 'the issue already exists, but no further issues should be attempted');
+    assert.deepEqual(delays, [], 'a failed batch must not wait before stopping');
+    assert.equal(failed[0].success, false);
+    assert.equal(Boolean(failed[0].skipped), false);
+    assert.match(describeFailures(failed)[0], /Could not save state to .*: disk full after issue creation/);
+    assert.equal(getRunExitCode({ success: true, summary: summarize(failed) }), 1);
+    assert.deepEqual(state.getRepoState('me', repo), before, 'the unsaved count is rolled back in memory');
+    const persisted = () => JSON.parse(fs.readFileSync(process.env.SDG_STATE_FILE, 'utf8')).repositories[`me/${repo}`];
+    assert.deepEqual(persisted(), before, 'the preflight file survives the failed atomic replacement');
+    assert.equal(fs.existsSync(`${process.env.SDG_STATE_FILE}.${process.pid}.tmp`), false);
+
+    // Saving another repository must not accidentally persist the failed count.
+    state.recordAction('me', `${repo}-other`);
+    assert.deepEqual(persisted(), before);
+
+    const recovered = await handler.processRepositories([config], {}, false, {});
+    assert.equal(recovered[0].success, true);
+    assert.equal(getRunExitCode({ success: true, summary: summarize(recovered) }), 0);
+    assert.equal(calls.length, target + 1);
+    assert.equal(state.getCounts('me', repo).daily, target);
+    assert.equal(persisted().counters.daily.count, target);
+    assert.equal(persisted().totals.issues, target);
+
+    const capped = await handler.processRepositories([config], {}, false, {});
+    assert.equal(capped[0].reason, 'limit_reached');
+    assert.equal(calls.length, target + 1);
+  });
+}
+
 test('a simple issue-mode dry run previews the rendered title and labels', async () => {
   const { handler, calls } = createHandler();
   const now = new Date('2026-03-10T08:00:00Z');
