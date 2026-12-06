@@ -70,6 +70,24 @@ test('validate rejects an unknown general.mode instead of falling back to commit
   );
 });
 
+test('validate rejects falsy explicit modes parsed from YAML instead of enabling commits', () => {
+  for (const value of ['false', '0', '""']) {
+    const raw = yaml.load(`repositories:\n  - owner: me\n    repo: demo\ngeneral:\n  mode: ${value}\n`);
+    assert.throws(
+      () => config.validate(raw),
+      /general\.mode must be one of: commit, issue/,
+      `mode: ${value}`
+    );
+  }
+});
+
+test('validate keeps the commit default for omitted and null YAML modes', () => {
+  for (const general of ['', 'general: {}', 'general:\n  mode:', 'general:\n  mode: null']) {
+    const raw = yaml.load(`repositories:\n  - owner: me\n    repo: demo\n${general}\n`);
+    assert.equal(config.validate(raw).general.mode, 'commit');
+  }
+});
+
 test('validate accepts commit and issue modes and defaults to commit', () => {
   assert.equal(config.validate({ repositories: [baseRepo], general: { mode: 'issue' } }).general.mode, 'issue');
   assert.equal(config.validate({ repositories: [baseRepo], general: { mode: 'commit' } }).general.mode, 'commit');
