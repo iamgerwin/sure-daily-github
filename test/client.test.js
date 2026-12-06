@@ -225,6 +225,67 @@ test('listOpenPullRequests reports API failures', async () => {
   assert.deepEqual(result, { success: false, error: 'Could not resolve to a Repository' });
 });
 
+test('listOpenPullRequests discards partial results on a later-page failure and starts the next scan fresh', async () => {
+  const client = new GitHubClient('ghp_test');
+  const calls = [];
+  let failSecondPage = true;
+  client.octokit = {
+    graphql: async (query, variables) => {
+      calls.push(variables);
+      if (variables.cursor === 'c1' && failSecondPage) {
+        throw apiError('Service Unavailable', 503);
+      }
+      const page = variables.cursor === null
+        ? { nodes: [{ number: 1 }], pageInfo: { hasNextPage: true, endCursor: 'c1' } }
+        : { nodes: [{ number: 2 }], pageInfo: { hasNextPage: false, endCursor: 'c2' } };
+      return { repository: { pullRequests: page } };
+    }
+  };
+
+  const failed = await client.listOpenPullRequests('me', 'demo');
+
+  // A partial listing must not look like a successful, complete scan.
+  assert.deepEqual(failed, { success: false, error: 'Service Unavailable' });
+  assert.deepEqual(calls, [
+    { owner: 'me', repo: 'demo', cursor: null },
+    { owner: 'me', repo: 'demo', cursor: 'c1' }
+  ]);
+
+  failSecondPage = false;
+  const recovered = await client.listOpenPullRequests('me', 'demo');
+
+  // Neither the failed cursor nor the first scan's nodes survive a new call.
+  assert.deepEqual(recovered, { success: true, data: [{ number: 1 }, { number: 2 }] });
+  assert.deepEqual(calls.slice(2), [
+    { owner: 'me', repo: 'demo', cursor: null },
+    { owner: 'me', repo: 'demo', cursor: 'c1' }
+  ]);
+});
+
+test('listOpenPullRequests completes an empty terminal page without checking the next-page budget', async () => {
+  const client = new GitHubClient('ghp_test');
+  const calls = [];
+  let budgetChecks = 0;
+  client.octokit = {
+    graphql: async (query, variables) => {
+      calls.push(variables);
+      return {
+        repository: {
+          pullRequests: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } }
+        }
+      };
+    }
+  };
+
+  const result = await client.listOpenPullRequests('me', 'empty', {
+    shouldContinue: () => { budgetChecks++; return false; }
+  });
+
+  assert.deepEqual(result, { success: true, data: [] });
+  assert.deepEqual(calls, [{ owner: 'me', repo: 'empty', cursor: null }]);
+  assert.equal(budgetChecks, 0);
+});
+
 test('listOpenPullRequests stops before the next page when shouldContinue is false', async () => {
   const client = new GitHubClient('ghp_test');
   let pages = 0;
