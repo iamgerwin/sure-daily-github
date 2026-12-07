@@ -498,9 +498,10 @@ class ConfigLoader {
     // Validate general settings
     const general = config.general || {};
 
-    // An unknown mode would otherwise silently fall back to commit mode
+    // An unknown mode, including false, 0 or "", must not silently enable commits.
+    // Only an omitted or null mode uses the default.
     const validModes = ['commit', 'issue'];
-    if (general.mode && !validModes.includes(general.mode)) {
+    if (general.mode !== undefined && general.mode !== null && !validModes.includes(general.mode)) {
       errors.push(`general.mode must be one of: ${validModes.join(', ')}`);
     }
 
