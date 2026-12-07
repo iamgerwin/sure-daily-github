@@ -89,6 +89,62 @@ test('a failing babysit scan does not change the scheduled execution result', as
   assert.equal(scheduler.executing, false);
 });
 
+for (const fails of [false, true]) {
+  test(`ticks cannot overlap a babysit scan and resume after it ${fails ? 'fails' : 'succeeds'}`, async (t) => {
+    const originalExecute = executor.execute;
+    const originalBabysit = babysitter.execute;
+    const result = { success: true, summary: { successful: 1 } };
+    let executions = 0;
+    let scans = 0;
+    let finishScan;
+    let notifyStarted;
+    const started = new Promise(resolve => { notifyStarted = resolve; });
+    executor.execute = async () => { executions++; return result; };
+    babysitter.execute = () => {
+      scans++;
+      return new Promise((resolve, reject) => {
+        finishScan = () => fails ? reject(new Error('scan failed')) : resolve({ success: true });
+        notifyStarted();
+      });
+    };
+    const config = { babysit: { enabled: true } };
+    let tick;
+    t.after(async () => {
+      // Settle an in-flight scan even if an assertion fails.
+      finishScan?.();
+      await tick;
+      executor.execute = originalExecute;
+      babysitter.execute = originalBabysit;
+    });
+
+    tick = scheduler.runScheduledTask(config);
+    await started;
+    assert.equal(scheduler.executing, true, 'the guard must cover the babysit phase too');
+    const startedAt = scheduler.executionStartedAt;
+    assert.equal(typeof startedAt, 'number');
+    assert.deepEqual(await scheduler.runScheduledTask(config), { skipped: true });
+    assert.equal(executions, 1, 'a skipped tick must not start another execution');
+    assert.equal(scans, 1, 'a skipped tick must not start another scan');
+    assert.equal(scheduler.executionStartedAt, startedAt);
+
+    finishScan();
+    assert.equal(await tick, result, 'the scan outcome must not replace the execution result');
+    assert.equal(scheduler.executing, false);
+    assert.equal(scheduler.executionStartedAt, null);
+
+    // The next tick must be allowed to execute and scan again.
+    const resumed = new Promise(resolve => { notifyStarted = resolve; });
+    tick = scheduler.runScheduledTask(config);
+    await resumed;
+    assert.equal(executions, 2);
+    assert.equal(scans, 2);
+    finishScan();
+    assert.equal(await tick, result);
+    assert.equal(scheduler.executing, false);
+    assert.equal(scheduler.executionStartedAt, null);
+  });
+}
+
 test('GitHub requests are aborted after GITHUB_REQUEST_TIMEOUT_MS', async () => {
   // Server accepts connections but never responds
   const server = http.createServer(() => {});
