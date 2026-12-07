@@ -66,7 +66,7 @@ for (const message of ['Bad credentials', 'API rate limit exceeded', 'connect ET
   });
 }
 
-function stubClient({ getContent } = {}) {
+function stubClient({ getContent, put } = {}) {
   const client = new GitHubClient('ghp_test');
   const calls = { getContent: [], put: [] };
   client.octokit = {
@@ -81,6 +81,7 @@ function stubClient({ getContent } = {}) {
         },
         createOrUpdateFileContents: async (params) => {
           calls.put.push(params);
+          if (put) return put(params);
           return { data: { commit: { sha: 'abc123' } } };
         }
       }
@@ -253,6 +254,83 @@ test('createOrUpdateFile targets the configured branch for both lookup and write
 
   assert.equal(calls.getContent[0].ref, 'master');
   assert.equal(calls.put[0].branch, 'master');
+});
+
+for (const existing of [false, true]) {
+  test(`createOrUpdateFile preserves UTF-8 content and metadata when ${existing ? 'updating' : 'creating'} a file`, async () => {
+    const { client, calls } = stubClient(existing
+      ? { getContent: async () => ({ data: { type: 'file', sha: 'previous-sha' } }) }
+      : {});
+    const content = '# Daily update\nCafé — 東京 🚀\n\nEmbedded \0 byte\n';
+    const message = 'docs: record today’s progress 🚀';
+
+    const result = await client.createOrUpdateFile('me', 'demo', 'notes/today.md', content, message, 'updates');
+
+    assert.deepEqual(result, { success: true, data: { commit: { sha: 'abc123' } } });
+    assert.deepEqual(calls.getContent, [{ owner: 'me', repo: 'demo', path: 'notes/today.md', ref: 'updates' }]);
+    assert.deepEqual(calls.put, [{
+      owner: 'me', repo: 'demo', path: 'notes/today.md', message,
+      content: Buffer.from(content, 'utf8').toString('base64'),
+      branch: 'updates',
+      ...(existing ? { sha: 'previous-sha' } : {})
+    }]);
+    assert.equal(Buffer.from(calls.put[0].content, 'base64').toString('utf8'), content);
+  });
+}
+
+test('createOrUpdateFile sends empty content when clearing an existing file', async () => {
+  const { client, calls } = stubClient({
+    getContent: async () => ({ data: { type: 'file', sha: 'previous-sha' } })
+  });
+
+  const result = await client.createOrUpdateFile('me', 'demo', 'notes/today.md', '', 'docs: clear notes');
+
+  assert.equal(result.success, true);
+  assert.equal(calls.put.length, 1);
+  assert.equal(calls.put[0].content, '');
+  assert.equal(calls.put[0].sha, 'previous-sha');
+});
+
+test('createOrUpdateFile reports rejected writes without a fallback create', async (t) => {
+  for (const [status, message] of [
+    [403, 'Resource not accessible by integration'],
+    [409, 'File SHA does not match'],
+    [422, 'Validation Failed']
+  ]) {
+    await t.test(`HTTP ${status}`, async () => {
+      const { client, calls } = stubClient({
+        getContent: async () => ({ data: { type: 'file', sha: 'previous-sha' } }),
+        put: async () => { throw apiError(message, status); }
+      });
+
+      const result = await client.createOrUpdateFile('me', 'demo', 'notes/today.md', 'new content', 'docs: update');
+
+      assert.deepEqual(result, { success: false, error: message });
+      assert.equal(calls.getContent.length, 1);
+      assert.equal(calls.put.length, 1);
+      assert.equal(calls.put[0].sha, 'previous-sha');
+    });
+  }
+});
+
+test('createOrUpdateFile reads a fresh SHA on the next call after a failed write', async () => {
+  let version = 0;
+  const { client, calls } = stubClient({
+    getContent: async () => ({ data: { type: 'file', sha: `version-${++version}` } }),
+    put: async () => {
+      if (version === 1) throw apiError('File SHA does not match', 409);
+      return { data: { commit: { sha: 'recovered' } } };
+    }
+  });
+
+  const failed = await client.createOrUpdateFile('me', 'demo', 'notes/today.md', 'first', 'docs: update');
+  const recovered = await client.createOrUpdateFile('me', 'demo', 'notes/today.md', 'second', 'docs: update');
+
+  assert.deepEqual(failed, { success: false, error: 'File SHA does not match' });
+  assert.deepEqual(recovered, { success: true, data: { commit: { sha: 'recovered' } } });
+  assert.equal(calls.getContent.length, 2);
+  assert.deepEqual(calls.put.map(params => params.sha), ['version-1', 'version-2']);
+  assert.equal(Buffer.from(calls.put[1].content, 'base64').toString('utf8'), 'second');
 });
 
 test('listOpenPullRequests follows GraphQL pagination', async () => {
