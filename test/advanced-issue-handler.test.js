@@ -601,6 +601,108 @@ for (const [label, remainingMs, minutes] of [
   });
 }
 
+// Freezes Date.now so the capped wait can be compared exactly
+async function withFrozenNow(fn) {
+  const realNow = Date.now;
+  const now = realNow();
+  Date.now = () => now;
+  try {
+    return await fn(now);
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+test('a next issue time written while the clock ran ahead waits at most intervalMinutes.max and is saved capped', async () => {
+  const { handler, created } = createHandler();
+  await withFrozenNow(async (now) => {
+    writeState(handler, {
+      lastDailyReset: new Date(now).toISOString(),
+      repositories: {
+        'me/demo': { issuesCreatedToday: 1, lastIssueTime: now + 365 * 24 * 60 * 60 * 1000, todayTarget: 3, targetRange: { min: 3, max: 3 }, nextIssueTime: now + 366 * 24 * 60 * 60 * 1000 }
+      }
+    });
+
+    const [result] = await handler.processRepositories([repo({ intervalMinutes: { min: 30, max: 90 } })], {}, false, config);
+
+    assert.equal(created.length, 0);
+    assert.equal(result.reason, 'Waiting for interval (90 minutes remaining)');
+    assert.equal(readState(handler).repositories['me/demo'].nextIssueTime, now + 90 * 60 * 1000);
+  });
+});
+
+test('a pending wait longer than a shortened intervalMinutes is cut to the new max', async () => {
+  const { handler } = createHandler();
+  await withFrozenNow(async (now) => {
+    writeState(handler, {
+      lastDailyReset: new Date(now).toISOString(),
+      repositories: {
+        'me/demo': { issuesCreatedToday: 1, lastIssueTime: now, todayTarget: 3, targetRange: { min: 3, max: 3 }, nextIssueTime: now + 600 * 60 * 1000 }
+      }
+    });
+
+    const [result] = await handler.processRepositories([repo({ intervalMinutes: { min: 5, max: 10 } })], {}, false, config);
+
+    assert.equal(result.reason, 'Waiting for interval (10 minutes remaining)');
+    assert.equal(readState(handler).repositories['me/demo'].nextIssueTime, now + 10 * 60 * 1000);
+  });
+});
+
+test('a pending wait is dropped once intervalMinutes is removed from the repository', async () => {
+  const { handler, created } = createHandler();
+  await withFrozenNow(async (now) => {
+    writeState(handler, {
+      lastDailyReset: new Date(now).toISOString(),
+      repositories: {
+        'me/demo': { issuesCreatedToday: 1, lastIssueTime: now, todayTarget: 3, targetRange: { min: 3, max: 3 }, nextIssueTime: now + 60 * 60 * 1000 }
+      }
+    });
+
+    const [result] = await handler.processRepositories([repo({ intervalMinutes: null })], {}, false, config);
+
+    assert.equal(created.length, 1);
+    assert.equal(result.success, true);
+    assert.equal(readState(handler).repositories['me/demo'].nextIssueTime, null);
+  });
+});
+
+test('a pending wait within intervalMinutes.max is kept unchanged', async () => {
+  const { handler, created } = createHandler();
+  await withFrozenNow(async (now) => {
+    const next = now + 45 * 60 * 1000;
+    writeState(handler, {
+      lastDailyReset: new Date(now).toISOString(),
+      repositories: {
+        'me/demo': { issuesCreatedToday: 1, lastIssueTime: now, todayTarget: 3, targetRange: { min: 3, max: 3 }, nextIssueTime: next }
+      }
+    });
+
+    const [result] = await handler.processRepositories([repo({ intervalMinutes: { min: 30, max: 60 } })], {}, false, config);
+
+    assert.equal(created.length, 0);
+    assert.equal(result.reason, 'Waiting for interval (45 minutes remaining)');
+    assert.equal(readState(handler).repositories['me/demo'].nextIssueTime, next);
+  });
+});
+
+test('a dry run caps a stale wait in memory only and leaves the state file alone', async () => {
+  const { handler } = createHandler();
+  await withFrozenNow(async (now) => {
+    const stale = now + 30 * 24 * 60 * 60 * 1000;
+    writeState(handler, {
+      lastDailyReset: new Date(now).toISOString(),
+      repositories: {
+        'me/demo': { issuesCreatedToday: 1, lastIssueTime: now, todayTarget: 3, targetRange: { min: 3, max: 3 }, nextIssueTime: stale }
+      }
+    });
+
+    const [result] = await handler.processRepositories([repo({ intervalMinutes: { min: 10, max: 20 } })], {}, true, config);
+
+    assert.equal(result.reason, 'Waiting for interval (20 minutes remaining)');
+    assert.equal(readState(handler).repositories['me/demo'].nextIssueTime, stale);
+  });
+});
+
 test('the daily reset clears counts so a new day starts from zero', async () => {
   const { handler, created } = createHandler();
   const yesterday = Date.now() - 36 * 60 * 60 * 1000;

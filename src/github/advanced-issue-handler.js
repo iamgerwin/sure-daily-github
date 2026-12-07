@@ -237,6 +237,13 @@ class AdvancedIssueHandler {
     return Number.isInteger(target) && sameRange && target >= min && target <= max;
   }
 
+  // The longest wait between issues the repository's intervalMinutes allows,
+  // with the same default as the roll after each issue; 0 without an interval
+  longestIntervalMs(repo) {
+    if (!repo.intervalMinutes) return 0;
+    return (repo.intervalMinutes.max || 180) * 60 * 1000;
+  }
+
   getRandomElement(array) {
     if (!array || array.length === 0) return null;
     return array[Math.floor(Math.random() * array.length)];
@@ -373,6 +380,22 @@ class AdvancedIssueHandler {
         continue;
       }
       
+      // A stored wait longer than the configured interval allows from now was
+      // written while the clock ran ahead, or before intervalMinutes was
+      // shortened or removed; honored as is, it would hold the repository back
+      // for that whole stale wait (possibly for good). Capped here and saved
+      // with the rest of the state, so the cap does not move with each run.
+      const longestWaitMs = this.longestIntervalMs(repo);
+      if (typeof repoState.nextIssueTime === 'number' && repoState.nextIssueTime > now + longestWaitMs) {
+        const capped = longestWaitMs > 0 ? now + longestWaitMs : null;
+        logger.warn('Next issue time is further ahead than intervalMinutes allows, capping it', {
+          repo: `${repo.owner}/${repo.repo}`,
+          stored: new Date(repoState.nextIssueTime).toISOString(),
+          capped: capped === null ? null : new Date(capped).toISOString()
+        });
+        repoState.nextIssueTime = capped;
+      }
+
       // Check if enough time has passed since last issue
       if (repoState.nextIssueTime && now < repoState.nextIssueTime) {
         // Rounded up: a wait under half a minute would otherwise read as
