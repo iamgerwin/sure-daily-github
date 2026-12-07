@@ -291,7 +291,8 @@ current run (except a rescheduled push) makes the command exit `1`.
 - **Pinned-SHA, fast-forward-only push.** Only the exact SHA that passed the
   test gate is pushed, with a non-force push.
 - **Test gate.** Nothing is pushed unless the tests pass within
-  `testTimeoutMinutes`.
+  `testTimeoutMinutes`. A failed or timed-out gate logs the last lines of
+  the command's output as a warning.
 - **No attribution.** Commit messages are checked and cleaned before the push.
 - **Hooks disabled.** Every git call sets `core.hooksPath` to the null device
   on the command line, which beats anything written to the clone's config.
