@@ -95,6 +95,95 @@ test('ensureLabels stops at the first write its admission refuses and reports it
   assert.equal(calls.filter(c => c.name === 'createLabel').length, 2);
 });
 
+test('ensureLabels resumes after a partial create failure without recreating completed labels', async () => {
+  const existing = [];
+  const failure = Object.assign(new Error('Service unavailable'), { status: 503 });
+  let fail = true;
+  const { github, calls } = await client({
+    listLabelsForRepo: () => ({ data: existing }),
+    createLabel: (params) => {
+      if (fail && params.name === LABEL_DEFINITIONS[2].name) throw failure;
+      existing.push({ ...params });
+      return { data: {} };
+    }
+  });
+
+  await assert.rejects(github.ensureLabels(OWNER, 'demo'), error => error === failure);
+  assert.deepEqual(existing.map(label => label.name), LABEL_DEFINITIONS.slice(0, 2).map(label => label.name));
+  assert.deepEqual(names(calls), ['listLabelsForRepo', 'createLabel', 'createLabel', 'createLabel']);
+
+  fail = false;
+  calls.length = 0;
+  assert.deepEqual(await github.ensureLabels(OWNER, 'demo'), { written: 6, complete: true });
+  assert.deepEqual(calls.filter(call => call.name === 'createLabel').map(call => call.params.name),
+    LABEL_DEFINITIONS.slice(2).map(label => label.name));
+  assert.deepEqual(existing.map(label => label.name), LABEL_DEFINITIONS.map(label => label.name));
+
+  calls.length = 0;
+  assert.deepEqual(await github.ensureLabels(OWNER, 'demo'), { written: 0, complete: true });
+  assert.deepEqual(names(calls), ['listLabelsForRepo']);
+});
+
+test('ensureLabels resumes drift repairs after failure and leaves human-owned labels unchanged', async () => {
+  const existing = LABEL_DEFINITIONS.map(label => ({
+    name: label.name.toUpperCase(), color: 'ffffff', description: 'custom description'
+  }));
+  const humanLabels = existing.slice(-2).map(label => ({ ...label }));
+  const failure = Object.assign(new Error('Forbidden'), { status: 403 });
+  let fail = true;
+  const { github, calls } = await client({
+    listLabelsForRepo: () => ({ data: existing }),
+    updateLabel: (params) => {
+      if (fail && params.name === existing[1].name) throw failure;
+      Object.assign(existing.find(label => label.name === params.name), params);
+      return { data: {} };
+    }
+  });
+
+  await assert.rejects(github.ensureLabels(OWNER, 'demo'), error => error === failure);
+  assert.deepEqual(calls.filter(call => call.name === 'updateLabel').map(call => call.params.name),
+    existing.slice(0, 2).map(label => label.name));
+  assert.equal(existing[0].color, LABEL_DEFINITIONS[0].color);
+  assert.equal(existing[1].color, 'ffffff', 'the failed repair remains pending');
+
+  fail = false;
+  calls.length = 0;
+  assert.deepEqual(await github.ensureLabels(OWNER, 'demo'), { written: 5, complete: true });
+  assert.deepEqual(calls.filter(call => call.name === 'updateLabel').map(call => call.params.name),
+    existing.slice(1, 6).map(label => label.name));
+  assert.equal(calls.some(call => call.name === 'createLabel'), false);
+  assert.deepEqual(existing.slice(-2), humanLabels);
+
+  calls.length = 0;
+  assert.deepEqual(await github.ensureLabels(OWNER, 'demo'), { written: 0, complete: true });
+  assert.deepEqual(names(calls), ['listLabelsForRepo']);
+});
+
+test('ensureLabels resumes an admission-limited setup without retrying already admitted writes', async () => {
+  const existing = [];
+  const { github, calls } = await client({
+    listLabelsForRepo: () => ({ data: existing }),
+    createLabel: (params) => { existing.push({ ...params }); return { data: {} }; }
+  });
+  const admitted = [];
+  const write = async (what, fn) => {
+    admitted.push(what);
+    if (admitted.length > 2) return false;
+    await fn();
+    return true;
+  };
+  assert.deepEqual(await github.ensureLabels(OWNER, 'demo', { write }), { written: 2, complete: false });
+  assert.deepEqual(admitted, LABEL_DEFINITIONS.slice(0, 3).map(label => `create label ${label.name}`));
+
+  calls.length = 0;
+  const resumed = [];
+  assert.deepEqual(await github.ensureLabels(OWNER, 'demo', {
+    write: async (what, fn) => { resumed.push(what); await fn(); return true; }
+  }), { written: 6, complete: true });
+  assert.deepEqual(resumed, LABEL_DEFINITIONS.slice(2).map(label => `create label ${label.name}`));
+  assert.deepEqual(names(calls), ['listLabelsForRepo', ...Array(6).fill('createLabel')]);
+});
+
 test('freshPullRequest reports mergeability, UNKNOWN until GitHub computed it', async () => {
   const pr = (extra) => ({ data: { number: 3, state: 'open', head: { sha: 'h1' }, labels: [], ...extra } });
   let data = pr({ mergeable: true, mergeable_state: 'clean' });
