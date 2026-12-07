@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { randomUUID } from 'crypto';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Anchored to the project root so the service and a manual `cli.js run` share it
@@ -120,7 +121,10 @@ export function acquireRunLock({ now = Date.now(), filePath = lockFilePath() } =
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const contents = JSON.stringify({ pid: process.pid, startedAt: now });
+      // PID and timestamp can repeat when a lock is released and reacquired
+      // within one millisecond. Give each acquisition its own identity so an
+      // earlier release handle cannot remove the new owner's lock.
+      const contents = JSON.stringify({ pid: process.pid, startedAt: now, token: randomUUID() });
       createLockFile(filePath, contents);
       heldLocks.set(filePath, contents);
       return { acquired: true, release: () => releaseRunLock(filePath, contents) };
