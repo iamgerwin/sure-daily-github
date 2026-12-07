@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   PrMaint, decide, fingerprint, recordEscalation, renderDashboard, prMaintLockFile, getPrMaintExitCode, sha1, renderSticky,
   MAX_DASHBOARD_ROWS
@@ -237,6 +238,11 @@ test('fingerprint ignores managed labels but sees human labels, pushes, threads 
   const withThread = fingerprint(pr(1, { reviewThreads: [thread] }));
   assert.notEqual(withThread, base);
   assert.notEqual(fingerprint(pr(1, { reviewThreads: [{ ...thread, lastCommentId: 'C2' }] })), withThread);
+  // Unread threads only enter the fingerprint when there are some, so other PRs keep theirs
+  assert.equal(fingerprint(pr(1, { reviewThreads: [thread], reviewThreadsUnread: 0 })), withThread);
+  const overflow = fingerprint(pr(1, { reviewThreads: [thread], reviewThreadsUnread: 3 }));
+  assert.notEqual(overflow, withThread);
+  assert.notEqual(fingerprint(pr(1, { reviewThreads: [thread], reviewThreadsUnread: 4 })), overflow);
 });
 
 test('fingerprint is stable across label order and unaffected by our own merge-policy status', () => {
@@ -636,6 +642,15 @@ test('pr-maint holds its own lock, separate from run.lock', async (t) => {
 
 test('the default pr-maint lock file is data/pr-maint.lock', () => {
   delete process.env.SDG_PR_MAINT_LOCK_FILE;
+  assert.match(prMaintLockFile(), /data[\\/]pr-maint\.lock$/);
+});
+
+test('a relative SDG_PR_MAINT_LOCK_FILE resolves under the project root whatever the working directory', (t) => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  process.env.SDG_PR_MAINT_LOCK_FILE = ' locks/pr-maint.lock ';
+  t.after(() => { delete process.env.SDG_PR_MAINT_LOCK_FILE; });
+  assert.equal(prMaintLockFile(), path.join(root, 'locks', 'pr-maint.lock'));
+  process.env.SDG_PR_MAINT_LOCK_FILE = '  ';
   assert.match(prMaintLockFile(), /data[\\/]pr-maint\.lock$/);
 });
 

@@ -243,6 +243,90 @@ function stubCronSchedule(t) {
   return scheduled;
 }
 
+function blockedHeartbeat(t) {
+  const dir = fs.mkdtempSync(path.join(heartbeatDir, 'blocked-'));
+  const parent = path.join(dir, 'parent');
+  const file = path.join(parent, 'heartbeat.json');
+  fs.writeFileSync(parent, 'not a directory');
+  const previous = process.env.SDG_HEARTBEAT_FILE;
+  process.env.SDG_HEARTBEAT_FILE = file;
+  t.after(() => { process.env.SDG_HEARTBEAT_FILE = previous; });
+  return {
+    file,
+    repair() {
+      fs.unlinkSync(parent);
+      fs.mkdirSync(parent);
+    }
+  };
+}
+
+test('scheduler starts despite a heartbeat failure and recovers on the next cron tick', async (t) => {
+  const scheduled = stubCronSchedule(t);
+  const heartbeat = blockedHeartbeat(t);
+  const config = { schedule: { enabled: true, cron: '0 9 * * *' }, general: {} };
+  const result = { success: true, summary: { successful: 1 } };
+  let executions = 0;
+  t.mock.method(executor, 'execute', async (received) => {
+    assert.equal(received, config);
+    executions++;
+    return result;
+  });
+
+  assert.equal(scheduler.start(config), true);
+  assert.equal(scheduler.isRunning(), true);
+  assert.equal(scheduled.length, 1);
+  assert.equal(fs.existsSync(heartbeat.file), false);
+
+  assert.equal(await scheduled[0].callback(), result);
+  assert.equal(executions, 1, 'a failed heartbeat must not prevent execution');
+  assert.equal(scheduler.executing, false);
+  assert.equal(scheduler.executionStartedAt, null);
+
+  heartbeat.repair();
+  assert.equal(await scheduled[0].callback(), result);
+  assert.equal(executions, 2);
+  const recorded = JSON.parse(fs.readFileSync(heartbeat.file, 'utf8'));
+  assert.equal(recorded.pid, process.pid);
+  assert.ok(Number.isFinite(Date.parse(recorded.lastTickAt)));
+  assert.deepEqual(fs.readdirSync(path.dirname(heartbeat.file)), ['heartbeat.json']);
+});
+
+test('failed overlap heartbeats preserve the execution guard and recover without a second execution', async (t) => {
+  const heartbeat = blockedHeartbeat(t);
+  const previousLimit = process.env.SDG_MAX_EXECUTION_MINUTES;
+  process.env.SDG_MAX_EXECUTION_MINUTES = '0';
+  t.after(() => {
+    if (previousLimit === undefined) delete process.env.SDG_MAX_EXECUTION_MINUTES;
+    else process.env.SDG_MAX_EXECUTION_MINUTES = previousLimit;
+  });
+  let release;
+  let executions = 0;
+  t.mock.method(executor, 'execute', () => {
+    executions++;
+    return new Promise(resolve => { release = resolve; });
+  });
+  const first = scheduler.runScheduledTask({});
+  const startedAt = scheduler.executionStartedAt;
+  try {
+    assert.deepEqual(await scheduler.runScheduledTask({}), { skipped: true });
+    assert.equal(fs.existsSync(heartbeat.file), false);
+    assert.equal(scheduler.executing, true);
+    assert.equal(scheduler.executionStartedAt, startedAt);
+
+    heartbeat.repair();
+    assert.deepEqual(await scheduler.runScheduledTask({}), { skipped: true });
+    assert.equal(JSON.parse(fs.readFileSync(heartbeat.file, 'utf8')).pid, process.pid);
+    assert.equal(executions, 1);
+    assert.equal(scheduler.executing, true);
+    assert.equal(scheduler.executionStartedAt, startedAt);
+  } finally {
+    release({ success: true });
+    await first;
+  }
+  assert.equal(scheduler.executing, false);
+  assert.equal(scheduler.executionStartedAt, null);
+});
+
 test('start schedules nothing when the schedule is disabled or missing', (t) => {
   const scheduled = stubCronSchedule(t);
 

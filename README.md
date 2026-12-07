@@ -98,6 +98,8 @@ cp .env.example .env
 echo "GITHUB_TOKEN=ghp_your_token_here" > .env
 ```
 
+The `.env` in the current directory is read first; the `.env` in the install directory then fills any variable still unset, so `node /path/to/sure-daily-github/src/cli.js run` works from any directory. Variables already set in the environment (e.g. systemd `Environment=`) always take precedence.
+
 ### 4. Test
 
 ```bash
@@ -166,7 +168,9 @@ hunks keep the newer change; `conflictFixer.sourceHunks` (`push` | `claude` |
 `escalate`) can send them to manual review instead. Test files
 (`test/**`, `__tests__/**`, `*.test.js`, `*.spec.js`) are merged as a union of
 both sides, and a test-count guard leaves the PR for review if a resolved test
-file has fewer tests than either parent. Nothing runs until a repository is
+file has fewer tests than either parent; `.test`/`.spec` files ending in
+`.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts` or `.tsx` are test files too.
+Nothing runs until a repository is
 allowed in the `conflictFixer:` block (default: empty allowlist). Runs are
 idempotent via the run lock and a per-PR head-SHA ledger. See
 [docs/CONFLICT_FIXER.md](./docs/CONFLICT_FIXER.md).
@@ -289,7 +293,7 @@ repositorySelection:
 | `dailyTarget` | number or range | ❌ | Override global target |
 | `path` | string | ❌ | Path for commits (default: daily-updates; surrounding whitespace and leading, trailing, and repeated slashes are ignored) |
 | `commitMessage` | string | ❌ | Commit message template (`${date}`, `${time}` in `general.timezone`, `${timestamp}` UTC ISO, `${repo}`) |
-| `labels` | array | ❌ | Labels to apply (issue mode); each name at most 50 characters, as GitHub requires |
+| `labels` | array | ❌ | Labels to apply (issue mode); each name at most 50 characters, as GitHub requires. A repeated name is sent once (case-insensitive, as on GitHub; the first spelling wins) |
 | `intervalMinutes` | range | ❌ | Issue mode: wait a random `{ min, max }` whole number of minutes between issues (default: no wait) |
 | `weight` | number | ❌ | Positive weight for weighted selection (default: 1) |
 | `testCommand` | string | ❌ | Test command for `fix-conflicts` (overrides detection) |
@@ -451,7 +455,7 @@ Contributions are welcome! Please ensure:
 
 For issues, questions, or contributions:
 - Open an issue on GitHub
-- Check logs in `./logs/` directory
+- Check logs in the `logs/` directory of the install (the path `start` prints), wherever the command was run from
 - Review configuration with `validate` command
 
 ## Release Notes

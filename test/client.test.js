@@ -3,6 +3,69 @@ import assert from 'node:assert/strict';
 
 const { default: GitHubClient, normalizeRepoPath } = await import('../src/github/client.js');
 
+test('getRateLimit reports core limits and converts reset seconds to a Date', async () => {
+  const client = new GitHubClient('ghp_test');
+  let calls = 0;
+  client.octokit = {
+    rest: {
+      rateLimit: {
+        get: async () => {
+          calls++;
+          return {
+            data: {
+              resources: {
+                core: { limit: 5000, remaining: 0, reset: 1796601600 },
+                graphql: { limit: 5000, remaining: 4200, reset: 1796605200 }
+              }
+            }
+          };
+        }
+      }
+    }
+  };
+
+  const result = await client.getRateLimit();
+
+  assert.equal(calls, 1);
+  assert.deepEqual(result, {
+    core: { limit: 5000, remaining: 0, reset: new Date(1796601600000) }
+  });
+  assert.ok(result.core.reset instanceof Date);
+});
+
+for (const message of ['Bad credentials', 'API rate limit exceeded', 'connect ETIMEDOUT']) {
+  test(`getRateLimit reports ${message} and recovers on the next request`, async () => {
+    const client = new GitHubClient('ghp_test');
+    let calls = 0;
+    client.octokit = {
+      rest: {
+        rateLimit: {
+          get: async () => {
+            calls++;
+            if (calls === 2) throw new Error(message);
+            return {
+              data: {
+                resources: {
+                  core: { limit: 5000, remaining: 5000 - calls, reset: 1796601600 + calls }
+                }
+              }
+            };
+          }
+        }
+      }
+    };
+
+    assert.deepEqual(await client.getRateLimit(), {
+      core: { limit: 5000, remaining: 4999, reset: new Date(1796601601000) }
+    });
+    assert.deepEqual(await client.getRateLimit(), { error: message });
+    assert.deepEqual(await client.getRateLimit(), {
+      core: { limit: 5000, remaining: 4997, reset: new Date(1796601603000) }
+    });
+    assert.equal(calls, 3);
+  });
+}
+
 function stubClient({ getContent, put } = {}) {
   const client = new GitHubClient('ghp_test');
   const calls = { getContent: [], put: [] };
