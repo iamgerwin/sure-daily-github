@@ -289,7 +289,10 @@ export class StateManager {
     const repoState = this.getRepoState(owner, repo);
     const day = this.getPeriodKeys(timezone, now).daily;
     const saved = repoState.dailyTarget;
-    if (saved?.day === day && saved.min === min && saved.max === max && Number.isInteger(saved.value)) {
+    // A value outside its own range (hand edit, older schema) is re-rolled: 0
+    // would block the repository all day and a huge one would lift the cap
+    if (saved?.day === day && saved.min === min && saved.max === max
+      && Number.isInteger(saved.value) && saved.value >= min && saved.value <= max) {
       return saved.value;
     }
     const value = crypto.randomInt(min, max + 1);
