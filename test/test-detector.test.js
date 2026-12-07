@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { detectTestCommand, runTestCommand, tailLines } from '../src/utils/test-detector.js';
+import { scrubEnv } from '../src/utils/git.js';
 
 function repoDir(t, files = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-detect-'));
@@ -217,6 +218,71 @@ test('runTestCommand kills a command that exceeds the timeout', async (t) => {
   const result = await runTestCommand('sleep 30', { cwd: repoDir(t), env: process.env, timeoutMs: 100 });
   assert.equal(result.timedOut, true);
   assert.notEqual(result.code, 0);
+});
+
+test('runTestCommand runs inside the requested checkout even when its path contains spaces', async (t) => {
+  const dir = path.join(repoDir(t), 'checkout with spaces');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'marker.txt'), 'checkout marker');
+  fs.writeFileSync(path.join(dir, 'inspect.cjs'), `
+    const fs = require('node:fs');
+    process.stdout.write(JSON.stringify({
+      cwd: process.cwd(),
+      marker: fs.readFileSync('marker.txt', 'utf8')
+    }));
+  `);
+
+  const result = await runTestCommand(`"${process.execPath}" inspect.cjs`, {
+    cwd: dir, env: process.env, timeoutMs: 10000
+  });
+  assert.equal(result.code, 0, result.output);
+  assert.equal(result.timedOut, false);
+  assert.deepEqual(JSON.parse(result.output), {
+    cwd: fs.realpathSync(dir),
+    marker: 'checkout marker'
+  });
+});
+
+test('runTestCommand does not inherit credentials excluded from the supplied environment', async (t) => {
+  // Use a fake parent credential so this catches accidental inheritance even
+  // on machines where no real credentials are configured.
+  const key = 'SDG_TEST_PARENT_SECRET';
+  const previous = process.env[key];
+  process.env[key] = 'parent-only-test-value';
+  t.after(() => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  });
+  const dir = repoDir(t, {
+    'inspect.cjs': `
+      process.stdout.write(JSON.stringify({
+        secret: process.env.SDG_TEST_PARENT_SECRET ?? null,
+        token: process.env.GITHUB_TOKEN ?? null,
+        cloud: process.env.AWS_SECRET_ACCESS_KEY ?? null,
+        gitConfig: process.env.GIT_CONFIG_COUNT ?? null,
+        ci: process.env.CI ?? null,
+        lang: process.env.LANG ?? null
+      }));
+    `
+  });
+  const env = {
+    ...scrubEnv({
+      ...process.env,
+      GITHUB_TOKEN: 'fake-token',
+      AWS_SECRET_ACCESS_KEY: 'fake-cloud-secret',
+      GIT_CONFIG_COUNT: '1',
+      LANG: 'C'
+    }),
+    CI: 'true'
+  };
+  const result = await runTestCommand(`"${process.execPath}" inspect.cjs`, {
+    cwd: dir, env, timeoutMs: 10000
+  });
+  assert.equal(result.code, 0, result.output);
+  assert.equal(result.timedOut, false);
+  assert.deepEqual(JSON.parse(result.output), {
+    secret: null, token: null, cloud: null, gitConfig: null, ci: 'true', lang: 'C'
+  });
 });
 
 test('runTestCommand does not kill a command when the timeout exceeds the timer limit', async (t) => {
