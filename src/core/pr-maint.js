@@ -5,7 +5,7 @@ import GitHubClient from '../github/client.js';
 import { PrMaintGitHub } from '../github/pr-labels.js';
 import config from '../config/loader.js';
 import logger from '../utils/logger.js';
-import { acquireRunLock } from '../utils/run-lock.js';
+import { acquireRunLock, resolveLockPath } from '../utils/run-lock.js';
 import { PrMaintLedger, repoState } from '../utils/pr-maint-ledger.js';
 import { ActionExecutor, effectiveMode } from './executor.js';
 import { isConflicted, selectRepositories, gateReason } from './conflict-fixer.js';
@@ -28,7 +28,7 @@ const retryable = (outcome) => outcome.status === 'error'
   || (outcome.status === 'denied' && RETRY_RULES.has(outcome.verdict.rule));
 
 export function prMaintLockFile() {
-  return process.env.SDG_PR_MAINT_LOCK_FILE || DEFAULT_LOCK_FILE;
+  return resolveLockPath(process.env.SDG_PR_MAINT_LOCK_FILE, DEFAULT_LOCK_FILE);
 }
 
 export const sha1 = (value) => crypto.createHash('sha1').update(String(value)).digest('hex');
@@ -51,14 +51,20 @@ export function fingerprint(pr) {
   ];
   // Threads past the ones read are only visible through their count. Added
   // only when some went unread, so every other PR keeps its fingerprint.
-  if (unreadThreads(pr) > 0) parts.push({ reviewThreadCount: pr.reviewThreadCount });
+  const unread = unreadThreads(pr);
+  if (unread > 0) parts.push(unread);
   return sha1(JSON.stringify(parts));
 }
 
 // Review threads GitHub reported beyond the ones the snapshot read
 export function unreadThreads(pr) {
   const count = pr.reviewThreadCount;
-  return Number.isInteger(count) ? Math.max(0, count - pr.reviewThreads.length) : 0;
+  const unread = pr.reviewThreadsUnread;
+  return Math.max(
+    Number.isInteger(count) ? count - pr.reviewThreads.length : 0,
+    Number.isInteger(unread) ? unread : 0,
+    0
+  );
 }
 
 // Our managed labels on a PR, in a stable order
@@ -107,8 +113,14 @@ function waitingNext(pr) {
   const open = pr.reviewThreads.filter(t => !t.isResolved).length;
   // Unread threads may be unresolved: never report the threads as done
   const unread = unreadThreads(pr);
-  if (unread) return `${open} unresolved of the first ${pr.reviewThreads.length} review threads, ${unread} more not read`;
-  if (open) return `${open} unresolved review thread${open === 1 ? '' : 's'}`;
+  // Keep the total-count snapshot's status wording; older unread-only
+  // snapshots still render their existing status text.
+  if (unread && Number.isInteger(pr.reviewThreadCount)) {
+    return `${open} unresolved of the first ${pr.reviewThreads.length} review threads, ${unread} more not read`;
+  }
+  const threads = `${open} unresolved review thread${open === 1 ? '' : 's'}`;
+  if (unread > 0) return `${threads} in the first ${pr.reviewThreads.length}; ${unread} more could not be read`;
+  if (open) return threads;
   return 'waiting for the merge policy (ships in a later release)';
 }
 

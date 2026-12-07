@@ -172,6 +172,14 @@ export function reviewThreadCount(connection) {
   return Number.isInteger(total) && total > read ? total : read;
 }
 
+// Threads past the first 100 the snapshot reads. Those are the newest, so
+// without this count a new thread or an unresolved one there would neither
+// wake the PR nor show in its status comment. A response without totalCount
+// is treated as complete.
+export function unreadCount(connection) {
+  return reviewThreadCount(connection) - (connection?.nodes?.length || 0);
+}
+
 export function normalizePullRequest(node) {
   const connection = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
   const contexts = connection?.nodes || [];
@@ -193,6 +201,7 @@ export function normalizePullRequest(node) {
       lastCommentId: t.latest?.nodes?.[0]?.id || null
     })),
     reviewThreadCount: reviewThreadCount(node.reviewThreads),
+    reviewThreadsUnread: unreadCount(node.reviewThreads),
     reviews: (node.reviews?.nodes || []).map(r => ({ id: r.id, state: r.state, author: r.author?.login || null })),
     checks: contextsState(connection),
     mergePolicy: mergePolicyState(contexts)

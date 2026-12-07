@@ -1,10 +1,9 @@
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
-import { readLedgerObject } from './ledger-file.js';
+import { readLedgerObject, ledgerFilePath } from './ledger-file.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_LEDGER_FILE = path.join(__dirname, '../../data/babysitter-state.json');
+// SDG_BABYSITTER_STATE_FILE, a relative value anchored to the project root
+export const babysitterLedgerFilePath = () => ledgerFilePath('SDG_BABYSITTER_STATE_FILE', 'data/babysitter-state.json');
 
 // Terminal states: the comment is never processed again. Its reply may still be
 // pending (replyPending), in which case only the delivery is retried.
@@ -27,7 +26,7 @@ const isObject = (value) => value && typeof value === 'object' && !Array.isArray
 // with which reply/commit, so a comment is answered exactly once across runs
 export class BabysitterLedger {
   constructor(options = {}) {
-    this.filePath = options.filePath || process.env.SDG_BABYSITTER_STATE_FILE || DEFAULT_LEDGER_FILE;
+    this.filePath = options.filePath || babysitterLedgerFilePath();
     this.data = this.load();
   }
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   PrMaint, decide, fingerprint, recordEscalation, renderDashboard, prMaintLockFile, getPrMaintExitCode, sha1, renderSticky,
   MAX_DASHBOARD_ROWS, targetLifecycle, unreadThreads
@@ -237,6 +238,11 @@ test('fingerprint ignores managed labels but sees human labels, pushes, threads 
   const withThread = fingerprint(pr(1, { reviewThreads: [thread] }));
   assert.notEqual(withThread, base);
   assert.notEqual(fingerprint(pr(1, { reviewThreads: [{ ...thread, lastCommentId: 'C2' }] })), withThread);
+  // Unread threads only enter the fingerprint when there are some, so other PRs keep theirs
+  assert.equal(fingerprint(pr(1, { reviewThreads: [thread], reviewThreadsUnread: 0 })), withThread);
+  const overflow = fingerprint(pr(1, { reviewThreads: [thread], reviewThreadsUnread: 3 }));
+  assert.notEqual(overflow, withThread);
+  assert.notEqual(fingerprint(pr(1, { reviewThreads: [thread], reviewThreadsUnread: 4 })), overflow);
 });
 
 test('fingerprint wakes on a review thread added past the ones the snapshot read', () => {
@@ -247,6 +253,18 @@ test('fingerprint wakes on a review thread added past the ones the snapshot read
   const past = fingerprint(pr(1, { reviewThreads: threads, reviewThreadCount: 101 }));
   assert.notEqual(past, fingerprint(pr(1, { reviewThreads: threads, reviewThreadCount: 100 })));
   assert.notEqual(fingerprint(pr(1, { reviewThreads: threads, reviewThreadCount: 102 })), past);
+});
+
+test('total and unread thread snapshots share a fingerprint without double counting', () => {
+  const reviewThreads = [{ id: 'T1', isResolved: true, lastCommentId: 'C1' }];
+  const total = pr(1, { reviewThreads, reviewThreadCount: 4 });
+  const unread = pr(1, { reviewThreads, reviewThreadsUnread: 3 });
+  const both = pr(1, { reviewThreads, reviewThreadCount: 4, reviewThreadsUnread: 3 });
+  assert.equal(unreadThreads(both), 3);
+  assert.equal(fingerprint(total), fingerprint(unread));
+  assert.equal(fingerprint(total), fingerprint(both));
+  assert.equal(targetLifecycle(both).next, targetLifecycle(total).next);
+  assert.equal(unreadThreads(pr(1, { reviewThreads, reviewThreadCount: 1, reviewThreadsUnread: 3 })), 3);
 });
 
 test('the waiting status never reports review threads as done when some were not read', () => {
@@ -661,6 +679,15 @@ test('pr-maint holds its own lock, separate from run.lock', async (t) => {
 
 test('the default pr-maint lock file is data/pr-maint.lock', () => {
   delete process.env.SDG_PR_MAINT_LOCK_FILE;
+  assert.match(prMaintLockFile(), /data[\\/]pr-maint\.lock$/);
+});
+
+test('a relative SDG_PR_MAINT_LOCK_FILE resolves under the project root whatever the working directory', (t) => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  process.env.SDG_PR_MAINT_LOCK_FILE = ' locks/pr-maint.lock ';
+  t.after(() => { delete process.env.SDG_PR_MAINT_LOCK_FILE; });
+  assert.equal(prMaintLockFile(), path.join(root, 'locks', 'pr-maint.lock'));
+  process.env.SDG_PR_MAINT_LOCK_FILE = '  ';
   assert.match(prMaintLockFile(), /data[\\/]pr-maint\.lock$/);
 });
 

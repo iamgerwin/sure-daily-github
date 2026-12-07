@@ -295,6 +295,56 @@ test('time variations without a daily range create issueCount issues, matching t
   assert.equal(handler.checkLimits(fixedRepo('rand-no-daily'), config).limits.dailyMax, 3);
 });
 
+test('an issueCount range caps each day at one rolled target, not at its max', async () => {
+  const { handler, calls } = createHandler();
+  const config = { randomization: { enabled: true, issueCount: { min: 2, max: 5 } } };
+  const repo = fixedRepo('rand-rolled');
+  // Today's target was rolled as 2; later runs that day must stop there
+  const day = state.getPeriodKeys('UTC', new Date()).daily;
+  state.getRepoState('me', 'rand-rolled').dailyTarget = { day, min: 2, max: 5, value: 2 };
+
+  await handler.processRepositories([repo], {}, false, config);
+  await handler.processRepositories([repo], {}, false, config);
+  await handler.processRepositories([repo], {}, false, config);
+
+  assert.equal(calls.length, 2);
+  const { allowed, limits } = handler.checkLimits(repo, config);
+  assert.equal(allowed, false);
+  assert.equal(limits.dailyMax, 2);
+});
+
+test('an issueCount range rolls a target within the range and keeps it for the day', () => {
+  const { handler } = createHandler();
+  const config = { randomization: { enabled: true, issueCount: { min: 3, max: 9 } } };
+  const repo = fixedRepo('rand-stable');
+
+  const first = handler.checkLimits(repo, config).limits.dailyMax;
+  assert.ok(Number.isInteger(first) && first >= 3 && first <= 9, `rolled ${first}`);
+  for (let i = 0; i < 10; i++) {
+    assert.equal(handler.checkLimits(repo, config).limits.dailyMax, first);
+  }
+  assert.equal(state.getRepoState('me', 'rand-stable').dailyTarget.value, first);
+});
+
+test('a timeVariations.daily range rolls the daily cap for the next day anew', () => {
+  const { handler } = createHandler();
+  const config = {
+    randomization: {
+      enabled: true,
+      issueCount: { min: 1, max: 1 },
+      timeVariations: { enabled: true, daily: { min: 4, max: 8 } }
+    }
+  };
+  const repo = fixedRepo('rand-next-day');
+  const today = new Date('2026-11-10T12:00:00Z');
+  const tomorrow = new Date('2026-11-11T12:00:00Z');
+
+  const target = handler.checkLimits(repo, config, null, today).limits.dailyMax;
+  assert.ok(target >= 4 && target <= 8);
+  handler.checkLimits(repo, config, null, tomorrow);
+  assert.equal(state.getRepoState('me', 'rand-next-day').dailyTarget.day, '2026-11-11');
+});
+
 test('disabled randomization keeps the repository dailyTarget as the daily cap', () => {
   const { handler } = createHandler();
   const config = { randomization: { enabled: false, issueCount: { min: 5, max: 5 } } };
@@ -326,6 +376,19 @@ test('a simple issue-mode dry run previews the rendered title and labels', async
   assert.equal(result.dryRun, true);
   assert.deepEqual(result.preview, { title: 'preview log 2026-03-10', labels: ['daily', 'bot'] });
   assert.equal(calls.length, 0);
+});
+
+test('simple issue mode sends each repository label once, keeping the first spelling', async () => {
+  const { handler, calls } = createHandler();
+  const repo = { ...repoConfig('dup-labels'), labels: ['automated', 'Bug', 'automated', 'bug', 'docs'] };
+
+  const preview = await handler.createDailyIssue(repo, {}, true);
+  assert.deepEqual(preview.preview.labels, ['automated', 'Bug', 'docs']);
+
+  const result = await handler.createDailyIssue(repo, {}, false);
+  assert.equal(result.success, true);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].labels, ['automated', 'Bug', 'docs']);
 });
 
 test('a simple issue-mode dry run previews the default labels when none are configured', async () => {

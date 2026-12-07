@@ -3,6 +3,7 @@ import state from '../utils/state.js';
 import logger from '../utils/logger.js';
 import randomizer from '../utils/randomizer.js';
 import { getTemplateDateParts } from '../utils/template-date.js';
+import { uniqueLabels } from './advanced-issue-handler.js';
 
 class IssueHandler {
   // Without a token only the local-state methods (getStatus) are usable
@@ -91,7 +92,13 @@ class IssueHandler {
       ? (timeVar?.enabled ? timeVar.daily : null) ?? randomization.issueCount
       : null;
     const actualTarget = targetCount || randomTarget || dailyTarget;
-    const dailyMax = typeof actualTarget === 'object' ? actualTarget.max : actualTarget;
+    // A range rolls one target per repository per day, persisted like commit
+    // mode's, so every run that day and `status` share it. Capping at the
+    // range max instead let a schedule with several runs a day reach max
+    // every day, so the "issues per day" range was never actually random.
+    const dailyMax = actualTarget && typeof actualTarget === 'object'
+      ? state.getDailyTarget(owner, repo, actualTarget, timezone, now)
+      : actualTarget;
     const hourlyMax = timeVar?.enabled ? timeVar?.hourly?.max : undefined;
     const weeklyMax = timeVar?.enabled ? timeVar?.weekly?.max : undefined;
 
@@ -123,7 +130,9 @@ class IssueHandler {
 
       // Generate issue content
       const { title, body } = this.generateIssueContent(contentTemplate, timezone, now, repo);
-      const labels = repoConfig.labels || ['automated'];
+      // Each label once, as in advanced issue mode: GitHub label names are
+      // case-insensitive, so ["bug", "Bug"] or a repeated name is one label
+      const labels = uniqueLabels(repoConfig.labels || ['automated']);
 
       // Rendered like a real run, so a dry run shows the title and labels an
       // issue would get (as advanced issue mode does)

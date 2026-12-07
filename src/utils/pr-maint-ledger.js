@@ -1,10 +1,9 @@
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
-import { readLedgerObject } from './ledger-file.js';
+import { readLedgerObject, ledgerFilePath } from './ledger-file.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_LEDGER_FILE = path.join(__dirname, '../../data/pr-maint-state.json');
+// SDG_PR_MAINT_STATE_FILE, a relative value anchored to the project root
+export const prMaintLedgerFilePath = () => ledgerFilePath('SDG_PR_MAINT_STATE_FILE', 'data/pr-maint-state.json');
 
 export function emptyState() {
   return { breaker: null, writes: [], repos: {} };
@@ -50,7 +49,7 @@ function normalize(parsed) {
 // the source of truth: deleting this file costs reads, not duplicate writes.
 export class PrMaintLedger {
   constructor({ filePath } = {}) {
-    this.filePath = filePath || process.env.SDG_PR_MAINT_STATE_FILE || DEFAULT_LEDGER_FILE;
+    this.filePath = filePath || prMaintLedgerFilePath();
   }
 
   load() {

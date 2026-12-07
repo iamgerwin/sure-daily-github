@@ -38,7 +38,7 @@ The restarted scheduler writes a fresh heartbeat on start, so a heartbeat that i
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `HEARTBEAT_MAX_AGE_MINUTES` | `0` (off) | Heartbeat age, in whole minutes, after which a running service is restarted |
+| `HEARTBEAT_MAX_AGE_MINUTES` | `0` (off) | Heartbeat age, in whole minutes, after which a running service is restarted. Surrounding whitespace is ignored; any other non-numeric value is logged and turns the check off |
 | `SDG_MAX_EXECUTION_MINUTES` | unset (off) | Set on the service: minutes an execution may stay in flight before skipped ticks stop refreshing the heartbeat |
 | `SDG_HEARTBEAT_FILE` | `data/scheduler-heartbeat.json` | Heartbeat location; set the same value for the service and the health check. When it is not in the health check's environment, the script reads it from the app's `.env` as the service does, and a relative path is resolved against the app directory |
 | `SDG_APP_DIR` | the script's parent directory | Install directory holding `logs/` and `data/` |
@@ -143,7 +143,7 @@ journalctl -u sure-daily-github -n 50
 
 - **Main Scheduler**: `/opt/sure-daily-github/src/cli.js`
 - **Configuration**: `/opt/sure-daily-github/config/config.yaml`
-- **State File**: `/opt/sure-daily-github/data/issue-state.json`
+- **State Files**: `/opt/sure-daily-github/data/state.json` (commit and simple issue mode counters) and `/opt/sure-daily-github/data/issue-state.json` (advanced issue mode); `verify-status.sh` reports whichever exists
 - **Systemd Service**: `/etc/systemd/system/sure-daily-github.service`
 - **Health Check Script**: `/opt/sure-daily-github/scripts/health-check.sh`
 - **Status Script**: `/opt/sure-daily-github/scripts/verify-status.sh`

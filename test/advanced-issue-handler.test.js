@@ -265,6 +265,35 @@ test('backs up a corrupt state file instead of silently discarding it', async ()
   assert.ok(fs.readdirSync(dir).some(f => f.startsWith('issue-state.json.corrupt-')));
 });
 
+// status and dry runs load without saving, so the corrupt file stays in place
+test('keeps one backup when the same corrupt state file is loaded again', async () => {
+  const { handler } = createHandler();
+  const dir = path.dirname(handler.stateFile);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(handler.stateFile, '{"repositories": {');
+  const backups = () => fs.readdirSync(dir).filter(f => f.startsWith('issue-state.json.corrupt-'));
+
+  await handler.loadState();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await handler.loadState();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  // A later process (the next `status` or scheduled dry run) reuses it too
+  const nextProcess = new AdvancedIssueHandler('ghp_test');
+  nextProcess.stateFile = handler.stateFile;
+  await nextProcess.loadState();
+
+  assert.equal(backups().length, 1);
+  assert.equal(fs.readFileSync(path.join(dir, backups()[0]), 'utf8'), '{"repositories": {');
+
+  // Different corrupt content is new information and gets its own copy
+  fs.writeFileSync(handler.stateFile, 'not json');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await handler.loadState();
+
+  assert.equal(backups().length, 2);
+  assert.ok(backups().some(f => fs.readFileSync(path.join(dir, f), 'utf8') === 'not json'));
+});
+
 function captureErrors(t) {
   const calls = [];
   const original = logger.error;
@@ -366,6 +395,22 @@ test('keeps a valid count from an existing entry', async () => {
   }
 
   assert.equal(created.length, 1);
+});
+
+test('status reports unparseable stored times as absent instead of throwing', async () => {
+  const { handler } = createHandler();
+  writeState(handler, {
+    lastDailyReset: 'not-a-date',
+    repositories: {
+      'me/demo': { issuesCreatedToday: 1, lastIssueTime: 'garbage', todayTarget: 3, nextIssueTime: 1e20 }
+    }
+  });
+
+  const { lastDailyReset, repositories: [status] } = await handler.getStatus([repo()], 'UTC');
+
+  assert.equal(lastDailyReset, null);
+  assert.equal(status.lastIssueTime, 'Never');
+  assert.equal(status.nextIssueTime, 'Any time');
 });
 
 test('status reports today\'s progress when state is from the current day', async () => {
@@ -933,4 +978,40 @@ test('a template label that repeats a repository label is sent once', async () =
   await handler.processRepositories([repo({ labels: ['automated', 'BUG'] })], null, false, cfg);
   assert.equal(created.length, 1);
   assert.deepEqual(created[0].labels, ['Automated', 'bug']);
+});
+
+// A run started just before midnight crosses it during the pause between
+// repositories; every issue it creates is counted in the day the run reset to,
+// so each one must also be dated in that day
+test('dates every issue of a run from the clock reading that counts it', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-23T23:59:59.000Z') });
+  const { handler, created } = createHandler();
+  handler.delay = async () => t.mock.timers.tick(2000);
+  const cfg = {
+    ...config,
+    contentTemplates: [{ title: 'Daily ${repo} ${date}', body: 'At ${date} ${time} (${timestamp})' }]
+  };
+
+  await handler.processRepositories([repo({ repo: 'one' }), repo({ repo: 'two' })], null, false, cfg);
+
+  assert.equal(created.length, 2);
+  assert.deepEqual(created.map(issue => issue.title), ['Daily one 2026-11-23', 'Daily two 2026-11-23']);
+  assert.equal(created[1].body, 'At 2026-11-23 23:59:59 (2026-11-23T23:59:59.000Z)');
+
+  const state = readState(handler);
+  assert.equal(state.lastDailyReset, '2026-11-23T23:59:59.000Z');
+  assert.equal(state.repositories['me/two'].lastIssueTime, Date.parse('2026-11-23T23:59:59.000Z'));
+});
+
+test('processRepositories takes its clock reading from the caller', async () => {
+  const { handler, created } = createHandler();
+  const at = new Date('2026-03-01T08:30:00.000Z');
+  const cfg = { ...config, general: { timezone: 'Asia/Manila' }, contentTemplates: [{ title: '${date} ${time}', body: 'B' }] };
+
+  await handler.processRepositories([repo()], null, false, cfg, at);
+
+  assert.equal(created[0].title, '2026-03-01 16:30:00');
+  const state = readState(handler);
+  assert.equal(state.lastDailyReset, at.toISOString());
+  assert.equal(state.repositories['me/demo'].lastIssueTime, at.getTime());
 });
