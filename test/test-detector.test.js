@@ -213,6 +213,33 @@ test('runTestCommand reports exit code and output', async (t) => {
   assert.equal(failed.output, 'boom\n');
 });
 
+for (const stream of ['stdout', 'stderr']) {
+  test(`runTestCommand bounds ${stream} output while preserving failure diagnostics`, async (t) => {
+    const dir = repoDir(t);
+    const limit = 64 * 1024;
+    const diagnostic = '\nFAIL: final diagnostic\n';
+
+    for (const length of [limit - 1, limit, limit + 32768]) {
+      // An ASCII payload gives an exact character count. Waiting for normal
+      // exit lets Node drain the pipe even when it exceeds a single read.
+      const script = `process.${stream}.write("x".repeat(${length - diagnostic.length}) + ${JSON.stringify(diagnostic)}); process.exitCode = 7;`;
+      const result = await runTestCommand(`"${process.execPath}" -e '${script}'`, {
+        cwd: dir,
+        env: process.env,
+        timeoutMs: 10000
+      });
+
+      assert.equal(result.code, 7, `payload length ${length}`);
+      assert.equal(result.timedOut, false, `payload length ${length}`);
+      assert.equal(
+        result.output,
+        'x'.repeat(Math.min(length, limit) - diagnostic.length) + diagnostic,
+        `payload length ${length} keeps the complete output or its bounded tail`
+      );
+    }
+  });
+}
+
 test('runTestCommand kills a command that exceeds the timeout', async (t) => {
   const result = await runTestCommand('sleep 30', { cwd: repoDir(t), env: process.env, timeoutMs: 100 });
   assert.equal(result.timedOut, true);
