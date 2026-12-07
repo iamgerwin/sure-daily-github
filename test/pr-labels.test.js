@@ -139,6 +139,89 @@ test('freshPullRequest treats check contexts past the 100 it reads as pending', 
   assert.equal((await github.freshPullRequest(OWNER, 'demo', 3, { checks: true })).checks, 'SUCCESS');
 });
 
+test('freshPullRequest propagates a failed REST read without querying checks and recovers on retry', async () => {
+  const failure = Object.assign(new Error('pull request unavailable'), { status: 503 });
+  let unavailable = true;
+  const stub = stubOctokit();
+  stub.octokit.rest.pulls = {
+    get: async (params) => {
+      stub.calls.push({ name: 'getPullRequest', params });
+      if (unavailable) throw failure;
+      return { data: { number: 3, state: 'closed', head: { sha: 'h2' }, labels: ['babysit', { name: 'needs-human' }], mergeable: false, mergeable_state: 'dirty' } };
+    }
+  };
+  const github = new PrMaintGitHub(stub.octokit);
+
+  await assert.rejects(github.freshPullRequest(OWNER, 'demo', 3, { checks: true }), error => error === failure);
+  assert.deepEqual(stub.calls, [{
+    name: 'getPullRequest', params: { owner: OWNER, repo: 'demo', pull_number: 3 }
+  }]);
+
+  unavailable = false;
+  assert.deepEqual(await github.freshPullRequest(OWNER, 'demo', 3), {
+    number: 3, state: 'CLOSED', headRefOid: 'h2', labels: ['babysit', 'needs-human'],
+    mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY'
+  });
+  assert.deepEqual(names(stub.calls), ['getPullRequest', 'getPullRequest']);
+});
+
+test('freshPullRequest retries both reads after a checks failure instead of reusing the old head', async () => {
+  const failure = Object.assign(new Error('checks unavailable'), { status: 502 });
+  let head = 'h1';
+  let unavailable = true;
+  const stub = stubOctokit({
+    graphql: () => {
+      if (unavailable) throw failure;
+      return { repository: { pullRequest: { commits: { nodes: [{
+        commit: { oid: head, statusCheckRollup: { contexts: { nodes: [
+          { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }
+        ] } } }
+      }] } } } };
+    }
+  });
+  stub.octokit.rest.pulls = {
+    get: async (params) => {
+      stub.calls.push({ name: 'getPullRequest', params });
+      return { data: { number: 3, state: 'open', head: { sha: head }, labels: [] } };
+    }
+  };
+  const github = new PrMaintGitHub(stub.octokit);
+
+  await assert.rejects(github.freshPullRequest(OWNER, 'demo', 3, { checks: true }), error => error === failure);
+  head = 'h2';
+  unavailable = false;
+  const fresh = await github.freshPullRequest(OWNER, 'demo', 3, { checks: true });
+  assert.equal(fresh.headRefOid, 'h2');
+  assert.equal(fresh.checks, 'SUCCESS');
+  assert.deepEqual(names(stub.calls), ['getPullRequest', 'graphql', 'getPullRequest', 'graphql']);
+  for (const call of stub.calls.filter(c => c.name === 'graphql')) {
+    assert.deepEqual(call.params, { owner: OWNER, repo: 'demo', number: 3 });
+  }
+});
+
+test('freshPullRequest fails closed when live check evidence is absent', async () => {
+  let response;
+  const stub = stubOctokit({ graphql: () => response });
+  stub.octokit.rest.pulls = {
+    get: async () => ({ data: { number: 3, state: 'open', head: { sha: 'h1' }, labels: [] } })
+  };
+  const github = new PrMaintGitHub(stub.octokit);
+  const cases = [
+    {},
+    { repository: null },
+    { repository: { pullRequest: null } },
+    { repository: { pullRequest: { commits: { nodes: [] } } } },
+    { repository: { pullRequest: { commits: { nodes: [{ commit: null }] } } } },
+    { repository: { pullRequest: { commits: { nodes: [{ commit: { oid: 'h1', statusCheckRollup: null } }] } } } },
+    { repository: { pullRequest: { commits: { nodes: [{ commit: { oid: 'h1', statusCheckRollup: { contexts: { nodes: [] } } } }] } } } }
+  ];
+
+  for (response of cases) {
+    assert.equal((await github.freshPullRequest(OWNER, 'demo', 3, { checks: true })).checks, null, JSON.stringify(response));
+  }
+  assert.equal(stub.calls.length, cases.length);
+});
+
 test('readDashboard returns null for a deleted, closed, or foreign issue', async () => {
   const issue = { number: 77, state: 'open', body: `${MARKERS.dashboard}\nx`, user: { login: OWNER } };
   let respond = () => ({ data: issue });
