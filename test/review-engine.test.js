@@ -654,7 +654,7 @@ test('runTriage and runImplement with nothing to do succeed without calling the 
   const dir = tmpDir();
   const { runner, calls } = stubRunner();
   const triage = await runTriage({ engine: 'opencode', model: 'm', cwd: '/w', pr, comments: [], diff: '', outputFile: path.join(dir, 'triage.json'), runner });
-  assert.deepEqual(triage, { ok: true, decisions: [], missing: [], batchFailures: [] });
+  assert.deepEqual(triage, { ok: true, decisions: [], missing: [], conflicting: [], batchFailures: [] });
   const implement = await runImplement({ engine: 'opencode', model: 'm', cwd: '/w', pr, items: [], reportFile: path.join(dir, 'implement.json'), runner });
   assert.deepEqual(implement, { ok: true, report: { fixes: [], missing: [], conflicting: [], batchFailures: [] } });
   assert.equal(calls.length, 0);
