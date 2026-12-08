@@ -174,6 +174,57 @@ test('createOrUpdateFile passes the existing sha for updates', async () => {
   assert.equal(calls.put[0].sha, 'old');
 });
 
+for (const { status, message, exists } of [
+  { status: 403, message: 'Resource not accessible by integration', exists: false },
+  { status: 409, message: 'File SHA does not match', exists: true },
+  { status: 422, message: 'Validation Failed', exists: true }
+]) {
+  test(`createOrUpdateFile reports a ${status} write failure and refreshes the lookup on recovery`, async () => {
+    let lookups = 0;
+    const { client, calls } = stubClient({
+      getContent: async () => {
+        lookups++;
+        if (!exists) {
+          throw Object.assign(new Error('Not Found'), { status: 404 });
+        }
+        return { data: { type: 'file', sha: lookups === 1 ? 'old-sha' : 'fresh-sha' } };
+      }
+    });
+    const committed = { commit: { sha: 'new-commit' }, content: { sha: 'new-file-sha' } };
+    client.octokit.rest.repos.createOrUpdateFileContents = async (params) => {
+      calls.put.push(params);
+      if (calls.put.length === 1) {
+        throw Object.assign(new Error(message), { status });
+      }
+      return { data: committed };
+    };
+
+    const write = () => client.createOrUpdateFile(
+      'me', 'demo', '/notes//today.md', 'Daily update ✓\n', 'docs: daily update', 'updates'
+    );
+    assert.deepEqual(await write(), { success: false, error: message });
+    assert.equal(calls.getContent.length, 1);
+    assert.equal(calls.put.length, 1, 'a rejected write is not retried inside the client');
+
+    assert.deepEqual(await write(), { success: true, data: committed });
+    assert.equal(lookups, 2, 'the next call must read the current file instead of reusing its SHA');
+    assert.deepEqual(calls.getContent, [
+      { owner: 'me', repo: 'demo', path: 'notes/today.md', ref: 'updates' },
+      { owner: 'me', repo: 'demo', path: 'notes/today.md', ref: 'updates' }
+    ]);
+    const expected = {
+      owner: 'me', repo: 'demo', path: 'notes/today.md',
+      message: 'docs: daily update',
+      content: Buffer.from('Daily update ✓\n').toString('base64'),
+      branch: 'updates'
+    };
+    assert.deepEqual(calls.put, [
+      { ...expected, ...(exists ? { sha: 'old-sha' } : {}) },
+      { ...expected, ...(exists ? { sha: 'fresh-sha' } : {}) }
+    ]);
+  });
+}
+
 test('createOrUpdateFile fails without calling the API for an invalid path', async () => {
   const { client, calls } = stubClient();
   const result = await client.createOrUpdateFile('me', 'demo', '../escape.md', 'hi', 'docs: update');
