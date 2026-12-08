@@ -179,12 +179,12 @@ test('start writes a heartbeat before the first tick', (t) => {
 // call and, unless `active` is false, reports the service as active.
 // `heartbeat` is where the stale/fresh heartbeat is written, `dotenv` the
 // app's .env contents and `env` extra variables for the script.
-function runHealthCheck(t, { heartbeatAgeMinutes, maxAge, active = true, dir = tmpDir(t), heartbeat = path.join(dir, 'data', 'scheduler-heartbeat.json'), dotenv, env: extraEnv = {} }) {
+function runHealthCheck(t, { heartbeatAgeMinutes, maxAge, active = true, restartExitCode = 0, dir = tmpDir(t), heartbeat = path.join(dir, 'data', 'scheduler-heartbeat.json'), dotenv, env: extraEnv = {} }) {
   const bin = path.join(dir, 'bin');
   const calls = path.join(dir, 'systemctl-calls');
   fs.mkdirSync(bin, { recursive: true });
   const isActive = active ? 'exit 0' : 'exit 3';
-  fs.writeFileSync(path.join(bin, 'systemctl'), `#!/bin/bash\necho "$*" >> "${calls}"\n[ "$1" = show ] && echo 4242\n[ "$1" = is-active ] && ${isActive}\nexit 0\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'systemctl'), `#!/bin/bash\necho "$*" >> "${calls}"\n[ "$1" = show ] && echo 4242\n[ "$1" = is-active ] && ${isActive}\n[ "$1" = restart ] && exit ${restartExitCode}\nexit 0\n`, { mode: 0o755 });
   // sleep after a restart is not worth waiting for in a test
   fs.writeFileSync(path.join(bin, 'sleep'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
 
@@ -352,6 +352,35 @@ test('health-check exits 1 when the service does not come back after a restart',
   assert.equal(status, 1);
   assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
   assert.match(log, /Failed to restart service/);
+});
+
+test('health-check reports a failed restart even when the old service remains active', (t) => {
+  const { calls, log, status } = runHealthCheck(t, {
+    heartbeatAgeMinutes: 120, maxAge: 90, restartExitCode: 1
+  });
+  assert.equal(status, 1);
+  assert.equal(calls.filter(c => c === 'restart sure-daily-github').length, 1);
+  assert.equal(calls.filter(c => c === 'is-active --quiet sure-daily-github').length, 1);
+  assert.match(log, /Failed to restart service/);
+  assert.doesNotMatch(log, /Service restarted successfully/);
+});
+
+test('health-check reports a failed restart for a stopped service', (t) => {
+  const { calls, log, status } = runHealthCheck(t, { active: false, restartExitCode: 4 });
+  assert.equal(status, 1);
+  assert.equal(calls.filter(c => c === 'restart sure-daily-github').length, 1);
+  assert.equal(calls.filter(c => c === 'is-active --quiet sure-daily-github').length, 1);
+  assert.match(log, /Failed to restart service/);
+  assert.doesNotMatch(log, /Service restarted successfully/);
+});
+
+test('health-check confirms a successful restart of a hung service', (t) => {
+  const { calls, log, status } = runHealthCheck(t, { heartbeatAgeMinutes: 120, maxAge: 90 });
+  assert.equal(status, 0);
+  assert.equal(calls.filter(c => c === 'restart sure-daily-github').length, 1);
+  assert.equal(calls.filter(c => c === 'is-active --quiet sure-daily-github').length, 2);
+  assert.match(log, /Service restarted successfully/);
+  assert.doesNotMatch(log, /Failed to restart service/);
 });
 
 test('a tick still runs the execution when the heartbeat cannot be written', async (t) => {

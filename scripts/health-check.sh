@@ -60,7 +60,12 @@ log() {
 }
 
 restart_service() {
-  systemctl restart "$SERVICE_NAME"
+  # A failed restart can leave the old (hung) process active. Its active state
+  # does not prove that the restart succeeded.
+  if ! systemctl restart "$SERVICE_NAME"; then
+    log "❌ Failed to restart service"
+    exit 1
+  fi
   sleep 2
 
   if systemctl is-active --quiet "$SERVICE_NAME"; then
