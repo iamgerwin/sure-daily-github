@@ -211,6 +211,119 @@ test('upsertDashboard keeps the new issue when pinning fails', async () => {
   assert.deepEqual(await github.upsertDashboard(OWNER, 'demo', `${MARKERS.dashboard}\nx`), { written: 1, number: 77 });
 });
 
+test('upsertDashboard propagates cached read failures without creating a replacement, then recovers', async (t) => {
+  for (const status of [403, 500]) {
+    await t.test(`HTTP ${status}`, async () => {
+      const body = `${MARKERS.dashboard}\nwaiting`;
+      const issue = { number: 77, state: 'open', body, user: { login: OWNER } };
+      const failure = Object.assign(new Error('dashboard lookup failed'), { status });
+      let failing = true;
+      const { github, calls } = await client({
+        get: () => {
+          if (failing) throw failure;
+          return { data: issue };
+        }
+      });
+
+      await assert.rejects(github.upsertDashboard(OWNER, 'demo', body, { number: 77 }), error => error === failure);
+      assert.deepEqual(names(calls), ['get'], 'a read failure must not trigger discovery or writes');
+
+      failing = false;
+      calls.length = 0;
+      assert.deepEqual(await github.upsertDashboard(OWNER, 'demo', body, { number: 77 }), { written: 0, number: 77 });
+      assert.deepEqual(names(calls), ['get']);
+    });
+  }
+});
+
+test('upsertDashboard stops on discovery failure and reuses the dashboard when discovery recovers', async () => {
+  const body = `${MARKERS.dashboard}\nwaiting`;
+  const issue = { number: 77, state: 'open', body, user: { login: OWNER } };
+  const failure = Object.assign(new Error('dashboard listing failed'), { status: 503 });
+  let failing = true;
+  const { github, calls } = await client({
+    listForRepo: () => {
+      if (failing) throw failure;
+      return { data: [issue] };
+    }
+  });
+
+  await assert.rejects(github.upsertDashboard(OWNER, 'demo', body), error => error === failure);
+  assert.deepEqual(names(calls), ['listForRepo'], 'a failed listing is not an empty repository');
+
+  failing = false;
+  calls.length = 0;
+  assert.deepEqual(await github.upsertDashboard(OWNER, 'demo', body), { written: 0, number: 77 });
+  assert.deepEqual(names(calls), ['listForRepo']);
+});
+
+test('upsertDashboard recovers from rejected creates without duplicating an issue created before the error', async (t) => {
+  for (const createdBeforeError of [false, true]) {
+    await t.test(createdBeforeError ? 'response lost after creation' : 'request rejected before creation', async () => {
+      const body = `${MARKERS.dashboard}\nwaiting`;
+      const issues = [];
+      const failure = Object.assign(new Error('dashboard create failed'), { status: 502 });
+      let failing = true;
+      const { github, calls } = await client({
+        listForRepo: () => ({ data: issues }),
+        create: (p) => {
+          const issue = { number: 77, node_id: 'I_77', state: 'open', body: p.body, user: { login: OWNER } };
+          if (!failing || createdBeforeError) issues.push(issue);
+          if (failing) throw failure;
+          return { data: issue };
+        }
+      });
+
+      await assert.rejects(github.upsertDashboard(OWNER, 'demo', body), error => error === failure);
+      assert.deepEqual(names(calls), ['listForRepo', 'create'], 'pinning must not run after a rejected create');
+      assert.equal(issues.length, createdBeforeError ? 1 : 0);
+
+      failing = false;
+      calls.length = 0;
+      assert.deepEqual(await github.upsertDashboard(OWNER, 'demo', body), {
+        written: createdBeforeError ? 0 : 2, number: 77
+      });
+      assert.deepEqual(names(calls), createdBeforeError ? ['listForRepo'] : ['listForRepo', 'create', 'graphql']);
+      assert.equal(issues.length, 1, 'recovery leaves exactly one dashboard');
+
+      calls.length = 0;
+      assert.deepEqual(await github.upsertDashboard(OWNER, 'demo', body), { written: 0, number: 77 });
+      assert.deepEqual(names(calls), ['listForRepo'], 'a subsequent retry is a no-op');
+    });
+  }
+});
+
+test('upsertDashboard propagates update rejection, retries the same issue, then becomes a no-op', async () => {
+  const body = `${MARKERS.dashboard}\nnew`;
+  const issue = { number: 77, state: 'open', body: `${MARKERS.dashboard}\nold`, user: { login: OWNER } };
+  const failure = Object.assign(new Error('dashboard update failed'), { status: 503 });
+  let failing = true;
+  const { github, calls } = await client({
+    get: () => ({ data: issue }),
+    update: (p) => {
+      if (failing) throw failure;
+      issue.body = p.body;
+      return { data: issue };
+    }
+  });
+  const upsert = () => github.upsertDashboard(OWNER, 'demo', body, { number: 77 });
+
+  await assert.rejects(upsert(), error => error === failure);
+  assert.deepEqual(names(calls), ['get', 'update']);
+  assert.equal(issue.body, `${MARKERS.dashboard}\nold`);
+
+  failing = false;
+  calls.length = 0;
+  assert.deepEqual(await upsert(), { written: 1, number: 77 });
+  assert.deepEqual(names(calls), ['get', 'update']);
+  assert.deepEqual(calls[1].params, { owner: OWNER, repo: 'demo', issue_number: 77, body });
+  assert.equal(issue.body, body);
+
+  calls.length = 0;
+  assert.deepEqual(await upsert(), { written: 0, number: 77 });
+  assert.deepEqual(names(calls), ['get']);
+});
+
 test('postStatus posts the sdg/merge-policy context on the given sha', async () => {
   const { github, calls } = await client();
   await github.postStatus(OWNER, 'demo', 'abc', { state: 'pending', description: 'Merge policy not evaluated yet' });
