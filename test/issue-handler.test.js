@@ -168,6 +168,63 @@ test('run where a later issue fails after earlier ones succeed is reported as fa
   assert.equal(getRunExitCode({ success: true, summary: summarize(results) }), 1);
 });
 
+for (const failAt of [1, 2]) {
+  test(`multi-issue run recovers after API failure on issue ${failAt} without repeating counted issues`, async () => {
+    const recoveringRepo = repoConfig(`batch-recovery-${failAt}`);
+    const healthyRepo = repoConfig(`batch-healthy-${failAt}`);
+    const { handler, calls } = createHandler();
+    const create = handler.client.octokit.rest.issues.create;
+    let attempts = 0;
+    handler.client.octokit.rest.issues.create = async (params) => {
+      attempts++;
+      if (attempts === failAt) {
+        calls.push(params);
+        throw new Error('temporary issue service failure');
+      }
+      return create(params);
+    };
+
+    const first = await handler.processRepositories([recoveringRepo, healthyRepo], {}, false, {});
+
+    assert.deepEqual(calls.map(call => call.repo), [
+      ...Array(failAt).fill(recoveringRepo.repo),
+      ...Array(3).fill(healthyRepo.repo)
+    ]);
+    assert.equal(first[0].successful, failAt - 1);
+    assert.equal(first[0].failed, 1);
+    assert.equal(first[0].details.length, failAt);
+    assert.equal(first[1].successful, 3);
+    assert.deepEqual(describeFailures(first), [`me/${recoveringRepo.repo}: temporary issue service failure`]);
+    assert.equal(getRunExitCode({ success: true, summary: summarize(first) }), 1);
+
+    // Reload from disk as the next CLI process would: failed API calls must not
+    // consume quota, and issues created before the failure must stay counted.
+    state.state = state.load();
+    assert.equal(state.getCounts('me', recoveringRepo.repo).daily, failAt - 1);
+    assert.equal(state.getRepoState('me', recoveringRepo.repo).totals.issues, failAt - 1);
+    assert.equal(state.getCounts('me', healthyRepo.repo).daily, 3);
+    const beforeRecovery = calls.length;
+
+    const second = await handler.processRepositories([recoveringRepo, healthyRepo], {}, false, {});
+    const byRepo = Object.fromEntries(second.map(result => [result.repo, result]));
+    assert.equal(byRepo[recoveringRepo.repo].successful, 4 - failAt);
+    assert.equal(byRepo[recoveringRepo.repo].failed, 0);
+    assert.equal(byRepo[healthyRepo.repo].reason, 'limit_reached');
+    assert.deepEqual(calls.slice(beforeRecovery).map(call => call.repo), Array(4 - failAt).fill(recoveringRepo.repo));
+    assert.equal(getRunExitCode({ success: true, summary: summarize(second) }), 0);
+
+    state.state = state.load();
+    for (const repo of [recoveringRepo, healthyRepo]) {
+      assert.equal(state.getCounts('me', repo.repo).daily, 3);
+      assert.equal(state.getRepoState('me', repo.repo).totals.issues, 3);
+    }
+
+    const third = await handler.processRepositories([recoveringRepo, healthyRepo], {}, false, {});
+    assert.ok(third.every(result => result.skipped && result.reason === 'limit_reached'));
+    assert.equal(calls.length, beforeRecovery + 4 - failAt);
+  });
+}
+
 test('generateIssueContent renders date and time in the configured timezone', () => {
   const { handler } = createHandler();
   const now = new Date('2026-10-14T23:30:05Z');
