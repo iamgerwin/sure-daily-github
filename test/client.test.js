@@ -339,6 +339,61 @@ test('validate() reports the API error that authFailureMessage passes on', async
   assert.equal(result.error, 'Bad credentials');
 });
 
+test('validate() checks the current identity on every call rather than caching a successful response', async () => {
+  const client = new GitHubClient('ghp_test');
+  const identities = [
+    { login: 'first-user', id: 42, name: 'Ignored profile field' },
+    { login: 'second-user', id: 77, name: 'Another profile' }
+  ];
+  let calls = 0;
+  client.octokit = {
+    rest: {
+      users: {
+        getAuthenticated: async () => ({ data: identities[calls++] })
+      }
+    }
+  };
+
+  assert.equal(client.authenticated, false);
+  assert.deepEqual(await client.validate(), { success: true, user: 'first-user', id: 42 });
+  assert.equal(client.authenticated, true);
+  assert.deepEqual(await client.validate(), { success: true, user: 'second-user', id: 77 });
+  assert.equal(calls, 2);
+});
+
+for (const [message, status] of [
+  ['Bad credentials', 401],
+  ['API rate limit exceeded', 403],
+  ['connect ETIMEDOUT', undefined]
+]) {
+  test(`validate() reports ${message} and recovers without replacing the client`, async () => {
+    const client = new GitHubClient('ghp_test');
+    let calls = 0;
+    client.octokit = {
+      rest: {
+        users: {
+          getAuthenticated: async () => {
+            calls++;
+            if (calls === 1 || calls === 3) {
+              throw Object.assign(new Error(message), { status });
+            }
+            return { data: { login: 'octo', id: 42 } };
+          }
+        }
+      }
+    };
+
+    assert.deepEqual(await client.validate(), { success: false, error: message });
+    assert.equal(client.authenticated, false);
+    assert.deepEqual(await client.validate(), { success: true, user: 'octo', id: 42 });
+    assert.equal(client.authenticated, true);
+    // A previous success must not hide a later authentication or transport error.
+    assert.deepEqual(await client.validate(), { success: false, error: message });
+    assert.deepEqual(await client.validate(), { success: true, user: 'octo', id: 42 });
+    assert.equal(calls, 4);
+  });
+}
+
 function apiError(message, status) {
   const error = new Error(message);
   error.status = status;
