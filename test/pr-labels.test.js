@@ -186,6 +186,98 @@ test('upsertSticky uses the cached comment id without listing comments', async (
   assert.deepEqual(names(calls), ['getComment']);
 });
 
+test('upsertSticky propagates a cached lookup failure without listing or writing, then recovers', async () => {
+  const body = `${MARKERS.status}\nsame`;
+  const error = Object.assign(new Error('comment lookup unavailable'), { status: 503 });
+  let failing = true;
+  const { github, calls } = await client({
+    getComment: () => {
+      if (failing) throw error;
+      return { data: { id: 4, body, user: { login: OWNER } } };
+    }
+  });
+
+  await assert.rejects(github.upsertSticky(OWNER, 'demo', 1, body, { commentId: 4 }), e => e === error);
+  assert.deepEqual(names(calls), ['getComment']);
+
+  failing = false;
+  calls.length = 0;
+  assert.deepEqual(await github.upsertSticky(OWNER, 'demo', 1, body, { commentId: 4 }), { written: 0, id: 4 });
+  assert.deepEqual(names(calls), ['getComment']);
+});
+
+test('upsertSticky does not create after a missing cached comment and a failed listing', async () => {
+  const body = `${MARKERS.status}\nwaiting`;
+  const error = Object.assign(new Error('comment listing unavailable'), { status: 503 });
+  let failing = true;
+  const { github, calls } = await client({
+    listComments: () => {
+      if (failing) throw error;
+      return { data: [{ id: 9, body, user: { login: OWNER } }] };
+    }
+  });
+
+  await assert.rejects(github.upsertSticky(OWNER, 'demo', 1, body, { commentId: 4 }), e => e === error);
+  assert.deepEqual(names(calls), ['getComment', 'listComments']);
+
+  failing = false;
+  calls.length = 0;
+  assert.deepEqual(await github.upsertSticky(OWNER, 'demo', 1, body, { commentId: 4 }), { written: 0, id: 9 });
+  assert.deepEqual(names(calls), ['getComment', 'listComments']);
+});
+
+test('upsertSticky retries a failed update on the same comment and then becomes a no-op', async () => {
+  const body = `${MARKERS.status}\nready`;
+  const comment = { id: 9, body: `${MARKERS.status}\nwaiting`, user: { login: OWNER } };
+  const error = Object.assign(new Error('comment update unavailable'), { status: 503 });
+  let failing = true;
+  const { github, calls } = await client({
+    listComments: () => ({ data: [comment] }),
+    updateComment: p => {
+      if (failing) throw error;
+      comment.body = p.body;
+      return { data: comment };
+    }
+  });
+
+  await assert.rejects(github.upsertSticky(OWNER, 'demo', 1, body), e => e === error);
+  assert.deepEqual(names(calls), ['listComments', 'updateComment']);
+  assert.equal(comment.body, `${MARKERS.status}\nwaiting`);
+
+  failing = false;
+  calls.length = 0;
+  assert.deepEqual(await github.upsertSticky(OWNER, 'demo', 1, body), { written: 1, id: 9 });
+  assert.deepEqual(calls, [
+    { name: 'listComments', params: { owner: OWNER, repo: 'demo', issue_number: 1, per_page: 100 } },
+    { name: 'updateComment', params: { owner: OWNER, repo: 'demo', comment_id: 9, body } }
+  ]);
+  calls.length = 0;
+  assert.deepEqual(await github.upsertSticky(OWNER, 'demo', 1, body), { written: 0, id: 9 });
+  assert.deepEqual(names(calls), ['listComments']);
+});
+
+test('upsertSticky rediscovers a created comment after its response is lost instead of duplicating it', async () => {
+  const body = `${MARKERS.status}\nwaiting`;
+  const comments = [];
+  const error = new Error('connection reset after comment creation');
+  const { github, calls } = await client({
+    listComments: () => ({ data: comments }),
+    createComment: p => {
+      comments.push({ id: 9, body: p.body, user: { login: OWNER } });
+      throw error;
+    }
+  });
+
+  await assert.rejects(github.upsertSticky(OWNER, 'demo', 1, body), e => e === error);
+  assert.deepEqual(names(calls), ['listComments', 'createComment']);
+  assert.equal(comments.length, 1);
+
+  calls.length = 0;
+  assert.deepEqual(await github.upsertSticky(OWNER, 'demo', 1, body), { written: 0, id: 9 });
+  assert.deepEqual(names(calls), ['listComments']);
+  assert.equal(comments.length, 1);
+});
+
 test('upsertDashboard creates and pins the issue once, then edits only on change', async () => {
   const issues = [];
   const { github, calls } = await client({
