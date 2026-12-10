@@ -324,7 +324,10 @@ class ConflictFixer {
   }
 
   // Re-polls while GitHub reports UNKNOWN mergeability, but only while the
-  // budget can cover the sleep; the last complete listing is kept on expiry
+  // budget can cover the sleep; the last complete listing is kept on expiry.
+  // A re-poll that fails (network error, 5xx) also keeps it: the re-poll only
+  // refines UNKNOWN entries, and reporting the whole repository as an error
+  // would drop the conflicted PRs the earlier listing already found.
   async listPullRequests(owner, repo, remaining = () => Infinity) {
     const shouldContinue = () => remaining() > 0;
     let result = await this.client.listOpenPullRequests(owner, repo, { shouldContinue });
@@ -334,7 +337,12 @@ class ConflictFixer {
       if (!pending || remaining() <= this.retryDelayMs) break;
       await this.delay(this.retryDelayMs);
       const retried = await this.client.listOpenPullRequests(owner, repo, { shouldContinue });
-      if (retried.timedOut) break;
+      if (retried.timedOut || !retried.success) {
+        if (!retried.success) {
+          logger.warn('Mergeability re-poll failed, keeping the previous listing', { owner, repo, error: retried.error });
+        }
+        break;
+      }
       result = retried;
     }
     return result;
