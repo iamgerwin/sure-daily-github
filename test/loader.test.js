@@ -208,6 +208,30 @@ test('validate still reports a missing cron expression separately', () => {
   );
 });
 
+test('validate rejects explicit invalid repository selection strategies', () => {
+  for (const strategy of [false, 0, '', true, 1, 'shuffle', [], {}]) {
+    assert.throws(
+      () => config.validate({ repositories: [baseRepo], repositorySelection: { strategy } }),
+      /repositorySelection.strategy must be one of: random, weighted, round-robin, sequential/,
+      `strategy ${JSON.stringify(strategy)} should be rejected`
+    );
+  }
+});
+
+test('validate preserves supported repository selection strategies', () => {
+  for (const strategy of ['random', 'weighted', 'round-robin', 'sequential']) {
+    const cfg = config.validate({ repositories: [baseRepo], repositorySelection: { strategy } });
+    assert.equal(cfg.repositorySelection.strategy, strategy);
+  }
+});
+
+test('validate keeps omitted and null repository selection strategy defaults compatible', () => {
+  for (const repositorySelection of [undefined, {}, { strategy: null }]) {
+    const cfg = config.validate({ repositories: [baseRepo], repositorySelection });
+    assert.equal(cfg.repositorySelection.strategy || 'sequential', 'sequential');
+  }
+});
+
 test('validate rejects a non-positive or fractional maxPerExecution', () => {
   for (const maxPerExecution of [0, -1, 1.5, '2']) {
     assert.throws(

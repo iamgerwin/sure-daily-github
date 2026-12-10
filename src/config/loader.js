@@ -556,7 +556,10 @@ class ConfigLoader {
     // Validate repository selection
     if (config.repositorySelection) {
       const validStrategies = ['random', 'weighted', 'round-robin', 'sequential'];
-      if (config.repositorySelection.strategy && !validStrategies.includes(config.repositorySelection.strategy)) {
+      // Only an omitted or null strategy uses the sequential default. Explicit
+      // falsy values must not silently switch a configured selection to it.
+      const { strategy } = config.repositorySelection;
+      if (strategy !== undefined && strategy !== null && !validStrategies.includes(strategy)) {
         errors.push(`repositorySelection.strategy must be one of: ${validStrategies.join(', ')}`);
       }
       // A non-positive cap would otherwise drop repos (slice(0, -1)) or select none
