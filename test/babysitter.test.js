@@ -759,6 +759,34 @@ test('when every triage batch fails, an infrastructure batch stays pending while
   assert.equal(ledger['me/demo#7/review_comment:12'].attempts, 1);
 });
 
+test('a comment with an invalid triage entry is charged with the reason, while the others in its batch proceed', async (t) => {
+  const state = useTmpState(t);
+  const remote = setupRemote();
+  const { client, calls } = stubClient({ pulls: { 7: pull(remote.headSha) }, reviewComments: [inlineAlice, inlineBot] });
+  const runner = async (cmd, args, { input }) => {
+    const file = /write your decisions as JSON to this file[^:]*: (\S+)/i.exec(input)[1];
+    fs.writeFileSync(file, JSON.stringify({
+      comments: [
+        { id: 'review_comment:11', action: 'maybe', reasoning: 'unsure' },
+        { id: 'review_comment:12', action: 'note', reasoning: 'acknowledged' }
+      ]
+    }));
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  const engine = createReviewEngine({ engine: 'opencode', model: 'm', runner });
+
+  const result = await babysitter(remote, client, engine).execute(makeConfig());
+  const pr = result.results[0];
+  assert.deepEqual(pr.failures.map(f => f.id), ['review_comment:11']);
+  assert.match(pr.failures[0].error, /triage entry was invalid: triage action for review_comment:11 must be one of/);
+  assert.equal(pr.counts.noted, 1, 'the valid decision in the same batch is still acted on');
+  assert.ok(calls.replies.some(r => r.commentId === 12), 'the noted comment is replied to');
+  assert.ok(!calls.replies.some(r => r.commentId === 11), 'no reply to the invalid one');
+  const ledger = state.ledger().comments;
+  assert.equal(ledger['me/demo#7/review_comment:11'].attempts, 1);
+  assert.equal(remote.remote('rev-parse', 'refs/heads/feature'), remote.headSha, 'nothing pushed');
+});
+
 test('a comment the triage decides two different ways is charged and not replied to, while the others proceed', async (t) => {
   const state = useTmpState(t);
   const remote = setupRemote();
