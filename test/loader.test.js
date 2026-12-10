@@ -91,6 +91,44 @@ test('validate rejects invalid general and schedule timezones', () => {
   );
 });
 
+test('validate rejects explicit falsy timezone values in both sections', () => {
+  for (const section of ['general', 'schedule']) {
+    for (const timezone of [false, 0, '']) {
+      const input = yaml.load(`
+repositories:
+  - owner: me
+    repo: demo
+${section}:
+  timezone: ${JSON.stringify(timezone)}
+`);
+      assert.throws(
+        () => config.validate(input),
+        new RegExp(`${section}\\.timezone is not a valid IANA timezone`),
+        `${section}.timezone: ${JSON.stringify(timezone)}`
+      );
+    }
+  }
+});
+
+test('validate preserves omitted and null timezone fallbacks', () => {
+  for (const timezone of [undefined, null]) {
+    const cfg = config.validate({
+      repositories: [baseRepo],
+      general: { timezone },
+      schedule: { enabled: true, cron: '0 9 * * *', timezone }
+    });
+    assert.equal(cfg.general.timezone, 'UTC');
+    assert.equal(cfg.schedule.timezone, timezone);
+  }
+  const cfg = config.validate({
+    repositories: [baseRepo],
+    general: { timezone: 'Asia/Manila' },
+    schedule: { enabled: true, cron: '0 9 * * *', timezone: null }
+  });
+  assert.equal(cfg.general.timezone, 'Asia/Manila');
+  assert.equal(cfg.schedule.timezone, null);
+});
+
 test('validate accepts valid timezones and defaults general.timezone to UTC', () => {
   const cfg = config.validate({
     repositories: [baseRepo],

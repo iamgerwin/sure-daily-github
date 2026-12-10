@@ -506,12 +506,15 @@ class ConfigLoader {
 
     validateBooleanFlag(general.dryRun, 'general.dryRun', errors);
 
-    // An invalid timezone would otherwise make every run throw a RangeError
-    if (general.timezone && !isValidTimezone(general.timezone)) {
-      errors.push(`general.timezone is not a valid IANA timezone: ${general.timezone}`);
-    }
-    if (config.schedule?.timezone && !isValidTimezone(config.schedule.timezone)) {
-      errors.push(`schedule.timezone is not a valid IANA timezone: ${config.schedule.timezone}`);
+    // Only omitted/null values use the fallback. Other falsy values are invalid
+    // settings, not a request to silently run in UTC or the general timezone.
+    for (const [label, timezone] of [
+      ['general.timezone', general.timezone],
+      ['schedule.timezone', config.schedule?.timezone]
+    ]) {
+      if (timezone !== undefined && timezone !== null && !isValidTimezone(timezone)) {
+        errors.push(`${label} is not a valid IANA timezone: ${timezone}`);
+      }
     }
 
     // Validate dailyTarget (can be number or range object)
