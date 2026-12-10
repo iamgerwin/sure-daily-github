@@ -9,6 +9,7 @@ import {
   REPLY_MARKER,
   getBabysitExitCode,
   stripAttribution,
+  ATTRIBUTION_PATTERN,
   mentionFor,
   normalizeComments,
   redactSecrets,
@@ -194,6 +195,45 @@ test('redactSecrets hides GitHub tokens and Anthropic keys but leaves prefixes a
   const text = 'Tokens start with ghp_ or github_pat_; rename ghs_token and gho_cache_dir. Mail a@b.c';
   assert.equal(redactSecrets(text), text);
   assert.equal(redactSecrets(`${FAKE_TOKENS.classic}\n${FAKE_TOKENS.anthropic}`), `${REDACTED}\n${REDACTED}`);
+});
+
+test('stripAttribution removes other trailers naming Claude or Anthropic and robot-emoji lines', () => {
+  assert.equal(
+    stripAttribution([
+      'fix: thing',
+      '',
+      'Body line',
+      '',
+      'Assisted-by: Claude Opus',
+      'Generated-by: Claude Code',
+      'Signed-off-by: Bot <noreply@anthropic.com>',
+      'Reviewed-by: Anthropic reviewer',
+      'Generated-with: tool',
+      '\u{1F916} Assisted by a model',
+      ''
+    ].join('\n')),
+    'fix: thing\n\nBody line\n'
+  );
+});
+
+test('stripAttribution keeps human trailers and lines that only mention Claude', () => {
+  const message = [
+    'fix: retry the Claude API client on 529',
+    '',
+    'Anthropic returns 529 when overloaded; Claude requests now back off.',
+    '',
+    'Signed-off-by: Jane Doe <jane@example.com>',
+    'Reviewed-by: Sam <sam@example.com>',
+    ''
+  ].join('\n');
+  assert.equal(stripAttribution(message), message);
+  assert.equal(ATTRIBUTION_PATTERN.test(message), false);
+});
+
+test('ATTRIBUTION_PATTERN finds a Claude trailer anywhere in a multi-commit log', () => {
+  const log = 'fix: one\n\nBody\n\nfix: two\n\nAssisted-by: Claude\n';
+  assert.equal(ATTRIBUTION_PATTERN.test(log), true);
+  assert.equal(ATTRIBUTION_PATTERN.test('fix: one\n\nSigned-off-by: Jane <jane@example.com>\n'), false);
 });
 
 test('mentionFor tags bots without the [bot] suffix and never humans', () => {
