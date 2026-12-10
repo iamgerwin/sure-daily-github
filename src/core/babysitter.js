@@ -25,7 +25,13 @@ const PUSH_BLOCKED_PROTOCOLS = ['ext', 'file', 'git', 'ssh'];
 
 // Appended to every comment babysit posts so its own replies are never triaged
 export const REPLY_MARKER = '<!-- sdg-babysit -->';
-export const ATTRIBUTION_PATTERN = /Co-Authored-By|Generated with/i;
+// An attribution line: a co-author trailer, a "Generated with" footer, the
+// robot emoji such footers start with, or any `*-by:` trailer (Assisted-by,
+// Generated-by, Signed-off-by...) naming Claude or Anthropic. Trailers naming
+// people are kept, and so is a subject or body line that only mentions Claude
+// (a commit fixing a Claude API client). Multiline, so the check of a whole
+// log anchors each trailer at the start of its own line.
+export const ATTRIBUTION_PATTERN = /Co-Authored-By|Generated[ -]with|^[ \t]*[A-Za-z][\w-]*-by:.*(?:\bClaude\b|\bAnthropic\b|@anthropic\.com)|\u{1F916}/imu;
 
 const ACTION_STATES = { fix: 'addressed', defer: 'deferred', wontfix: 'wontfix', note: 'noted' };
 const STATE_LABELS = { addressed: 'fixed', deferred: 'deferred', wontfix: "won't fix", noted: 'noted' };

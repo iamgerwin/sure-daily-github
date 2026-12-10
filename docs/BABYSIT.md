@@ -175,8 +175,12 @@ interpreter gap completely requires running the engine in a container.
    uncharged when it could not be started or wrote no report); the other
    calls' results are kept.
 6. **Verify.** The new commits must descend linearly from the PR head (no
-   rewritten history, no merges). `Co-Authored-By` and `Generated with` lines
-   are stripped from their messages, keeping authors and trees. The working
+   rewritten history, no merges). Attribution lines are stripped from their
+   messages, keeping authors and trees: `Co-Authored-By` trailers,
+   `Generated with` footers, lines carrying the robot emoji, and any other
+   `*-by:` trailer (`Assisted-by:`, `Signed-off-by:`...) naming Claude,
+   Anthropic or an `@anthropic.com` address. Trailers naming people, and
+   subject or body text that merely mentions Claude, are kept. The working
    tree must be clean. Then the **test gate** runs: `testCommand`, or a command
    detected the same way as `fix-conflicts` (`npm test` after installing
    from the npm, pnpm, yarn or bun lockfile, or with `npm install` when
