@@ -6,6 +6,12 @@ import { writeHeartbeat, maxExecutionMs, invalidMaxExecutionMinutes } from '../u
 
 const SHUTDOWN_SIGNALS = ['SIGINT', 'SIGTERM'];
 
+// The timezone the cron fires in: schedule.timezone, else general.timezone,
+// else UTC. Shared with `validate` so it reports the zone start() uses.
+export function scheduleTimezone(cfg) {
+  return cfg?.schedule?.timezone || cfg?.general?.timezone || 'UTC';
+}
+
 class Scheduler {
   constructor() {
     this.task = null;
@@ -101,7 +107,7 @@ class Scheduler {
     }
 
     this.task = cron.schedule(cronExpression, () => this.runScheduledTask(config), {
-      timezone: config.schedule.timezone || config.general.timezone || 'UTC'
+      timezone: scheduleTimezone(config)
     });
 
     this.running = true;
@@ -110,7 +116,7 @@ class Scheduler {
     writeHeartbeat();
     logger.info('Scheduler started', {
       cron: cronExpression,
-      timezone: config.schedule.timezone || config.general.timezone || 'UTC',
+      timezone: scheduleTimezone(config),
       maxExecutionMinutes: maxExecutionMs() / 60000 || 'off'
     });
     // A typo here silently turns off hung-execution detection; say so once
