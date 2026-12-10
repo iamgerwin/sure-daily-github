@@ -117,7 +117,10 @@ export function killActiveTests() {
 }
 
 // Runs a shell command in its own process group so a timeout also kills the
-// processes it spawned. Resolves { code, timedOut, output }; never rejects.
+// processes it spawned. Resolves { code, signal, timedOut, output }; never
+// rejects. `signal` names the signal that killed the command (code is then
+// null), so a test run ended by the OOM killer or a crash is not reported as
+// an unexplained failure.
 export function runTestCommand(command, { cwd, env, timeoutMs }) {
   return new Promise((resolve) => {
     let output = '';
@@ -148,14 +151,22 @@ export function runTestCommand(command, { cwd, env, timeoutMs }) {
     child.on('error', (error) => {
       clearTimeout(timer);
       activeChildren.delete(child);
-      resolve({ code: null, timedOut, output: `${output}${error.message}` });
+      resolve({ code: null, signal: null, timedOut, output: `${output}${error.message}` });
     });
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       clearTimeout(timer);
       activeChildren.delete(child);
-      resolve({ code, timedOut, output });
+      resolve({ code, signal: signal ?? null, timedOut, output });
     });
   });
+}
+
+// The failure reason for a test gate step that did not exit 0. A step killed
+// by a signal says so: its output usually ends mid-run with no error, and the
+// signal (SIGKILL from the OOM killer, SIGSEGV) is the only clue to the cause.
+export function describeStepFailure(label, command, result = {}) {
+  const reason = `${label} failed (${command})`;
+  return result.signal ? `${reason}: killed by ${result.signal}` : reason;
 }
 
 export function tailLines(text, count = 20) {

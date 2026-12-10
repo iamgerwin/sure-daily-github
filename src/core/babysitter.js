@@ -6,7 +6,7 @@ import config from '../config/loader.js';
 import logger from '../utils/logger.js';
 import { acquireRunLock } from '../utils/run-lock.js';
 import { runGit, gitAuthEnv, scrubEnv } from '../utils/git.js';
-import { detectTestCommand, runTestCommand, killActiveTests, tailLines } from '../utils/test-detector.js';
+import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure } from '../utils/test-detector.js';
 import { BabysitterLedger, MAX_ATTEMPTS, PUSHED_STATE } from '../utils/babysitter-ledger.js';
 import { createReviewEngine } from '../utils/review-engine.js';
 import { killActiveEngines } from '../utils/process.js';
@@ -939,8 +939,8 @@ export class Babysitter {
         return { ok: false, error: `${label} timed out after ${ctx.settings.testTimeoutMinutes} minutes (${command})` };
       }
       if (result.code !== 0) {
-        logger.warn('Babysit test gate failed', { command, output: tailLines(result.output, OUTPUT_TAIL_LINES) });
-        return { ok: false, error: `${label} failed (${command})` };
+        logger.warn('Babysit test gate failed', { command, signal: result.signal ?? null, output: tailLines(result.output, OUTPUT_TAIL_LINES) });
+        return { ok: false, error: describeStepFailure(label, command, result) };
       }
     }
     return { ok: true };
