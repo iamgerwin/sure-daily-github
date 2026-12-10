@@ -278,6 +278,57 @@ test('skips fork PRs and reports PRs whose mergeability stays unknown', async (t
   assert.equal(await fx.remoteHead(), fx.pr.headRefOid);
 });
 
+test('a failed mergeability re-poll keeps the earlier complete listing', async (t) => {
+  const fx = await fixture(t);
+  const pending = { ...fx.pr, number: 8, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' };
+  const { fixer } = makeFixer(fx, [fx.pr, pending]);
+  let calls = 0;
+  fixer.client.listOpenPullRequests = async () => (++calls === 1
+    ? { success: true, data: [fx.pr, pending] }
+    : { success: false, error: 'socket hang up' });
+
+  const result = await fixer.run(config(), { scanOnly: true });
+
+  assert.equal(calls, 2);
+  assert.deepEqual(result.results.map(r => [r.pr, r.status]), [[7, 'conflicted'], [8, 'unknown']]);
+  assert.equal(result.summary.failed, 0);
+  assert.equal(getRunExitCode(result), 0);
+});
+
+test('a re-poll failure after a successful re-poll keeps the latest listing', async (t) => {
+  const fx = await fixture(t);
+  const pending = { ...fx.pr, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' };
+  const { fixer } = makeFixer(fx, [pending]);
+  let calls = 0;
+  fixer.client.listOpenPullRequests = async () => {
+    calls++;
+    if (calls === 1) return { success: true, data: [pending, { ...pending, number: 9 }] };
+    if (calls === 2) return { success: true, data: [fx.pr, { ...pending, number: 9 }] };
+    return { success: false, error: 'Bad Gateway' };
+  };
+
+  const result = await fixer.run(config(), { scanOnly: true });
+
+  assert.equal(calls, 3);
+  assert.deepEqual(result.results.map(r => [r.pr, r.status]), [[7, 'conflicted'], [9, 'unknown']]);
+});
+
+test('a failed first listing is still reported as a repository error', async (t) => {
+  const fx = await fixture(t);
+  const { fixer } = makeFixer(fx, [fx.pr]);
+  let calls = 0;
+  fixer.client.listOpenPullRequests = async () => {
+    calls++;
+    return { success: false, error: 'Bad credentials' };
+  };
+
+  const result = await fixer.run(config(), { scanOnly: true });
+
+  assert.equal(calls, 1);
+  assert.deepEqual(result.results.map(r => [r.status, r.error]), [['error', 'Bad credentials']]);
+  assert.equal(getRunExitCode(result), 1);
+});
+
 test('scan-only lists conflicted PRs without cloning', async (t) => {
   const fx = await fixture(t);
   const { fixer } = makeFixer(fx, [fx.pr], { git: async () => assert.fail('git must not run') });
