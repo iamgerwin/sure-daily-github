@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import scheduler from '../src/core/scheduler.js';
+import scheduler, { scheduleTimezone } from '../src/core/scheduler.js';
 import executor from '../src/core/executor.js';
 import babysitter from '../src/core/babysitter.js';
 import cron from 'node-cron';
@@ -417,4 +417,11 @@ test('runScheduledTask returns a locked or failed execution result unchanged', a
   // The babysit scan is independent of the execution outcome
   assert.equal(babysitRuns, 1);
   assert.equal(scheduler.executing, false);
+});
+
+test('scheduleTimezone prefers schedule.timezone, then general.timezone, then UTC', () => {
+  assert.equal(scheduleTimezone({ schedule: { timezone: 'Asia/Tokyo' }, general: { timezone: 'Europe/Berlin' } }), 'Asia/Tokyo');
+  assert.equal(scheduleTimezone({ schedule: {}, general: { timezone: 'Europe/Berlin' } }), 'Europe/Berlin');
+  assert.equal(scheduleTimezone({ schedule: {}, general: {} }), 'UTC');
+  assert.equal(scheduleTimezone(undefined), 'UTC');
 });

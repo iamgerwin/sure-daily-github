@@ -82,3 +82,25 @@ test('validate does not warn when conflictFixer list entries match configured re
   assert.doesNotMatch(validate('1', ['conflictFixer:', '  allowlist: ["ME/Demo"]']), UNMATCHED);
   assert.doesNotMatch(validate('1'), UNMATCHED);
 });
+
+const SCHEDULE = ['schedule:', '  enabled: true', '  cron: "0 9 * * *"'];
+
+test('validate shows the cron and the schedule timezone of an enabled scheduler', () => {
+  const output = validate('1', [...SCHEDULE, '  timezone: "Asia/Tokyo"'], ['  timezone: "Europe/Berlin"']);
+  assert.match(output, /^ {3}Scheduler: enabled \(cron "0 9 \* \* \*" in Asia\/Tokyo\)$/m);
+});
+
+test('validate shows the general timezone an enabled scheduler falls back to', () => {
+  const output = validate('1', SCHEDULE, ['  timezone: "Europe/Berlin"']);
+  assert.match(output, /^ {3}Scheduler: enabled \(cron "0 9 \* \* \*" in Europe\/Berlin\)$/m);
+});
+
+test('validate shows UTC for an enabled scheduler without any timezone', () => {
+  const output = validate('1', SCHEDULE);
+  assert.match(output, /^ {3}Scheduler: enabled \(cron "0 9 \* \* \*" in UTC\)$/m);
+});
+
+test('validate shows a disabled scheduler without its cron', () => {
+  const output = validate('1', ['schedule:', '  enabled: false', '  cron: "0 9 * * *"']);
+  assert.match(output, /^ {3}Scheduler: disabled$/m);
+});

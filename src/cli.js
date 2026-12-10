@@ -4,7 +4,7 @@ import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { readFileSync } from 'fs';
 import executor, { describeFailures, describeRunMode, getRunExitCode, randomizationCountsIgnoredReason } from './core/executor.js';
-import scheduler from './core/scheduler.js';
+import scheduler, { scheduleTimezone } from './core/scheduler.js';
 import ConflictFixer, { distinctRepoCount, parseScanTimeout, unmatchedGateEntries } from './core/conflict-fixer.js';
 import babysitter, { getBabysitExitCode } from './core/babysitter.js';
 import prMaint, { getPrMaintExitCode } from './core/pr-maint.js';
@@ -415,7 +415,11 @@ program
         console.log(`   Daily target: ${targetStr}`);
       }
 
-      console.log(`   Scheduler: ${cfg.schedule?.enabled ? 'enabled' : 'disabled'}`);
+      // The cron and the zone it fires in (schedule.timezone falls back to
+      // general.timezone), so a schedule running at the wrong hour shows here
+      console.log(`   Scheduler: ${cfg.schedule?.enabled
+        ? `enabled (cron "${cfg.schedule.cron}" in ${scheduleTimezone(cfg)})`
+        : 'disabled'}`);
       console.log(`   Babysit: ${cfg.babysit.enabled ? 'enabled' : 'disabled'} (label "${cfg.babysit.label}", ${cfg.babysit.engine} ${cfg.babysit.model})`);
       console.log(`   PR maintenance: ${cfg.prMaint.enabled ? 'enabled' : 'disabled'} (${cfg.prMaint.mode} mode, authors ${cfg.prMaint.authors.join(', ')})`);
 
