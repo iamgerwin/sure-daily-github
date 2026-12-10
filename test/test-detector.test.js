@@ -126,6 +126,23 @@ test('detectTestCommand does not install for a Makefile-only repo with a lockfil
   assert.deepEqual(detectTestCommand(dir), { install: null, test: 'make test' });
 });
 
+// docs/CONFLICT_FIXER.md tells a repo whose make test needs its JavaScript
+// dependencies to configure testCommand: make test; that must get the install
+// a detected make test target does not
+test('a configured make test gets the lockfile install a detected one skips', (t) => {
+  const dir = repoDir(t, { 'package-lock.json': '{}', Makefile: 'test:\n\tnpx jest\n' });
+  assert.deepEqual(detectTestCommand(dir), { install: null, test: 'make test' });
+  assert.deepEqual(detectTestCommand(dir, { testCommand: 'make test' }), { install: 'npm ci', test: 'make test' });
+  assert.deepEqual(detectTestCommand(dir, { testCommand: 'make test' }, { installDeps: false }), { install: null, test: 'make test' });
+});
+
+test('docs/CONFLICT_FIXER.md says which detected test commands run without an install', () => {
+  const doc = fs.readFileSync(new URL('../docs/CONFLICT_FIXER.md', import.meta.url), 'utf8');
+  assert.match(doc, /A detected `make test`, `go test \.\/\.\.\.` or `cargo test` runs without an install step/);
+  assert.match(doc, /should set `testCommand: make test`/);
+  assert.doesNotMatch(doc, /Go and Cargo fetch their own dependencies, so no install step runs for them\)/);
+});
+
 test('detectTestCommand ignores the npm init stub test script', (t) => {
   const dir = repoDir(t, { 'package.json': pkg({ test: 'echo "Error: no test specified" && exit 1' }) });
   assert.equal(detectTestCommand(dir), null);
