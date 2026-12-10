@@ -159,7 +159,9 @@ class AdvancedIssueHandler {
     const existing = Object.keys(state.repositories)
       .find(k => k.toLowerCase() === lower && isPlainObject(state.repositories[k]));
     if (existing) return existing;
-    return state.repositories[repo.repo] ? repo.repo : key;
+    // Legacy name-only entries must belong to the loaded state: names such as
+    // "__proto__" otherwise alias Object.prototype and receive counter updates.
+    return Object.hasOwn(state.repositories, repo.repo) ? repo.repo : key;
   }
 
   // Moves a differently keyed entry (other casing, or legacy name-only) to the configured key
