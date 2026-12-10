@@ -157,6 +157,19 @@ test('fixes a conflicted PR, pushes a merge commit, and cleans up', async (t) =>
   assert.deepEqual(fs.readdirSync(fx.workRoot), []);
 });
 
+test('names the signal when the test run is killed instead of failing', async (t) => {
+  const fx = await fixture(t);
+  const { fixer } = makeFixer(fx, [fx.pr]);
+
+  const result = await fixer.run(config({ testCommand: 'echo halfway; kill -9 $$' }));
+
+  assert.equal(result.results[0].status, 'needs-manual-review');
+  assert.match(result.results[0].reason, /tests failed \(echo halfway; kill -9 \$\$\): killed by SIGKILL/);
+  assert.match(result.results[0].output, /halfway/);
+  assert.equal(await fx.remoteHead(), fx.pr.headRefOid);
+  assert.deepEqual(fs.readdirSync(fx.workRoot), []);
+});
+
 test('does not push when tests fail', async (t) => {
   const fx = await fixture(t);
   const { fixer } = makeFixer(fx, [fx.pr]);

@@ -5,7 +5,7 @@ import GitHubClient, { authFailureMessage } from '../github/client.js';
 import logger from '../utils/logger.js';
 import { acquireRunLock } from '../utils/run-lock.js';
 import { runGit, gitAuthEnv, scrubEnv } from '../utils/git.js';
-import { detectTestCommand, runTestCommand, killActiveTests, tailLines } from '../utils/test-detector.js';
+import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure } from '../utils/test-detector.js';
 import { FixerLedger, ledgerKey } from '../utils/fixer-ledger.js';
 import { resolveConflicts } from './conflict-resolver.js';
 
@@ -530,7 +530,7 @@ class ConflictFixer {
         return { passed: false, reason: `${label} timed out (${command})`, output: tailLines(result.output) };
       }
       if (result.code !== 0) {
-        return { passed: false, reason: `${label} failed (${command})`, output: tailLines(result.output) };
+        return { passed: false, reason: describeStepFailure(label, command, result), output: tailLines(result.output) };
       }
     }
     return { passed: true };
