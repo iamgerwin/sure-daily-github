@@ -159,8 +159,11 @@ interpreter gap completely requires running the engine in a container.
    `wontfix`, or `note`. A comment listed twice with the same action keeps
    its first entry; a comment listed with different actions (say `wontfix`
    and `fix`) gets no decision, so neither is acted on and it is charged an
-   attempt like any other undecided comment. Anything the engine changed
-   during triage is discarded.
+   attempt like any other undecided comment. An entry with an unknown action
+   or empty reasoning is dropped: that comment stays undecided and is charged
+   an attempt with the reason, while the other comments in the same engine
+   call keep their decisions. Anything the engine changed during triage is
+   discarded.
 5. **Implement** (only if there are `fix` items). The engine applies the
    fixes, adds tests, and commits with conventional messages. If it leaves
    uncommitted edits, babysit commits them as

@@ -266,7 +266,11 @@ export function buildImplementPrompt({ pr, items, reportFile }) {
 // different actions (e.g. `wontfix` and `fix`) has no decision: acting on
 // whichever came first would reply to and settle the comment on a choice the
 // engine also contradicted. Such ids are in `missing` and in `conflicting`,
-// as parseImplementReport does for conflicting statuses.
+// as parseImplementReport does for conflicting statuses. An entry with an
+// unknown action or no reasoning is dropped, like an implement report entry
+// without a valid status: its id stays undecided (in `missing`, and in
+// `invalid` with the reason when no valid entry decides it), while the other
+// ids keep their decisions instead of the whole batch failing over one entry.
 export function parseTriage(raw, expectedIds) {
   let parsed;
   try {
@@ -281,6 +285,7 @@ export function parseTriage(raw, expectedIds) {
   const expected = new Set(expectedIds);
   const decided = new Map();
   const conflicting = new Set();
+  const rejected = new Map();
   for (const entry of parsed.comments) {
     if (!entry || typeof entry !== 'object') continue;
     const id = String(entry.id ?? '');
@@ -290,10 +295,12 @@ export function parseTriage(raw, expectedIds) {
       continue;
     }
     if (!TRIAGE_ACTIONS.includes(entry.action)) {
-      return { ok: false, error: `triage action for ${id} must be one of: ${TRIAGE_ACTIONS.join(', ')}` };
+      if (!rejected.has(id)) rejected.set(id, `triage action for ${id} must be one of: ${TRIAGE_ACTIONS.join(', ')}`);
+      continue;
     }
     if (typeof entry.reasoning !== 'string' || entry.reasoning.trim() === '') {
-      return { ok: false, error: `triage reasoning for ${id} is missing` };
+      if (!rejected.has(id)) rejected.set(id, `triage reasoning for ${id} is missing`);
+      continue;
     }
     decided.set(id, {
       id,
@@ -309,7 +316,8 @@ export function parseTriage(raw, expectedIds) {
     ok: true,
     decisions,
     missing: expectedIds.filter(id => !settled.has(id)),
-    conflicting: [...conflicting]
+    conflicting: [...conflicting],
+    invalid: [...rejected].filter(([id]) => !decided.has(id)).map(([id, error]) => ({ id, error }))
   };
 }
 
@@ -381,6 +389,7 @@ export async function runTriage({ engine, model, cwd, pr, comments, diff, output
   const decisions = [];
   const missing = [];
   const conflicting = [];
+  const invalid = [];
   const failures = [];
   const batches = batchBySize(comments, commentSize);
   for (let i = 0; i < batches.length; i++) {
@@ -408,8 +417,9 @@ export async function runTriage({ engine, model, cwd, pr, comments, diff, output
     decisions.push(...parsed.decisions);
     missing.push(...parsed.missing);
     conflicting.push(...parsed.conflicting);
+    invalid.push(...parsed.invalid);
   }
-  return settleBatches(failures, batches.length, { decisions, missing, conflicting });
+  return settleBatches(failures, batches.length, { decisions, missing, conflicting, invalid });
 }
 
 // A missing or unreadable report is an infrastructure failure: nothing can be

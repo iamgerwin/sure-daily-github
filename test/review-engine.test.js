@@ -177,13 +177,11 @@ test('runTriage ignores stdout and fails when the engine writes no file', async 
   assert.match(result.error, /did not write the triage file/);
 });
 
-test('runTriage reports invalid JSON, bad actions, and missing reasoning', async () => {
+test('runTriage reports invalid JSON and a missing comments array', async () => {
   const outputFile = path.join(tmpDir(), 'triage.json');
   const cases = [
     ['not json', /not valid JSON/],
-    ['{"decisions":[]}', /"comments" array/],
-    [JSON.stringify({ comments: [{ id: 'review:2', action: 'merge', reasoning: 'x' }] }), /must be one of: fix, defer, wontfix, note/],
-    [JSON.stringify({ comments: [{ id: 'review:2', action: 'note', reasoning: ' ' }] }), /reasoning for review:2 is missing/]
+    ['{"decisions":[]}', /"comments" array/]
   ];
   for (const [raw, pattern] of cases) {
     const { runner } = stubRunner({ write: () => fs.writeFileSync(outputFile, raw) });
@@ -191,6 +189,40 @@ test('runTriage reports invalid JSON, bad actions, and missing reasoning', async
     assert.equal(result.ok, false);
     assert.match(result.error, pattern);
   }
+});
+
+test('runTriage keeps the batch when one entry has a bad action or no reasoning', async () => {
+  const outputFile = path.join(tmpDir(), 'triage.json');
+  const cases = [
+    [{ id: 'review:2', action: 'merge', reasoning: 'x' }, /must be one of: fix, defer, wontfix, note/],
+    [{ id: 'review:2', action: 'note', reasoning: ' ' }, /reasoning for review:2 is missing/]
+  ];
+  for (const [bad, pattern] of cases) {
+    const raw = JSON.stringify({ comments: [{ id: 'review_comment:1', action: 'fix', reasoning: 'real bug' }, bad] });
+    const { runner } = stubRunner({ write: () => fs.writeFileSync(outputFile, raw) });
+    const result = await runTriage({ engine: 'opencode', model: 'm', cwd: '/w', pr, comments, diff: '', outputFile, runner });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.batchFailures, []);
+    assert.deepEqual(result.decisions.map(d => [d.id, d.action]), [['review_comment:1', 'fix']]);
+    assert.deepEqual(result.missing, ['review:2']);
+    assert.deepEqual(result.invalid.map(entry => entry.id), ['review:2']);
+    assert.match(result.invalid[0].error, pattern);
+  }
+});
+
+test('parseTriage lets a later valid entry decide an id whose first entry was invalid', () => {
+  const result = parseTriage(JSON.stringify({
+    comments: [
+      { id: 'review:2', action: 'Note', reasoning: 'wrong case' },
+      { id: 'review:2', action: 'note', reasoning: '' },
+      { id: 'review:2', action: 'note', reasoning: 'summary only' },
+      { id: 'review_comment:1', action: 'fix' }
+    ]
+  }), ['review_comment:1', 'review:2']);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.decisions.map(d => [d.id, d.action, d.reasoning]), [['review:2', 'note', 'summary only']]);
+  assert.deepEqual(result.missing, ['review_comment:1']);
+  assert.deepEqual(result.invalid, [{ id: 'review_comment:1', error: 'triage reasoning for review_comment:1 is missing' }]);
 });
 
 test('parseTriage reports undecided ids and ignores unknown or repeated ones', () => {
@@ -205,6 +237,7 @@ test('parseTriage reports undecided ids and ignores unknown or repeated ones', (
   assert.deepEqual(result.decisions.map(d => [d.id, d.action, d.reasoning]), [['review:2', 'note', 'summary only']]);
   assert.deepEqual(result.missing, ['review_comment:1']);
   assert.deepEqual(result.conflicting, []);
+  assert.deepEqual(result.invalid, []);
 });
 
 test('parseTriage leaves an id with conflicting actions undecided instead of keeping the first', () => {
@@ -654,7 +687,7 @@ test('runTriage and runImplement with nothing to do succeed without calling the 
   const dir = tmpDir();
   const { runner, calls } = stubRunner();
   const triage = await runTriage({ engine: 'opencode', model: 'm', cwd: '/w', pr, comments: [], diff: '', outputFile: path.join(dir, 'triage.json'), runner });
-  assert.deepEqual(triage, { ok: true, decisions: [], missing: [], conflicting: [], batchFailures: [] });
+  assert.deepEqual(triage, { ok: true, decisions: [], missing: [], conflicting: [], invalid: [], batchFailures: [] });
   const implement = await runImplement({ engine: 'opencode', model: 'm', cwd: '/w', pr, items: [], reportFile: path.join(dir, 'implement.json'), runner });
   assert.deepEqual(implement, { ok: true, report: { fixes: [], missing: [], conflicting: [], batchFailures: [] } });
   assert.equal(calls.length, 0);
