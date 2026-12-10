@@ -49,7 +49,7 @@ Set `SDG_STATE_FILE` to change where state is stored (useful for testing or cust
 export SDG_STATE_FILE=/var/lib/sure-daily-github/state.json
 ```
 
-It can also be set in `.env` (read from the working directory); a variable already set in the environment takes precedence.
+It can also be set in `.env`. The working directory's `.env` is read first; the install directory's `.env` then fills any variable still unset, so a service or manual command started from another directory still finds the installed state-path overrides. A variable already set in the environment takes precedence over both files. This order applies to `SDG_STATE_FILE` and `SDG_ISSUE_STATE_FILE`, and the files are loaded before either state store reads its override.
 
 The advanced issue handler keeps its own file, `data/issue-state.json`; set `SDG_ISSUE_STATE_FILE` to move it:
 
