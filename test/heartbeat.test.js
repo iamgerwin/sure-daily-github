@@ -49,6 +49,30 @@ test('heartbeatFilePath honors SDG_HEARTBEAT_FILE', (t) => {
   assert.equal(heartbeatFilePath(), '/tmp/custom-heartbeat.json');
 });
 
+test('heartbeatFilePath defaults to data/ under the project root', (t) => {
+  useHeartbeatFile(t, '');
+  assert.equal(heartbeatFilePath(), path.join(root, 'data', 'scheduler-heartbeat.json'));
+});
+
+test('heartbeatFilePath ignores a whitespace-only SDG_HEARTBEAT_FILE', (t) => {
+  useHeartbeatFile(t, '   ');
+  assert.equal(heartbeatFilePath(), path.join(root, 'data', 'scheduler-heartbeat.json'));
+});
+
+test('heartbeatFilePath trims surrounding whitespace from SDG_HEARTBEAT_FILE', (t) => {
+  useHeartbeatFile(t, '  /tmp/custom-heartbeat.json \t');
+  assert.equal(heartbeatFilePath(), '/tmp/custom-heartbeat.json');
+});
+
+test('heartbeatFilePath resolves a relative SDG_HEARTBEAT_FILE against the project root, not the working directory', (t) => {
+  useHeartbeatFile(t, 'run/heartbeat.json');
+  const elsewhere = tmpDir(t);
+  const cwd = process.cwd();
+  process.chdir(elsewhere);
+  t.after(() => process.chdir(cwd));
+  assert.equal(heartbeatFilePath(), path.join(root, 'run', 'heartbeat.json'));
+});
+
 test('every scheduled tick writes a heartbeat, including one skipped for overlap', async (t) => {
   const file = path.join(tmpDir(t), 'heartbeat.json');
   useHeartbeatFile(t, file);
