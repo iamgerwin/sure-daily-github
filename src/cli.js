@@ -393,6 +393,16 @@ program
     }
   });
 
+// The loader's validation errors already start with this heading; adding it
+// again printed "Configuration validation failed: Configuration validation
+// failed:" for every invalid config. Other load errors (a missing file, a
+// YAML syntax error) still get it.
+const VALIDATION_FAILED = 'Configuration validation failed:';
+function validationFailureMessage(error) {
+  const message = String(error?.message ?? error);
+  return message.startsWith(VALIDATION_FAILED) ? message : `${VALIDATION_FAILED} ${message}`;
+}
+
 // Validate command - validate configuration
 program
   .command('validate')
@@ -438,7 +448,7 @@ program
         console.log(`   ⚠️  conflictFixer.${field} entry "${entry}" matches no configured repository`);
       }
     } catch (error) {
-      console.error('❌ Configuration validation failed:', error.message);
+      console.error(`❌ ${validationFailureMessage(error)}`);
       process.exit(1);
     }
   });
