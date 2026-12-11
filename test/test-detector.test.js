@@ -252,3 +252,23 @@ test('runTestCommand kills processes the command left running after it exits', a
 test('tailLines keeps the last lines of output', () => {
   assert.equal(tailLines('a\nb\nc\n', 2), 'b\nc');
 });
+
+test('tailLines keeps only the final redraw of a carriage-return progress line', () => {
+  const progress = Array.from({ length: 500 }, (_, i) => `progress ${i}/499`).join('\r');
+  const output = `FAIL test/a.test.js\nexpected 1 to equal 2\n${progress}\r\ndone\r\n`;
+  assert.equal(tailLines(output, 3), 'expected 1 to equal 2\nprogress 499/499\ndone');
+});
+
+test('tailLines treats CRLF line endings as plain newlines', () => {
+  assert.equal(tailLines('a\r\nb\r\nc\r\n', 2), 'b\nc');
+});
+
+test('tailLines keeps the visible text when a redraw ends with a bare carriage return', () => {
+  assert.equal(tailLines('loading\rready\r\nnext', 2), 'ready\nnext');
+  assert.equal(tailLines('spinner\r', 1), 'spinner');
+});
+
+test('tailLines keeps blank lines between output lines', () => {
+  assert.equal(tailLines('a\n\nb', 3), 'a\n\nb');
+  assert.equal(tailLines(undefined), '');
+});

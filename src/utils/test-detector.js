@@ -158,6 +158,18 @@ export function runTestCommand(command, { cwd, env, timeoutMs }) {
   });
 }
 
+// The last `count` lines of command output, as a terminal would show them.
+// Progress bars and spinners (npm, jest, cargo) redraw one line with bare \r,
+// so a single "line" can hold thousands of redraws: kept raw it fills the whole
+// tail with noise, hides the failure lines above it, and garbles the indented
+// fix-conflicts report. Each line keeps only its last non-empty redraw, and
+// CRLF endings count as plain newlines.
 export function tailLines(text, count = 20) {
-  return String(text ?? '').trimEnd().split('\n').slice(-count).join('\n');
+  return String(text ?? '')
+    .replace(/\r+\n/g, '\n')
+    .trimEnd()
+    .split('\n')
+    .map(line => line.split('\r').filter(Boolean).pop() ?? '')
+    .slice(-count)
+    .join('\n');
 }
