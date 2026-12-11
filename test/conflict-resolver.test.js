@@ -117,6 +117,38 @@ test('isTestFile matches the .test/.spec extensions Jest and Vitest find by defa
   }
 });
 
+test('isTestFile matches Go _test.go files at any depth', () => {
+  for (const file of ['a_test.go', 'pkg/server/handler_test.go', 'internal/deep/x/y_test.go']) {
+    assert.equal(isTestFile(file), true, file);
+  }
+  for (const file of ['main.go', 'pkg/test.go', 'pkg/testdata/a.go', 'pkg/a_test.go.orig', 'pkg/a_tests.go', 'pkg/atest.go']) {
+    assert.equal(isTestFile(file), false, file);
+  }
+});
+
+test('countTests counts Go test, benchmark, fuzz and example functions in a _test.go file', () => {
+  const text = [
+    'package server\n',
+    '\n',
+    'func TestHandler(t *testing.T) {\n',
+    '\tt.Run("sub", func(t *testing.T) {})\n',
+    '}\n',
+    'func BenchmarkHandler(b *testing.B) {}\n',
+    'func FuzzParse(f *testing.F) {}\n',
+    'func Example() {}\n',
+    'func ExampleHandler_ServeHTTP() {}\n',
+    'func (s *HandlerSuite) TestRoutes() {}\n',
+    'func helper(t *testing.T) {}\n',
+    '// func TestCommented(t *testing.T) {}\n',
+    '\tfunc TestIndented() {}\n',
+    'var test = func() {}\n'
+  ].join('');
+  assert.equal(countTests(text, 'pkg/server/handler_test.go'), 6);
+  // The JavaScript counter is still used for every other file
+  assert.equal(countTests("test('a', () => {});\n", 'app.test.js'), 1);
+  assert.equal(countTests("test('a', () => {});\n"), 1);
+});
+
 test('countTests counts test and it calls at line start, including modifiers', () => {
   const text = [
     "test('a', () => {});\n",

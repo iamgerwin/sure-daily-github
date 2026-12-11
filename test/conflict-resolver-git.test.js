@@ -25,6 +25,7 @@ async function commit(cwd, files, date, message = 'change') {
     if (content === null) {
       await git(cwd, ['rm', '-q', file]);
     } else {
+      fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
       fs.writeFileSync(path.join(cwd, file), content);
       await git(cwd, ['add', file]);
     }
@@ -389,5 +390,50 @@ test('resolveConflicts runs the test-count guard on a .test.ts file', async (t) 
 
   assert.equal(result.resolved, false);
   assert.equal(result.file, 'app.test.ts');
+  assert.match(result.reason, /keeps 3 tests, fewer than the 4 on one side/);
+});
+
+const goTestFile = (...names) => [
+  'package app\n',
+  '\n',
+  'import "testing"\n',
+  ...names.flatMap(name => ['\n', `func Test${name}(t *testing.T) {\n`, `\tif ${name.toLowerCase()}() != 1 {\n`, '\t\tt.Fatal("unexpected")\n', '\t}\n', '}\n'])
+].join('');
+
+test('resolveConflicts keeps Go test functions added on both sides of a _test.go file', async (t) => {
+  const dir = await conflictedRepo(t, {
+    base: { 'app_test.go': goTestFile('Base') },
+    // master's test is newer; newer-wins used to drop the feature's TestFeature
+    master: [[{ 'app_test.go': goTestFile('Base', 'Master') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'app_test.go': goTestFile('Base', 'Feature') }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file: 'app_test.go', hunks: ['union'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, 'app_test.go'), 'utf8'), goTestFile('Base', 'Feature', 'Master'));
+});
+
+test('resolveConflicts rejects a _test.go resolution with fewer Go tests than a parent', async (t) => {
+  const filler = Array.from({ length: 6 }, (_, i) => `// spacer ${i + 1}\n`).join('');
+  const file = (top, bottom) => [
+    'package app\n',
+    ...top.map(name => `func Test${name}(t *testing.T) {}\n`),
+    filler,
+    'func TestThree(t *testing.T) {}\n',
+    ...bottom.map(name => `func Test${name}(t *testing.T) {}\n`)
+  ].join('');
+  const dir = await conflictedRepo(t, {
+    base: { 'pkg/app_test.go': file(['One', 'Two'], []) },
+    // master cleanly deletes two tests at the top; both sides add one at the end
+    master: [[{ 'pkg/app_test.go': file([], ['Master']) }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'pkg/app_test.go': file(['One', 'Two'], ['Feature']) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.equal(result.file, 'pkg/app_test.go');
   assert.match(result.reason, /keeps 3 tests, fewer than the 4 on one side/);
 });

@@ -123,8 +123,15 @@ const sameLines = (a, b) => a.length === b.length && a.every((line, i) => normal
 // dropping the tests the older side added, and skipped the test-count guard.
 const TEST_FILE_SUFFIX = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
+// Go keeps its tests in *_test.go files, and the test gate runs `go test` for a
+// Go module. Resolved newer-wins, a conflict there dropped the test functions
+// the older side added, and `go test` passed without them.
+const GO_TEST_FILE = /_test\.go$/;
+
 export function isTestFile(file) {
-  return TEST_FILE_PATTERNS.some(pattern => pattern.test(file)) || TEST_FILE_SUFFIX.test(file);
+  return TEST_FILE_PATTERNS.some(pattern => pattern.test(file))
+    || TEST_FILE_SUFFIX.test(file)
+    || GO_TEST_FILE.test(file);
 }
 
 const blankOut = (text) => text.replace(/[^\n]/g, ' ');
@@ -184,8 +191,15 @@ function stripCommentsAndStrings(text) {
   return out;
 }
 
-// Number of test registrations in `text`, or null when it cannot be told
-export function countTests(text) {
+// A top-level Go test, benchmark, fuzz target or example, including a method
+// on a suite type (`func (s *Suite) TestX(`), as `go test` and testify find them
+const GO_TEST_FUNC = /^func[ \t]+(?:\([^)\n]*\)[ \t]*)?(?:Test|Benchmark|Fuzz|Example)\w*[ \t]*\(/gm;
+
+// Number of test registrations in `text`, or null when it cannot be told.
+// `file` picks the language: a *_test.go file counts Go test functions,
+// anything else counts JavaScript test(...)/it(...) registrations.
+export function countTests(text, file = '') {
+  if (GO_TEST_FILE.test(file)) return (text.match(GO_TEST_FUNC) || []).length;
   const count = (text.match(TEST_CALL) || []).length;
   return count === 0 && ANY_TEST_CALL.test(stripCommentsAndStrings(text)) ? null : count;
 }
@@ -462,7 +476,7 @@ async function resolveFile(git, cwd, file, info, mergeBase, sourceHunks) {
   // as either parent. Fails, for example, when one side cleanly deleted tests.
   // A count we cannot establish fails closed.
   if (testFile) {
-    const counts = [ours, theirs, resolved].map(countTests);
+    const counts = [ours, theirs, resolved].map(text => countTests(text, file));
     if (counts.includes(null)) {
       throw new ManualReviewError(`${file}: could not count tests reliably, left for review`, { file });
     }
