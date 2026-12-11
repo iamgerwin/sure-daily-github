@@ -126,7 +126,17 @@ export function runTestCommand(command, { cwd, env, timeoutMs }) {
       output = (output + chunk).slice(-MAX_OUTPUT_CHARS);
     };
 
-    const child = spawn(command, { cwd, env, shell: true, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    // spawn throws instead of emitting 'error' for arguments it refuses up
+    // front (a NUL character in the command or an env value). Report that as
+    // a failed launch like any other, so the gate fails this PR with the
+    // reason instead of rejecting out of the caller
+    let child;
+    try {
+      child = spawn(command, { cwd, env, shell: true, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (error) {
+      resolve({ code: null, timedOut: false, output: error.message });
+      return;
+    }
     activeChildren.add(child);
     // Decode on the stream so a multibyte character split across two reads is
     // not turned into U+FFFD (decoding each chunk on its own would)
