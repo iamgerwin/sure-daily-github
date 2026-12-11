@@ -119,3 +119,47 @@ test('validate still fails on a malformed GITHUB_TOKEN', () => {
     (error) => error.status === 1 && /GITHUB_TOKEN appears to be invalid format/.test(error.stderr)
   );
 });
+
+// Runs validate on raw config text and returns { status, stderr }
+function validateFailure(configText) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-cli-validate-'));
+  const configFile = path.join(dir, 'config.yaml');
+  if (configText !== null) fs.writeFileSync(configFile, configText);
+  try {
+    execFileSync(process.execPath, [cliPath, 'validate', '--config', configFile], {
+      env: { ...process.env, GITHUB_TOKEN: 'ghp_test', LOG_LEVEL: 'error', NO_COLOR: '1' },
+      encoding: 'utf8',
+      stdio: 'pipe'
+    });
+    return { status: 0, stderr: '' };
+  } catch (error) {
+    return { status: error.status, stderr: error.stderr };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// The logger's own error line also quotes the message; only the CLI's line counts
+const cliMessage = (stderr) => stderr.slice(stderr.indexOf('❌'));
+const HEADING = /Configuration validation failed:/g;
+
+test('validate names a validation failure once, not twice', () => {
+  const { status, stderr } = validateFailure('general:\n  dailyTarget: 1\nrepositories: []\n');
+  assert.equal(status, 1);
+  assert.match(stderr, /^❌ Configuration validation failed:\n/m);
+  assert.equal(cliMessage(stderr).match(HEADING)?.length, 1);
+});
+
+test('validate names a failure once for a config that is not a mapping', () => {
+  const { status, stderr } = validateFailure('- just a list\n');
+  assert.equal(status, 1);
+  assert.match(stderr, /^❌ Configuration validation failed:\nConfiguration file must contain a YAML mapping/m);
+  assert.equal(cliMessage(stderr).match(HEADING)?.length, 1);
+});
+
+test('validate still heads a load error that is not a validation failure', () => {
+  const { status, stderr } = validateFailure(null);
+  assert.equal(status, 1);
+  assert.match(stderr, /^❌ Configuration validation failed: Configuration file not found: /m);
+  assert.equal(cliMessage(stderr).match(HEADING)?.length, 1);
+});
