@@ -415,6 +415,10 @@ class ConfigLoader {
         if (repo.testCommand !== undefined && repo.testCommand !== null
           && (typeof repo.testCommand !== 'string' || !repo.testCommand.trim())) {
           errors.push(`Repository ${idx}: testCommand must be a non-empty string`);
+        } else if (typeof repo.testCommand === 'string' && repo.testCommand.includes('\0')) {
+          // A YAML "\0" escape passes the check above, but no process can be
+          // started with it, so every test gate for the repository would fail
+          errors.push(`Repository ${idx}: testCommand must not contain a NUL character`);
         }
         if (repo.conflictFixer !== undefined && repo.conflictFixer !== null && typeof repo.conflictFixer !== 'boolean') {
           errors.push(`Repository ${idx}: conflictFixer must be true or false`);

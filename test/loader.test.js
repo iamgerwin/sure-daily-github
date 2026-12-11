@@ -519,6 +519,16 @@ test('validate rejects an empty or non-string repository testCommand', () => {
   }
 });
 
+test('validate rejects a repository testCommand containing a NUL character', () => {
+  // A double-quoted YAML "\0" escape yields one
+  for (const testCommand of ['npm test\0', 'npm\0test']) {
+    assert.throws(
+      () => config.validate({ repositories: [{ ...baseRepo, testCommand }] }),
+      /Repository 0: testCommand must not contain a NUL character/
+    );
+  }
+});
+
 test('validate accepts the same repo name under different owners', () => {
   const cfg = config.validate({ repositories: [baseRepo, { owner: 'other', repo: 'demo' }] });
   assert.equal(cfg.repositories.length, 2);
