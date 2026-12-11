@@ -48,6 +48,11 @@ case "$HEARTBEAT_FILE" in
   /*) ;;
   *) HEARTBEAT_FILE="$APP_DIR/$HEARTBEAT_FILE" ;;
 esac
+# The hang check limit is read the same way: set only in .env, it would
+# otherwise leave the check silently off when cron runs this script
+if [ -z "${HEARTBEAT_MAX_AGE_MINUTES+set}" ]; then
+  HEARTBEAT_MAX_AGE_MINUTES="$(dotenv_value HEARTBEAT_MAX_AGE_MINUTES)"
+fi
 HEARTBEAT_MAX_AGE_MINUTES="${HEARTBEAT_MAX_AGE_MINUTES:-0}"
 # Touched on every hang restart; a heartbeat not newer than it means the
 # restarted scheduler never wrote one, so another restart would not help

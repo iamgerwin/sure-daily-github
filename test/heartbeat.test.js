@@ -290,6 +290,54 @@ test('health-check keeps the default heartbeat when .env does not set one', (t) 
   assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
 });
 
+// cron runs the health check without the service's .env, so a limit set only
+// there must still turn the hang check on
+test('health-check reads HEARTBEAT_MAX_AGE_MINUTES from the app .env', (t) => {
+  const { calls, log } = runHealthCheck(t, {
+    heartbeatAgeMinutes: 120,
+    dotenv: 'GITHUB_TOKEN=ghp_x\nexport HEARTBEAT_MAX_AGE_MINUTES="90"  \n'
+  });
+  assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
+  assert.match(log, /\(limit 90,/);
+});
+
+test('health-check leaves a fresh heartbeat alone under a limit from the app .env', (t) => {
+  const { calls } = runHealthCheck(t, {
+    heartbeatAgeMinutes: 10,
+    dotenv: 'HEARTBEAT_MAX_AGE_MINUTES=90 # three ticks of */30\n'
+  });
+  assert.ok(!calls.some(c => c.startsWith('restart')), calls.join('\n'));
+});
+
+test('health-check prefers HEARTBEAT_MAX_AGE_MINUTES from the environment over .env', (t) => {
+  const { calls, log } = runHealthCheck(t, {
+    heartbeatAgeMinutes: 120,
+    maxAge: 180,
+    dotenv: 'HEARTBEAT_MAX_AGE_MINUTES=90\n'
+  });
+  assert.ok(!calls.some(c => c.startsWith('restart')), calls.join('\n'));
+  assert.doesNotMatch(log, /minutes old/);
+});
+
+test('health-check keeps an empty HEARTBEAT_MAX_AGE_MINUTES in the environment over .env', (t) => {
+  const { calls } = runHealthCheck(t, {
+    heartbeatAgeMinutes: 600,
+    maxAge: '',
+    dotenv: 'HEARTBEAT_MAX_AGE_MINUTES=90\n'
+  });
+  assert.ok(!calls.some(c => c.startsWith('restart')), calls.join('\n'));
+});
+
+test('health-check logs and ignores a non-numeric limit from the app .env', (t) => {
+  const { calls, log, status } = runHealthCheck(t, {
+    heartbeatAgeMinutes: 600,
+    dotenv: 'HEARTBEAT_MAX_AGE_MINUTES=1h\n'
+  });
+  assert.equal(status, 0);
+  assert.ok(!calls.some(c => c.startsWith('restart')), calls.join('\n'));
+  assert.match(log, /Ignoring HEARTBEAT_MAX_AGE_MINUTES=1h/);
+});
+
 test('health-check reads a limit with a leading zero as decimal', (t) => {
   const { calls, log, status } = runHealthCheck(t, { heartbeatAgeMinutes: 120, maxAge: '090' });
   assert.equal(status, 0);
