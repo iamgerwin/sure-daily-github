@@ -39,7 +39,7 @@ general:
     max: 50
 ```
 
-This will randomly generate between 12 and 50 issues per execution.
+Each repository rolls one target between 12 and 50 per day. A run creates at most one issue in each selected repository until that target is reached, so the schedule has to run at least `max` times a day (here 50) for the upper end to be reachable; a schedule that runs less often stops at its number of runs.
 
 In commit mode, a range picks one target per repository per day (for example, 3 to 8 commits) and the repository stops receiving commits once that day's target is reached.
 
@@ -237,7 +237,7 @@ The rotation position is stored in the state file (`data/state.json`, key `round
 
 ### Example 1: Random Daily Activity
 
-Generate 10-30 issues per day across 3 repositories:
+Generate 10-30 issues per day in each of 3 repositories (30-90 in total):
 
 ```yaml
 general:
@@ -249,7 +249,7 @@ general:
 
 schedule:
   enabled: true
-  cron: "0 */6 * * *"  # Every 6 hours
+  cron: "*/30 * * * *"  # 48 runs a day: one issue per repository per run, enough to reach 30
 
 repositories:
   - owner: "yourusername"
@@ -267,7 +267,7 @@ repositories:
 
 ### Example 2: Weighted Multi-Repository
 
-Process 2 random repositories with weighted selection:
+Create one issue in each of 2 repositories per run, drawn by weight, until each reaches its 5-15 daily target. A `dailyTarget` range uses the advanced issue handler, so `randomization.issueCount` would be ignored here (`validate` warns), and `randomizeOrder` has no effect on the `weighted` strategy; neither is set:
 
 ```yaml
 general:
@@ -277,15 +277,12 @@ general:
     min: 5
     max: 15
 
-randomization:
+schedule:
   enabled: true
-  issueCount:
-    min: 10
-    max: 25
+  cron: "*/30 * * * *"  # 48 runs x 2 picks covers up to 45 issues a day
 
 repositorySelection:
   strategy: "weighted"
-  randomizeOrder: true
   maxPerExecution: 2
 
 repositories:
