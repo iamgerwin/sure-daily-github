@@ -52,3 +52,23 @@ test('every variable in .env.example is read by src/', () => {
   const unused = offered.filter(name => !new RegExp(`\\b${name}\\b`).test(source));
   assert.deepEqual(unused, []);
 });
+
+// .env.example is the template an install copies into its .env: an override
+// documented only in docs/ is easy to miss there, e.g. SDG_MAX_EXECUTION_MINUTES,
+// without which a hung execution is never detected. Every variable src/ reads,
+// directly or through ledgerFilePath(), must be offered (commented out is fine).
+test('every environment variable read by src/ is offered in .env.example', () => {
+  const example = fs.readFileSync(path.join(root, '.env.example'), 'utf8');
+  const offered = new Set([...example.matchAll(/^#?\s*([A-Z][A-Z0-9_]*)=/gm)].map(match => match[1]));
+
+  const read = new Set(envVarsReadBySource());
+  for (const file of listFiles(path.join(root, 'src'), '.js')) {
+    for (const match of fs.readFileSync(file, 'utf8').matchAll(/ledgerFilePath\(\s*['"]([A-Z][A-Z0-9_]*)['"]/g)) {
+      read.add(match[1]);
+    }
+  }
+  assert.ok(read.has('SDG_BABYSITTER_STATE_FILE'), 'expected ledgerFilePath() overrides to be collected');
+
+  const missing = [...read].filter(name => !offered.has(name)).sort();
+  assert.deepEqual(missing, []);
+});
