@@ -172,7 +172,7 @@ committed `mvnw`/`gradlew` wrapper when present, else
 `dotnet test` for a lone root solution or .NET project). Source
 hunks keep the newer change; `conflictFixer.sourceHunks` (`push` | `claude` |
 `escalate`) can send them to manual review instead. Test files
-(`test/**`, `__tests__/**`, `*.test.js`, `*.spec.js`) are merged as a union of
+(`test/**`, `tests/**`, `__tests__/**`, `*.test.js`, `*.spec.js`) are merged as a union of
 both sides, and a test-count guard leaves the PR for review if a resolved test
 file has fewer tests than either parent; `.test`/`.spec` files ending in
 `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts` or `.tsx` are test files too,
