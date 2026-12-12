@@ -113,6 +113,17 @@ export function getRetryDelayMs(error, request, attempt, baseDelayMs = DEFAULT_R
   return null;
 }
 
+// The signal for one attempt: the per-attempt deadline, combined with the
+// caller's cancellation signal when there is one. Using the caller's signal
+// alone would drop the deadline, so a stalled connection on a cancellable
+// request would hang until the caller gave up, which it may never do. Node
+// releases before 18.17 lack AbortSignal.any and keep only the caller's signal.
+export function attemptSignal(callerSignal, timeoutMs) {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  if (!callerSignal) return deadline;
+  return typeof AbortSignal.any === 'function' ? AbortSignal.any([callerSignal, deadline]) : callerSignal;
+}
+
 // Every GitHub API call gets an abort deadline (per attempt) so a stalled
 // connection cannot keep a scheduled execution (and the scheduler's overlap
 // guard) stuck, and transient failures are retried with bounded backoff
@@ -131,7 +142,7 @@ export function createOctokit(options = {}) {
 
     for (let attempt = 0; ; attempt++) {
       callerSignal?.throwIfAborted();
-      requestOptions.request.signal = callerSignal || AbortSignal.timeout(timeoutMs);
+      requestOptions.request.signal = attemptSignal(callerSignal, timeoutMs);
 
       let response;
       let failure;

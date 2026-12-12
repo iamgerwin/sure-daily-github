@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createOctokit, getRetryDelayMs, SECONDARY_RATE_LIMIT_DELAY_MS, MAX_RETRY_DELAY_MS, getRequestRetries, getRequestTimeoutMs, isIdempotentRequest, parseRetryAfterMs, graphqlRateLimitError } from '../src/github/octokit.js';
+import { createOctokit, getRetryDelayMs, SECONDARY_RATE_LIMIT_DELAY_MS, MAX_RETRY_DELAY_MS, getRequestRetries, getRequestTimeoutMs, isIdempotentRequest, parseRetryAfterMs, graphqlRateLimitError, attemptSignal } from '../src/github/octokit.js';
 import { MAX_TIMER_MS } from '../src/utils/process.js';
 
 // Serves the queued responses in order, recording each request method
@@ -274,6 +274,76 @@ test('each retry of a timed-out GET gets a fresh deadline', async () => {
     server.closeAllConnections();
     server.close();
   }
+});
+
+test('a stalled GET with an active caller signal still times out and is retried', async () => {
+  let calls = 0;
+  // First request stalls past the timeout; the second answers immediately
+  const server = http.createServer((req, res) => {
+    if (++calls === 1) return;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ login: 'me' }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+
+  process.env.GITHUB_REQUEST_TIMEOUT_MS = '200';
+  const controller = new AbortController();
+  try {
+    const octokit = createOctokit({
+      baseUrl: `http://127.0.0.1:${server.address().port}`,
+      retry: { baseDelayMs: 5 }
+    });
+    const { data } = await octokit.request('GET /user', { request: { signal: controller.signal } });
+    assert.equal(data.login, 'me');
+    assert.equal(calls, 2);
+    assert.equal(controller.signal.aborted, false);
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test('a stalled POST with an active caller signal times out without a retry', async () => {
+  let calls = 0;
+  const server = http.createServer(() => { calls++; });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+
+  process.env.GITHUB_REQUEST_TIMEOUT_MS = '200';
+  const controller = new AbortController();
+  try {
+    const octokit = createOctokit({
+      baseUrl: `http://127.0.0.1:${server.address().port}`,
+      retry: { baseDelayMs: 5 }
+    });
+    await assert.rejects(octokit.request('POST /repos/{owner}/{repo}/issues', {
+      owner: 'me', repo: 'r', title: 't', request: { signal: controller.signal }
+    }));
+    assert.equal(calls, 1);
+    assert.equal(controller.signal.aborted, false);
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test('attemptSignal aborts on the deadline or the caller, whichever comes first', async () => {
+  const alone = attemptSignal(undefined, 10);
+  await new Promise(resolve => alone.addEventListener('abort', resolve));
+  assert.equal(alone.reason.name, 'TimeoutError');
+
+  const controller = new AbortController();
+  const timedOut = attemptSignal(controller.signal, 10);
+  await new Promise(resolve => timedOut.addEventListener('abort', resolve));
+  assert.equal(timedOut.reason.name, 'TimeoutError');
+  assert.equal(controller.signal.aborted, false);
+
+  const reason = new Error('scan canceled');
+  const canceled = attemptSignal(controller.signal, 60000);
+  controller.abort(reason);
+  assert.equal(canceled.aborted, true);
+  assert.equal(canceled.reason, reason);
 });
 
 test('getRetryDelayMs refuses to wait for a distant rate limit reset', () => {
