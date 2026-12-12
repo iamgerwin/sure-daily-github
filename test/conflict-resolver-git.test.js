@@ -25,6 +25,7 @@ async function commit(cwd, files, date, message = 'change') {
     if (content === null) {
       await git(cwd, ['rm', '-q', file]);
     } else {
+      fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
       fs.writeFileSync(path.join(cwd, file), content);
       await git(cwd, ['add', file]);
     }
@@ -354,6 +355,47 @@ test('resolveConflicts keeps tests added on both sides of .test.ts and .spec.mjs
     assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
     assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), testFile('base', 'feature', 'master'));
   }
+});
+
+// A root tests/ directory is a test directory like test/: newer-wins there
+// dropped the tests the older side added
+test('resolveConflicts keeps tests added on both sides of a file under tests/', async (t) => {
+  const file = 'tests/app.js';
+  const dir = await conflictedRepo(t, {
+    base: { [file]: testFile('base') },
+    master: [[{ [file]: testFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ [file]: testFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), testFile('base', 'feature', 'master'));
+});
+
+test('resolveConflicts runs the test-count guard on a file under tests/', async (t) => {
+  const file = 'tests/app.js';
+  const filler = Array.from({ length: 6 }, (_, i) => `// spacer ${i + 1}\n`).join('');
+  const content = (top, bottom) => [
+    "import test from 'node:test';\n",
+    ...top.map(name => `test('${name}', () => {});\n`),
+    filler,
+    "test('three', () => {});\n",
+    ...bottom.map(name => `test('${name}', () => {});\n`)
+  ].join('');
+  // master cleanly deletes two tests at the top; both sides add one at the end
+  const dir = await conflictedRepo(t, {
+    base: { [file]: content(['one', 'two'], []) },
+    master: [[{ [file]: content([], ['master']) }, '2026-02-01T00:00:00Z']],
+    feature: [[{ [file]: content(['one', 'two'], ['feature']) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.equal(result.file, file);
+  assert.match(result.reason, /keeps 3 tests, fewer than the 4 on one side/);
 });
 
 test('resolveConflicts merges a .test.ts conflict as a test file even when source hunks escalate', async (t) => {
