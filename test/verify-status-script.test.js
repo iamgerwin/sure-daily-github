@@ -17,7 +17,7 @@ function makeAppDir() {
   return dir;
 }
 
-function run(appDir, env = {}) {
+function run(appDir, env = {}, { cwd } = {}) {
   const baseEnv = { ...process.env };
   delete baseEnv.CONFIG_PATH;
   delete baseEnv.SDG_ISSUE_STATE_FILE;
@@ -25,6 +25,7 @@ function run(appDir, env = {}) {
   delete baseEnv.SDG_HEARTBEAT_FILE;
   return execFileSync('bash', [path.join(appDir, 'scripts/verify-status.sh')], {
     encoding: 'utf8',
+    cwd,
     // systemctl and pgrep complaints on hosts without systemd are not under test
     stdio: ['ignore', 'pipe', 'ignore'],
     env: { ...baseEnv, ...env }
@@ -167,4 +168,50 @@ test('verify-status honors SDG_HEARTBEAT_FILE', (t) => {
   const output = run(appDir, { SDG_HEARTBEAT_FILE: heartbeatFile });
 
   assert.match(output, /Last tick: 2026-11-04T02:00:00\.000Z \(0 minutes ago\)/);
+});
+
+test('verify-status anchors relative state file overrides to the app root, not the working directory', (t) => {
+  const appDir = makeAppDir();
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-verify-cwd-'));
+  t.after(() => {
+    fs.rmSync(appDir, { recursive: true, force: true });
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+  });
+  fs.mkdirSync(path.join(appDir, 'data/custom'));
+  fs.writeFileSync(path.join(appDir, 'data/custom/counters.json'), JSON.stringify({
+    repositories: { 'me/repo': { lastCommitDate: '2026-11-07', totalCommits: 1 } }
+  }, null, 2));
+  fs.writeFileSync(path.join(appDir, 'data/custom/issues.json'),
+    JSON.stringify({ lastDailyReset: '2026-11-07T00:00:00.000Z' }, null, 2));
+
+  // Run from an unrelated directory, as an operator or cron job would
+  const output = run(appDir, {
+    SDG_STATE_FILE: 'data/custom/counters.json',
+    SDG_ISSUE_STATE_FILE: './data/custom/issues.json'
+  }, { cwd: elsewhere });
+
+  assert.match(output, new RegExp(`Counter state: ${appDir}/data/custom/counters\\.json`));
+  assert.match(output, /Last commit: 2026-11-07/);
+  assert.match(output, new RegExp(`Issue state: ${appDir}/data/custom/issues\\.json`));
+  assert.match(output, /Last reset: 2026-11-07T00:00:00\.000Z/);
+  assert.doesNotMatch(output, /State file not found/);
+});
+
+test('verify-status ignores whitespace around state file overrides and keeps the default for a blank one', (t) => {
+  const appDir = makeAppDir();
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-verify-ws-'));
+  t.after(() => {
+    fs.rmSync(appDir, { recursive: true, force: true });
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+  });
+  const stateFile = path.join(elsewhere, 'counters.json');
+  fs.writeFileSync(stateFile, JSON.stringify({ repositories: {} }, null, 2));
+  fs.writeFileSync(path.join(appDir, 'data/issue-state.json'),
+    JSON.stringify({ lastDailyReset: '2026-11-08T00:00:00.000Z' }, null, 2));
+
+  const output = run(appDir, { SDG_STATE_FILE: `  ${stateFile}\t`, SDG_ISSUE_STATE_FILE: '   ' });
+
+  assert.match(output, new RegExp(`Counter state: ${stateFile}$`, 'm'));
+  assert.match(output, new RegExp(`Issue state: ${appDir}/data/issue-state\\.json$`, 'm'));
+  assert.match(output, /Last reset: 2026-11-08T00:00:00\.000Z/);
 });
