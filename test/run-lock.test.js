@@ -278,6 +278,85 @@ test('acquireRunLock does not delete a fresh lock taken while reclaiming a stale
   assert.deepEqual(lockDirEntries(filePath), ['run.lock']);
 });
 
+// Another caller reclaims the same stale lock and publishes its own first;
+// from then on every new file write fails as on a full disk
+function raceFreshLockThenFillDisk(t, filePath) {
+  const originalRename = fs.renameSync;
+  const originalWrite = fs.writeFileSync;
+  let diskFull = false;
+  t.mock.method(fs, 'renameSync', (src, dest) => {
+    fs.rmSync(filePath);
+    writeForeignLock(filePath);
+    diskFull = true;
+    return originalRename(src, dest);
+  });
+  t.mock.method(fs, 'writeFileSync', (...args) => {
+    if (diskFull) throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    return originalWrite(...args);
+  });
+}
+
+test('acquireRunLock puts a fresh lock back without writing when the disk is full', (t) => {
+  const filePath = useTmpLockFile(t);
+  writeForeignLock(filePath, { pid: 2 ** 30 });
+  raceFreshLockThenFillDisk(t, filePath);
+
+  // This caller cannot take a lock on a full disk either, but the live
+  // holder's lock must survive its attempt
+  assert.throws(() => acquireRunLock(), /no space left/);
+  assert.equal(JSON.parse(fs.readFileSync(filePath, 'utf8')).pid, process.ppid, 'fresh lock is put back');
+  assert.deepEqual(lockDirEntries(filePath), ['run.lock']);
+});
+
+test('acquireRunLock puts a fresh lock back on a filesystem without hard links', (t) => {
+  const filePath = useTmpLockFile(t);
+  writeForeignLock(filePath, { pid: 2 ** 30 });
+  t.mock.method(fs, 'linkSync', () => {
+    throw Object.assign(new Error('not supported'), { code: 'ENOTSUP' });
+  });
+  const originalRename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (src, dest) => {
+    fs.rmSync(filePath);
+    writeForeignLock(filePath);
+    return originalRename(src, dest);
+  });
+
+  const result = acquireRunLock();
+  assert.equal(result.acquired, false);
+  assert.equal(JSON.parse(fs.readFileSync(filePath, 'utf8')).pid, process.ppid, 'fresh lock is put back');
+  assert.deepEqual(lockDirEntries(filePath), ['run.lock']);
+});
+
+test('acquireRunLock surfaces a failure to put a fresh lock back', (t) => {
+  const filePath = useTmpLockFile(t);
+  writeForeignLock(filePath, { pid: 2 ** 30 });
+  const originalRename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (src, dest) => {
+    fs.rmSync(filePath);
+    writeForeignLock(filePath);
+    const result = originalRename(src, dest);
+    // Only the restore links; the first acquire attempt already ran
+    t.mock.method(fs, 'linkSync', () => {
+      throw Object.assign(new Error('disk gone'), { code: 'EIO' });
+    });
+    return result;
+  });
+
+  assert.throws(() => acquireRunLock(), /disk gone/);
+});
+
+test('acquireRunLock surfaces a failure to move a stale lock aside and keeps it', (t) => {
+  const filePath = useTmpLockFile(t);
+  writeForeignLock(filePath, { pid: 2 ** 30 });
+  t.mock.method(fs, 'renameSync', () => {
+    throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+  });
+
+  assert.throws(() => acquireRunLock(), /permission denied/);
+  assert.equal(JSON.parse(fs.readFileSync(filePath, 'utf8')).pid, 2 ** 30);
+  assert.deepEqual(lockDirEntries(filePath), ['run.lock']);
+});
+
 test('acquireRunLock takes the lock when a stale one was already reclaimed by someone else', (t) => {
   const filePath = useTmpLockFile(t);
   writeForeignLock(filePath, { pid: 2 ** 30 });
