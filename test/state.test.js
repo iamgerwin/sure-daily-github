@@ -310,3 +310,47 @@ test('hourly cap applies to each real hour when clocks fall back', () => {
   assert.equal(later.allowed, true);
   assert.deepEqual(later.counts, { hourly: 0, daily: 1, weekly: 1 });
 });
+
+// Emulates ICU data that renders en-CA dates as M/D/YYYY and resolves
+// `hour12: false` to h24 (midnight as "24"); hourCycle h23 is honored
+function withQuirkyDateFormat(fn) {
+  const Original = Intl.DateTimeFormat;
+  function Quirky(locale, options = {}) {
+    const inner = new Original(locale, options);
+    const h24 = options.hour12 === false && !options.hourCycle;
+    return {
+      resolvedOptions: () => inner.resolvedOptions(),
+      formatToParts: (date) => inner.formatToParts(date)
+        .map(p => (h24 && p.type === 'hour' && p.value === '00' ? { ...p, value: '24' } : p)),
+      format: (date) => {
+        const parts = Object.fromEntries(inner.formatToParts(date).map(p => [p.type, p.value]));
+        return parts.year && parts.month && parts.day && !parts.hour
+          ? `${Number(parts.month)}/${Number(parts.day)}/${parts.year}`
+          : inner.format(date);
+      }
+    };
+  }
+  Intl.DateTimeFormat = Quirky;
+  try {
+    return fn();
+  } finally {
+    Intl.DateTimeFormat = Original;
+  }
+}
+
+test('getPeriodKeys does not depend on the formatted date layout', () => {
+  const sm = new StateManager({ filePath: tmpStateFile() });
+  const now = new Date('2026-12-13T10:00:00Z');
+  const expected = sm.getPeriodKeys('UTC', now);
+  assert.deepEqual(expected, { hourly: '2026-12-13T10', daily: '2026-12-13', weekly: '2026-W50' });
+  assert.deepEqual(withQuirkyDateFormat(() => sm.getPeriodKeys('UTC', now)), expected);
+  // Year boundary: 2027-01-01 is a Friday, so it still belongs to 2026-W53
+  assert.equal(withQuirkyDateFormat(() => sm.getPeriodKeys('UTC', new Date('2027-01-01T12:00:00Z'))).weekly, '2026-W53');
+});
+
+test('getPeriodKeys keys the midnight hour as 00 even where hour12:false means h24', () => {
+  const sm = new StateManager({ filePath: tmpStateFile() });
+  const keys = withQuirkyDateFormat(() => sm.getPeriodKeys('Asia/Manila', new Date('2026-12-12T16:30:00Z')));
+  assert.equal(keys.hourly, '2026-12-13T00');
+  assert.equal(keys.daily, '2026-12-13');
+});

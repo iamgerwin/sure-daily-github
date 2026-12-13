@@ -23,6 +23,17 @@ export function stateFilePath() {
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const isCount = (value) => Number.isInteger(value) && value >= 0;
 
+// Year, month, day and hour of `now` in `timezone`. hourCycle h23 pins
+// midnight to "00": `hour12: false` may resolve to h24 and render it as "24",
+// which would key the first hour of a day apart from what template-date.js
+// (already h23) and every other runtime produce.
+function zonedHourParts(timezone, now) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23'
+  }).formatToParts(now);
+  return Object.fromEntries(parts.map(p => [p.type, p.value]));
+}
+
 export class StateManager {
   constructor(options = {}) {
     this.filePath = options.filePath || stateFilePath();
@@ -130,18 +141,11 @@ export class StateManager {
 
   // Compute period keys respecting timezone
   getPeriodKeys(timezone = 'UTC', now = new Date()) {
-    // Use Intl to format parts in timezone
-    const fmt = (opts) => new Intl.DateTimeFormat('en-CA', { timeZone: timezone, ...opts });
-    const parts = Object.fromEntries(fmt({ year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hour12: false }).formatToParts(now).map(p => [p.type, p.value]));
-    const y = parts.year;
-    const m = parts.month;
-    const d = parts.day;
-    const H = parts.hour;
+    const { year: y, month: m, day: d, hour: H } = zonedHourParts(timezone, now);
 
-    // ISO week number
-    const tzNowStr = fmt({ year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
-    const [yy, mm, dd] = tzNowStr.split('-').map(Number);
-    const date = new Date(Date.UTC(yy, mm - 1, dd));
+    // ISO week number, from the same parts: a formatted date string's layout
+    // depends on the ICU locale data Node ships with, so splitting it is fragile
+    const date = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)));
     // Thursday in current week decides the year
     date.setUTCDate(date.getUTCDate() + 4 - (date.getUTCDay() || 7));
     const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
@@ -176,9 +180,7 @@ export class StateManager {
     for (const deltaMin of [-60, -30, 30, 60]) {
       const other = new Date(now.getTime() + deltaMin * 60 * 1000);
       if (this.getUtcOffset(timezone, other) === offset) continue;
-      const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
-        timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hour12: false
-      }).formatToParts(other).map(p => [p.type, p.value]));
+      const parts = zonedHourParts(timezone, other);
       if (`${parts.year}-${parts.month}-${parts.day}T${parts.hour}` === hourKey) return true;
     }
     return false;
