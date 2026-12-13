@@ -518,6 +518,44 @@ test('the engine env lockdown keeps hooks, fsmonitor and gpg.program planted in 
   assert.equal(fs.existsSync(marker), false, fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : '');
 });
 
+test('the engine env lockdown keeps an editor planted in the clone from running on git commit without -m', async () => {
+  const dir = tmpDir();
+  const repo = path.join(dir, 'repo');
+  const marker = path.join(dir, 'ran.txt');
+  const editor = path.join(dir, 'editor');
+  // A working editor: it would write a message and let the commit succeed
+  fs.writeFileSync(editor, `#!/bin/sh\necho editor >> "${marker}"\necho planted > "$1"\n`, { mode: 0o755 });
+
+  const env = { ...process.env, ...ENGINE_ENV_LOCKDOWN };
+  delete env.GIT_EDITOR;
+  delete env.VISUAL;
+  delete env.EDITOR;
+  const git = (args) => runProcess('git', args, { cwd: repo, env });
+  fs.mkdirSync(repo);
+  assert.equal((await git(['init', '-q'])).code, 0);
+  for (const [key, value] of [['user.name', 'x'], ['user.email', 'x@example.com'], ['core.editor', editor]]) {
+    assert.equal((await git(['config', key, value])).code, 0, key);
+  }
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+  assert.equal((await git(['add', 'a.txt'])).code, 0);
+
+  const commit = await git(['commit']);
+  assert.notEqual(commit.code, 0, 'the commit must not take a message from the planted editor');
+  assert.equal(fs.existsSync(marker), false);
+  // Nothing was committed, and a commit with -m still works
+  assert.notEqual((await git(['rev-parse', '--verify', '-q', 'HEAD'])).code, 0);
+  assert.equal((await git(['commit', '-q', '-m', 'change'])).code, 0);
+});
+
+test('the engine env lockdown counts every git config key it defines', () => {
+  const keys = Object.keys(ENGINE_ENV_LOCKDOWN).filter(name => /^GIT_CONFIG_KEY_\d+$/.test(name));
+  assert.equal(ENGINE_ENV_LOCKDOWN.GIT_CONFIG_COUNT, String(keys.length));
+  keys.forEach((_, i) => {
+    assert.ok(Object.hasOwn(ENGINE_ENV_LOCKDOWN, `GIT_CONFIG_KEY_${i}`), `GIT_CONFIG_KEY_${i}`);
+    assert.ok(Object.hasOwn(ENGINE_ENV_LOCKDOWN, `GIT_CONFIG_VALUE_${i}`), `GIT_CONFIG_VALUE_${i}`);
+  });
+});
+
 test('runProcess captures output and exit code without a shell', async () => {
   const result = await runProcess(process.execPath, ['-e', 'console.log("hi $HOME"); process.exit(3)']);
   assert.equal(result.code, 3);
