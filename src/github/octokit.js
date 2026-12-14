@@ -18,8 +18,12 @@ const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD']);
 // would abort every request at once. Rounded down to whole milliseconds:
 // AbortSignal.timeout throws a RangeError for a fractional delay, which would
 // fail every GitHub request; a value below 1ms falls back to the default.
-export function getRequestTimeoutMs() {
-  const value = Math.floor(Number(process.env.GITHUB_REQUEST_TIMEOUT_MS));
+// Only plain decimal milliseconds count, ignoring surrounding whitespace (a
+// systemd Environment= or env-file line): Number() also reads "0x10" or "1e1"
+// as 16 or 10, a deadline that aborts every request before GitHub can answer.
+export function getRequestTimeoutMs(raw = process.env.GITHUB_REQUEST_TIMEOUT_MS) {
+  const text = String(raw ?? '').trim();
+  const value = /^[0-9]+(?:\.[0-9]+)?$/.test(text) ? Math.floor(Number(text)) : NaN;
   return Number.isFinite(value) && value > 0 ? clampTimerMs(value) : DEFAULT_REQUEST_TIMEOUT_MS;
 }
 
