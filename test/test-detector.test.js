@@ -57,7 +57,7 @@ test('detectTestCommand installs pnpm and yarn dependencies from their lockfiles
   assert.deepEqual(detectTestCommand(pnpm, {}, { installDeps: false }), { install: null, test: 'npm test' });
 
   const yarn = repoDir(t, { 'package.json': pkg({ test: 'jest' }), 'yarn.lock': '# yarn lockfile v1\n' });
-  assert.deepEqual(detectTestCommand(yarn), { install: 'yarn install --frozen-lockfile', test: 'npm test' });
+  assert.deepEqual(detectTestCommand(yarn), { install: 'yarn install --frozen-lockfile', test: 'yarn test' });
   assert.deepEqual(
     detectTestCommand(yarn, { testCommand: 'yarn test:unit' }),
     { install: 'yarn install --frozen-lockfile', test: 'yarn test:unit' }
@@ -97,7 +97,7 @@ test('detectTestCommand runs npm install without writing a lockfile when depende
     'package.json': JSON.stringify({ name: 'x', scripts: { test: 'jest' }, devDependencies: { jest: '^29.0.0' } }),
     'yarn.lock': ''
   });
-  assert.deepEqual(detectTestCommand(locked), { install: 'yarn install --frozen-lockfile', test: 'npm test' });
+  assert.deepEqual(detectTestCommand(locked), { install: 'yarn install --frozen-lockfile', test: 'yarn test' });
 
   const makeOnly = repoDir(t, {
     'package.json': JSON.stringify({ name: 'x', devDependencies: { prettier: '^3.0.0' } }),
@@ -120,6 +120,26 @@ test('detectTestCommand prefers npm when a repo ships several lockfiles', (t) =>
 
   const yarnAndBun = repoDir(t, { 'package.json': pkg({ test: 'node --test' }), 'yarn.lock': '', 'bun.lock': '' });
   assert.equal(detectTestCommand(yarnAndBun).install, 'yarn install --frozen-lockfile');
+});
+
+test('detectTestCommand runs the test script through yarn only when yarn.lock picks the install', (t) => {
+  // Yarn Plug'n'Play leaves no node_modules/.bin, so `npm test` cannot find jest
+  const yarn = repoDir(t, { 'package.json': pkg({ test: 'jest' }), 'yarn.lock': '', '.pnp.cjs': '' });
+  assert.deepEqual(detectTestCommand(yarn), { install: 'yarn install --frozen-lockfile', test: 'yarn test' });
+  // A zero-install repo commits its PnP files, so it still needs yarn without an install
+  assert.deepEqual(detectTestCommand(yarn, {}, { installDeps: false }), { install: null, test: 'yarn test' });
+  // A configured testCommand is still used as is
+  assert.equal(detectTestCommand(yarn, { testCommand: 'npm run ci' }).test, 'npm run ci');
+
+  // A lockfile ahead of yarn.lock decides both the install and the runner
+  const npmAndYarn = repoDir(t, { 'package.json': pkg({ test: 'jest' }), 'package-lock.json': '{}', 'yarn.lock': '' });
+  assert.deepEqual(detectTestCommand(npmAndYarn), { install: 'npm ci', test: 'npm test' });
+  const pnpmAndYarn = repoDir(t, { 'package.json': pkg({ test: 'jest' }), 'pnpm-lock.yaml': '', 'yarn.lock': '' });
+  assert.deepEqual(detectTestCommand(pnpmAndYarn), { install: 'pnpm install --frozen-lockfile', test: 'npm test' });
+
+  // No package.json test script: yarn.lock does not stop make test from being picked
+  const makeOnly = repoDir(t, { 'yarn.lock': '', Makefile: 'test:\n\t./run\n' });
+  assert.deepEqual(detectTestCommand(makeOnly), { install: null, test: 'make test' });
 });
 
 test('detectTestCommand does not install for a Makefile-only repo with a lockfile', (t) => {

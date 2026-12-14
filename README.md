@@ -162,7 +162,7 @@ re-review. It never merges. Configure it in the `babysit:` block; set
 
 `fix-conflicts` merges the base branch into conflicted open PRs and pushes
 the result (never forced) only if the repository's own tests pass
-(`testCommand`, else `npm test`, else a `test` rule in the makefile, else a
+(`testCommand`, else `npm test` or `yarn test` for a yarn lockfile, else a `test` rule in the makefile, else a
 `composer.json` `test` script after `composer install`, else
 `go test ./...` or `cargo test` for a `go.mod` or `Cargo.toml`). Source
 hunks keep the newer change; `conflictFixer.sourceHunks` (`push` | `claude` |
