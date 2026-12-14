@@ -436,6 +436,42 @@ test('getRequestTimeoutMs rounds a fractional GITHUB_REQUEST_TIMEOUT_MS down to 
   }
 });
 
+test('getRequestTimeoutMs reads plain decimal milliseconds and ignores surrounding whitespace', () => {
+  assert.equal(getRequestTimeoutMs(' 45000\n'), 45000);
+  assert.equal(getRequestTimeoutMs('\t1500.7 '), 1500);
+});
+
+test('getRequestTimeoutMs keeps the default for hex, exponent and other non-decimal values', () => {
+  // Number() reads each of these as a deadline of a few milliseconds
+  for (const value of ['0x10', '0X3E8', '1e1', '1E2', '0b101', '0o17', '+20', '.5e2', 'Infinity']) {
+    assert.equal(getRequestTimeoutMs(value), 30000, value);
+  }
+  for (const value of ['', '   ', '30s', '-1', '1.', '1,000', undefined]) {
+    assert.equal(getRequestTimeoutMs(value), 30000, String(value));
+  }
+});
+
+test('a hex GITHUB_REQUEST_TIMEOUT_MS does not abort every request', async () => {
+  // GitHub takes longer than the 1ms Number('0x1') would allow
+  const server = http.createServer((req, res) => {
+    setTimeout(() => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ login: 'me' }));
+    }, 50);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  process.env.GITHUB_REQUEST_TIMEOUT_MS = '0x1';
+  try {
+    const octokit = createOctokit({ baseUrl: `http://127.0.0.1:${server.address().port}`, retry: { retries: 0 } });
+    const { data } = await octokit.request('GET /user');
+    assert.equal(data.login, 'me');
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
 test('a fractional GITHUB_REQUEST_TIMEOUT_MS does not fail every request', async () => {
   process.env.GITHUB_REQUEST_TIMEOUT_MS = '30000.5';
   const srv = await startServer([{ status: 200 }]);
