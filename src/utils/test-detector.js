@@ -38,13 +38,19 @@ function hasMakeTestTarget(dir) {
 // repo may ship only the shrinkwrap. Without an install, a pnpm or yarn repo
 // runs its tests against a fresh clone with no node_modules and always fails.
 // Bun writes a text bun.lock (1.2+) or a binary bun.lockb (older releases).
+// The third entry runs the package.json test script. Yarn 2+ installs with
+// Plug'n'Play by default (and zero-install repos commit .pnp.cjs instead of
+// node_modules), so there is no node_modules/.bin for `npm test` to put on
+// PATH and every binary the script calls (jest, vitest) is "not found"; only
+// `yarn test` loads the PnP resolver. pnpm and bun write a node_modules that
+// `npm test` runs against as before.
 const LOCKFILE_INSTALLS = [
-  ['package-lock.json', 'npm ci'],
-  ['npm-shrinkwrap.json', 'npm ci'],
-  ['pnpm-lock.yaml', 'pnpm install --frozen-lockfile'],
-  ['yarn.lock', 'yarn install --frozen-lockfile'],
-  ['bun.lock', 'bun install --frozen-lockfile'],
-  ['bun.lockb', 'bun install --frozen-lockfile']
+  ['package-lock.json', 'npm ci', 'npm test'],
+  ['npm-shrinkwrap.json', 'npm ci', 'npm test'],
+  ['pnpm-lock.yaml', 'pnpm install --frozen-lockfile', 'npm test'],
+  ['yarn.lock', 'yarn install --frozen-lockfile', 'yarn test'],
+  ['bun.lock', 'bun install --frozen-lockfile', 'npm test'],
+  ['bun.lockb', 'bun install --frozen-lockfile', 'npm test']
 ];
 
 // Many libraries do not commit a lockfile; without an install their tests run
@@ -60,8 +66,13 @@ function declaresDependencies(pkg) {
   });
 }
 
+// The first lockfile entry found, or undefined
+function findLockfile(dir) {
+  return LOCKFILE_INSTALLS.find(([file]) => fs.existsSync(path.join(dir, file)));
+}
+
 function lockfileInstall(dir) {
-  const locked = LOCKFILE_INSTALLS.find(([file]) => fs.existsSync(path.join(dir, file)))?.[1];
+  const locked = findLockfile(dir)?.[1];
   if (locked) return locked;
   return declaresDependencies(readPackageJson(dir)) ? UNLOCKED_NPM_INSTALL : null;
 }
@@ -85,7 +96,9 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
   const testScript = readPackageJson(dir)?.scripts?.test;
   // `npm init` writes a stub test script that always fails
   if (typeof testScript === 'string' && testScript.trim() && !/no test specified/.test(testScript)) {
-    return { install, test: 'npm test' };
+    // Picked by the lockfile even without an install: a zero-install yarn
+    // repo commits its PnP files and still runs only through yarn
+    return { install, test: findLockfile(dir)?.[2] ?? 'npm test' };
   }
 
   if (hasMakeTestTarget(dir)) {
