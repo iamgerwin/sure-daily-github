@@ -26,9 +26,15 @@ function lockFilePath() {
   return resolveLockPath(process.env.SDG_RUN_LOCK_FILE, DEFAULT_LOCK_FILE);
 }
 
-function staleMs() {
-  const value = Number(process.env.SDG_RUN_LOCK_STALE_MS);
-  return Number.isFinite(value) && value > 0 ? value : DEFAULT_STALE_MS;
+// Whole milliseconds only, ignoring surrounding whitespace (a systemd
+// Environment= or env-file line), as GITHUB_REQUEST_RETRIES is read. Number()
+// also accepts "0x10", "1e-3" or "0.5": each a stale age of a few milliseconds
+// or less, so any second run would reclaim a live holder's lock and race it on
+// the state files the lock protects. Anything else keeps the 2 hour default.
+export function staleMs(value = process.env.SDG_RUN_LOCK_STALE_MS) {
+  const text = String(value ?? '').trim();
+  const ms = Number(text);
+  return /^[0-9]+$/.test(text) && Number.isSafeInteger(ms) && ms > 0 ? ms : DEFAULT_STALE_MS;
 }
 
 // Contents of each lock this process currently holds, by path. A lock naming
