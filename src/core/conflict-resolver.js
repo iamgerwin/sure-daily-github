@@ -31,6 +31,10 @@ const TEST_CALL = new RegExp(
 // Any test(...) or it(...) call, wherever it sits; seeing one when TEST_CALL
 // counts nothing means the file registers tests in a form we cannot count
 const ANY_TEST_CALL = /\b(?:test|it)\b(?:\.\w+)*[ \t]*\(/;
+// A pytest or unittest test function or method: `def test...(` at the start
+// of a line, optionally async. pytest collects `test`-prefixed functions and
+// methods by default, and unittest runs `test`-prefixed methods.
+const PYTHON_TEST_DEF = /^[ \t]*(?:async[ \t]+)?def[ \t]+test\w*[ \t]*\(/gm;
 export const SOURCE_HUNK_STRATEGIES = ['push', 'claude', 'escalate'];
 
 // Raised for anything the newer-wins rule must not guess at; the PR is then
@@ -128,10 +132,16 @@ const TEST_FILE_SUFFIX = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 // the older side added, and `go test` passed without them.
 const GO_TEST_FILE = /_test\.go$/;
 
+// The file names pytest collects by default (`python_files = test_*.py
+// *_test.py`), at any depth. Resolved newer-wins, a conflict there dropped the
+// test functions the older side added, and the suite still passed without them.
+const PYTHON_TEST_FILE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/;
+
 export function isTestFile(file) {
   return TEST_FILE_PATTERNS.some(pattern => pattern.test(file))
     || TEST_FILE_SUFFIX.test(file)
-    || GO_TEST_FILE.test(file);
+    || GO_TEST_FILE.test(file)
+    || PYTHON_TEST_FILE.test(file);
 }
 
 const blankOut = (text) => text.replace(/[^\n]/g, ' ');
@@ -196,10 +206,13 @@ function stripCommentsAndStrings(text) {
 const GO_TEST_FUNC = /^func[ \t]+(?:\([^)\n]*\)[ \t]*)?(?:Test|Benchmark|Fuzz|Example)\w*[ \t]*\(/gm;
 
 // Number of test registrations in `text`, or null when it cannot be told.
-// `file` picks the language: a *_test.go file counts Go test functions,
-// anything else counts JavaScript test(...)/it(...) registrations.
+// `file` picks the language: a *_test.go file counts Go test functions, a
+// Python file (`file` ending in .py, wherever it sits) counts `def test...(`
+// functions and methods, and anything else counts JavaScript test(...)/it(...)
+// registrations.
 export function countTests(text, file = '') {
   if (GO_TEST_FILE.test(file)) return (text.match(GO_TEST_FUNC) || []).length;
+  if (/\.py$/.test(file)) return (text.match(PYTHON_TEST_DEF) || []).length;
   const count = (text.match(TEST_CALL) || []).length;
   return count === 0 && ANY_TEST_CALL.test(stripCommentsAndStrings(text)) ? null : count;
 }
@@ -223,20 +236,30 @@ function blockKey(block) {
 // Splits added lines into top-level blocks (a whole test(...) call with its
 // body and closing line). A block starts at a least-indented line that does not
 // close a bracket and is not inside a template literal, and takes the blank
-// lines just before it.
+// lines just before it. Decorators (`@pytest.mark.slow`, `@Test()`) stay in the
+// block of the definition they decorate: as blocks of their own, a decorator
+// both sides added identically was kept once, so one side's function lost it.
 function splitBlocks(lines) {
   const filled = lines.filter(line => !isBlank(line));
   const minIndent = Math.min(...filled.map(indentOf));
   const blocks = [];
   let blanks = [];
   let inTemplate = false;
+  // The current block so far holds only decorators (and their arguments)
+  let decorating = false;
   for (const line of lines) {
     if (isBlank(line) && !inTemplate) {
       blanks.push(line);
       continue;
     }
-    if (blocks.length === 0 || (!inTemplate && indentOf(line) === minIndent && !/^[ \t]*[)\]}]/.test(line))) {
+    const topLevel = !inTemplate && indentOf(line) === minIndent && !/^[ \t]*[)\]}]/.test(line);
+    const decorator = topLevel && /^[ \t]*@/.test(line);
+    if (blocks.length === 0 || (topLevel && !decorating)) {
       blocks.push([...blanks, line]);
+      decorating = decorator;
+    } else if (topLevel) {
+      blocks[blocks.length - 1].push(...blanks, line);
+      decorating = decorator;
     } else {
       blocks[blocks.length - 1].push(...blanks, line);
     }
