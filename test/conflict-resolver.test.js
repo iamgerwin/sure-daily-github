@@ -304,3 +304,66 @@ test('unionHunk returns null when a side modified or removed a base line', () =>
   assert.equal(additionsBySlot(['b1\n', 'b2\n'], ['b2\n', 'b1\n']), null);
   assert.deepEqual(additionsBySlot(['b\n'], ['b\n', 'x\n']), [[], ['x\n']]);
 });
+
+test('isTestFile matches the Python test files pytest collects by default', () => {
+  for (const file of ['test_app.py', 'tests/test_app.py', 'pkg/deep/app_test.py', 'src/test_.py']) {
+    assert.equal(isTestFile(file), true, file);
+  }
+  for (const file of ['app.py', 'conftest.py', 'pkg/testing.py', 'pkg/test_app.pyc', 'pkg/test_dir/app.py',
+    'src/a.test.py', 'pkg/apptest.py', 'test_app.py.orig']) {
+    assert.equal(isTestFile(file), false, file);
+  }
+});
+
+test('countTests counts Python test functions and methods in a .py file', () => {
+  const text = [
+    'import pytest\n',
+    '\n',
+    'def test_one():\n',
+    "    assert helper('test(')\n",
+    '\n',
+    '@pytest.mark.parametrize("x", [1, 2])\n',
+    'def test_two(x):\n',
+    '    pass\n',
+    '\n',
+    'async def test_three():\n',
+    '    pass\n',
+    '\n',
+    'class TestThing:\n',
+    '    def test_method(self):\n',
+    '        pass\n',
+    '\n',
+    '    def helper(self):\n',
+    '        pass\n',
+    '\n',
+    'def testing_is_also_collected():\n',
+    '    pass\n',
+    '# def test_commented():\n'
+  ].join('');
+  assert.equal(countTests(text, 'tests/test_app.py'), 5);
+  // A Python file under test/ is counted the same way, not as JavaScript
+  assert.equal(countTests(text, 'test/helpers.py'), 5);
+  assert.equal(countTests('def helper():\n    pass\n', 'test_app.py'), 0);
+});
+
+test('unionHunk keeps a decorator both sides added with each decorated function', () => {
+  const union = unionHunk({
+    base: [],
+    ours: ['@pytest.mark.slow\n', 'def test_ours():\n', '    pass\n'],
+    theirs: ['@pytest.mark.slow\n', 'def test_theirs():\n', '    pass\n']
+  });
+  assert.deepEqual(union, [
+    '@pytest.mark.slow\n', 'def test_ours():\n', '    pass\n',
+    '@pytest.mark.slow\n', 'def test_theirs():\n', '    pass\n'
+  ]);
+});
+
+test('unionHunk keeps a multi-line decorator with its function', () => {
+  const decorated = (name) => [
+    '@pytest.mark.parametrize(\n', '    "x", [1, 2]\n', ')\n', `def test_${name}(x):\n`, '    pass\n'
+  ];
+  assert.deepEqual(
+    unionHunk({ base: [], ours: decorated('ours'), theirs: decorated('theirs') }),
+    [...decorated('ours'), ...decorated('theirs')]
+  );
+});
