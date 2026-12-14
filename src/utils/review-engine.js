@@ -2,6 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import { runProcess } from './process.js';
 import { scrubEnv } from './git.js';
+import { headChars } from './text-cut.js';
 
 export const ENGINES = ['opencode', 'claude'];
 export const TRIAGE_ACTIONS = ['fix', 'defer', 'wontfix', 'note'];
@@ -192,7 +193,7 @@ function describeEngineFailure(engine, result) {
 }
 
 function truncate(text, max) {
-  return text.length > max ? `${text.slice(0, max)}\n... (truncated)` : text;
+  return text.length > max ? `${headChars(text, max)}\n... (truncated)` : text;
 }
 
 export function buildTriagePrompt({ pr, comments, diff, outputFile }) {
