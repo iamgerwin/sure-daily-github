@@ -72,10 +72,12 @@ test('advanced issue-mode status dates a next issue that falls on a later day', 
     '    repo: "demo"',
     '    enabled: true',
     '    dailyTarget: { min: 1, max: 3 }',
+    '    intervalMinutes: { min: 60, max: 3000 }',
     ''
   ].join('\n'));
 
-  // Two days ahead is on another day whatever the current time of day
+  // Two days ahead is on another day whatever the current time of day,
+  // and within the configured intervalMinutes
   const now = Date.now();
   const next = new Date(now + 48 * 60 * 60 * 1000);
   fs.writeFileSync(issueStateFile, JSON.stringify({
