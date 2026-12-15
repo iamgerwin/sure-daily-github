@@ -126,6 +126,20 @@ test('detectTestCommand does not install for a Makefile-only repo with a lockfil
   assert.deepEqual(detectTestCommand(dir), { install: null, test: 'make test' });
 });
 
+test('detectTestCommand reads a package.json that starts with a byte order mark, as npm does', (t) => {
+  const scripted = repoDir(t, { 'package.json': `﻿${pkg({ test: 'node --test' })}` });
+  assert.deepEqual(detectTestCommand(scripted), { install: null, test: 'npm test' });
+
+  // The dependency check reads the same file, so an unlocked repo still installs
+  const unlocked = repoDir(t, {
+    'package.json': `﻿${JSON.stringify({ name: 'x', dependencies: { a: '1' } })}`
+  });
+  assert.deepEqual(detectTestCommand(unlocked, { testCommand: 'make check' }), {
+    install: 'npm install --no-package-lock --no-audit --no-fund',
+    test: 'make check'
+  });
+});
+
 test('detectTestCommand ignores the npm init stub test script', (t) => {
   const dir = repoDir(t, { 'package.json': pkg({ test: 'echo "Error: no test specified" && exit 1' }) });
   assert.equal(detectTestCommand(dir), null);
