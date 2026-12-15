@@ -6,9 +6,12 @@ import { clampTimerMs } from './process.js';
 // Keep only the end of the output: that is where test runners print failures
 const MAX_OUTPUT_CHARS = 64 * 1024;
 
+// npm strips a leading UTF-8 byte order mark (common in files saved on
+// Windows) before parsing package.json; JSON.parse rejects it, which would
+// hide the repo's test script and dependencies from the gate
 function readPackageJson(dir) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    return JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8').replace(/^﻿/, ''));
   } catch (_) {
     return null;
   }
