@@ -224,6 +224,34 @@ test('getDailyTarget ignores a malformed saved target', () => {
   assert.ok(target === 2 || target === 3);
 });
 
+test('getDailyTarget re-rolls a saved target outside its range and saves the new roll', () => {
+  const filePath = tmpStateFile();
+  const sm = new StateManager({ filePath });
+  const now = new Date('2026-10-18T10:00:00Z');
+  const range = { min: 2, max: 4 };
+
+  for (const value of [0, -1, 1, 5, 999]) {
+    sm.getRepoState('me', 'demo').dailyTarget = { day: '2026-10-18', ...range, value };
+    const target = sm.getDailyTarget('me', 'demo', range, 'UTC', now);
+    assert.ok(target >= 2 && target <= 4, `saved ${value} returned ${target}`);
+    const reloaded = new StateManager({ filePath }).getRepoState('me', 'demo').dailyTarget;
+    assert.deepEqual(reloaded, { day: '2026-10-18', ...range, value: target });
+  }
+});
+
+test('getDailyTarget keeps a saved target at either end of its range', () => {
+  const sm = new StateManager({ filePath: tmpStateFile() });
+  const now = new Date('2026-10-18T10:00:00Z');
+  const range = { min: 2, max: 4 };
+
+  for (const value of [2, 4]) {
+    sm.getRepoState('me', 'demo').dailyTarget = { day: '2026-10-18', ...range, value };
+    for (let i = 0; i < 5; i++) {
+      assert.equal(sm.getDailyTarget('me', 'demo', range, 'UTC', now), value);
+    }
+  }
+});
+
 test('a repository re-cased in the config keeps its counters', () => {
   const filePath = tmpStateFile();
   const now = new Date(Date.UTC(2025, 0, 6, 10, 0, 0));

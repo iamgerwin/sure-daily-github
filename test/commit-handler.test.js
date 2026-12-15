@@ -302,6 +302,28 @@ test('getStatus reports the same rolled target the run uses', async () => {
   assert.equal(status.target, target);
 });
 
+test('a hand-edited daily target of 0 does not block a ranged repository for the day', async () => {
+  const handler = new CommitHandler('ghp_test');
+  const calls = [];
+  handler.client = {
+    createOrUpdateFile: async (...args) => {
+      calls.push(args);
+      return { success: true, data: { commit: { sha: `sha${calls.length}` } } };
+    }
+  };
+  const now = new Date('2026-10-18T10:00:00Z');
+  const ranged = { ...repoConfig, repo: 'edited-target', dailyTarget: { min: 1, max: 3 } };
+  state.getRepoState('me', 'edited-target').dailyTarget = { day: '2026-10-18', min: 1, max: 3, value: 0 };
+
+  const result = await handler.createDailyCommit(ranged, {}, false, 'UTC', now);
+
+  assert.equal(result.success, true);
+  assert.equal(result.skipped, undefined);
+  assert.equal(calls.length, 1);
+  const { value } = state.getRepoState('me', 'edited-target').dailyTarget;
+  assert.ok(value >= 1 && value <= 3, `re-rolled ${value}`);
+});
+
 test('a CommitHandler built without a token reports status but refuses to authenticate', async () => {
   const handler = new CommitHandler();
   const [status] = await handler.getStatus([{ ...repoConfig, repo: 'tokenless' }]);
