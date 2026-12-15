@@ -284,12 +284,16 @@ export class StateManager {
 
   // A { min, max } range rolls one target per repository per day, persisted so
   // every run that day (and `status`) agree on it. Changing the range re-rolls.
+  // A saved value outside the range (a hand edit) is re-rolled too, as the
+  // advanced issue handler does for its todayTarget: kept, a 0 would block the
+  // repository for the day and a 999 would turn the daily cap off.
   getDailyTarget(owner, repo, { min, max }, timezone = 'UTC', now = new Date()) {
     if (min === max) return max;
     const repoState = this.getRepoState(owner, repo);
     const day = this.getPeriodKeys(timezone, now).daily;
     const saved = repoState.dailyTarget;
-    if (saved?.day === day && saved.min === min && saved.max === max && Number.isInteger(saved.value)) {
+    if (saved?.day === day && saved.min === min && saved.max === max
+      && Number.isInteger(saved.value) && saved.value >= min && saved.value <= max) {
       return saved.value;
     }
     const value = crypto.randomInt(min, max + 1);
