@@ -164,7 +164,8 @@ re-review. It never merges. Configure it in the `babysit:` block; set
 the result (never forced) only if the repository's own tests pass
 (`testCommand`, else `npm test` or `yarn test` for a yarn lockfile, else a `test` rule in the makefile, else a
 `composer.json` `test` script after `composer install`, else
-`go test ./...` or `cargo test` for a `go.mod` or `Cargo.toml`, else
+`go test ./...`, `cargo test` or `swift test` for a `go.mod`, `Cargo.toml` or
+`Package.swift`, else
 `mvn -B test` or `gradle test` for a Maven or Gradle build, through its
 committed `mvnw`/`gradlew` wrapper when present, else
 `deno task test` or `deno test` for a `deno.json` or `deno.jsonc`). Source
@@ -432,7 +433,7 @@ sure-daily-github/
 │       ├── state.js        # State management
 │       ├── run-lock.js     # Shared run lock
 │       ├── randomizer.js   # Range and selection randomization
-│       ├── test-detector.js     # Test command detection (npm / make / composer / go / cargo / maven / gradle / deno)
+│       ├── test-detector.js     # Test command detection (npm / make / composer / go / cargo / swift / maven / gradle / deno)
 │       └── *-ledger.js     # babysit and fix-conflicts ledgers
 ├── config/
 │   └── config.example.yaml
