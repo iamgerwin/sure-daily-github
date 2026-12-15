@@ -331,6 +331,65 @@ test('detectTestCommand prefers npm test, make test, Go and Cargo over Maven and
   assert.deepEqual(detectTestCommand(withPkg), { install: null, test: 'mvn -B test' });
 });
 
+test('detectTestCommand runs deno test for a Deno project', (t) => {
+  const json = repoDir(t, { 'deno.json': JSON.stringify({ imports: {} }) });
+  assert.deepEqual(detectTestCommand(json), { install: null, test: 'deno test' });
+
+  const jsonc = repoDir(t, { 'deno.jsonc': '{\n  // formatter settings\n  "fmt": { "indentWidth": 2 }\n}\n' });
+  assert.deepEqual(detectTestCommand(jsonc), { install: null, test: 'deno test' });
+});
+
+test('detectTestCommand runs a Deno test task when the config defines one', (t) => {
+  const string = repoDir(t, { 'deno.json': JSON.stringify({ tasks: { test: 'deno test --allow-read' } }) });
+  assert.deepEqual(detectTestCommand(string), { install: null, test: 'deno task test' });
+
+  // Deno 2 object form, with a command or only dependencies
+  const object = repoDir(t, { 'deno.jsonc': JSON.stringify({ tasks: { test: { command: 'deno test -A', dependencies: ['build'] } } }) });
+  assert.deepEqual(detectTestCommand(object), { install: null, test: 'deno task test' });
+
+  // deno.json wins over deno.jsonc, as Deno reads it first
+  const both = repoDir(t, {
+    'deno.json': JSON.stringify({ tasks: { lint: 'deno lint' } }),
+    'deno.jsonc': JSON.stringify({ tasks: { test: 'deno test -A' } })
+  });
+  assert.deepEqual(detectTestCommand(both), { install: null, test: 'deno test' });
+});
+
+test('detectTestCommand falls back to deno test when the Deno test task is unusable', (t) => {
+  for (const tasks of [{ test: '' }, { test: '   ' }, { test: ['deno', 'test'] }, { test: null }, { build: 'deno compile' }]) {
+    const dir = repoDir(t, { 'deno.json': JSON.stringify({ tasks }) });
+    assert.deepEqual(detectTestCommand(dir), { install: null, test: 'deno test' }, JSON.stringify(tasks));
+  }
+
+  // Comments make the config unreadable as JSON; it is still a Deno project
+  const commented = repoDir(t, { 'deno.json': '{\n  // run with -A\n  "tasks": { "test": "deno test -A" }\n}\n' });
+  assert.deepEqual(detectTestCommand(commented), { install: null, test: 'deno test' });
+});
+
+test('detectTestCommand prefers npm test, make test, Go, Cargo, Maven and Gradle over Deno', (t) => {
+  const deno = { 'deno.json': JSON.stringify({ tasks: { test: 'deno test' } }) };
+
+  const npm = repoDir(t, { ...deno, 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = repoDir(t, { ...deno, Makefile: 'test:\n\tdeno test -A\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: 'make test' });
+
+  const go = repoDir(t, { ...deno, 'go.mod': 'module x\n' });
+  assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
+
+  // Maven and Gradle were detected before Deno, so a JVM build keeps its runner
+  const maven = repoDir(t, { ...deno, 'pom.xml': '<project/>\n' });
+  assert.deepEqual(detectTestCommand(maven), { install: null, test: 'mvn -B test' });
+
+  const configured = repoDir(t, deno);
+  assert.deepEqual(detectTestCommand(configured, { testCommand: 'deno test --coverage' }), { install: null, test: 'deno test --coverage' });
+
+  // A package.json with dependencies but no test script still installs nothing for Deno
+  const withDeps = repoDir(t, { ...deno, 'package.json': JSON.stringify({ name: 'x', dependencies: { a: '1' } }) });
+  assert.deepEqual(detectTestCommand(withDeps), { install: null, test: 'deno task test' });
+});
+
 test('detectTestCommand returns null without a runnable suite', (t) => {
   assert.equal(detectTestCommand(repoDir(t, { Makefile: 'build:\n\tcc x.c\n' })), null);
   assert.equal(detectTestCommand(repoDir(t)), null);

@@ -200,7 +200,8 @@ interpreter gap completely requires running the engine in a container.
    `test` target, a `composer.json` `test` script after `composer install`,
    `go test ./...` for a `go.mod`, `cargo test` for a `Cargo.toml`, or
    `mvn -B test` / `gradle test` for a Maven or Gradle build, via its
-   `mvnw` / `gradlew` wrapper when committed). If no test
+   `mvnw` / `gradlew` wrapper when committed, or `deno task test` (when a
+   `test` task is defined) or `deno test` for a `deno.json` or `deno.jsonc`). If no test
    command can be found, nothing is pushed. Set `testCommand: "true"` to opt a
    repository out deliberately. Afterwards HEAD must still be the tested
    commit and tracked files unmodified.
