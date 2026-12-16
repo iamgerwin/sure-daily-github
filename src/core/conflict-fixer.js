@@ -32,10 +32,16 @@ export function isFreshPushConfig({ code, stdout }) {
     .every(key => FRESH_PUSH_CONFIG_KEYS.has(key.toLowerCase()));
 }
 
-// Shared by the --scan-timeout option parser and execute()
+// Shared by the --scan-timeout option parser and execute(). A plain decimal
+// number of seconds only, ignoring surrounding whitespace: Number() would also
+// read "0x10" as 16, "0b11" as 3 and "1e-3" as a millisecond budget, none of
+// which anyone means by a seconds value, and the scan would then stop early.
+const DECIMAL_SECONDS = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
+
 export function parseScanTimeout(value) {
-  const seconds = Number(value);
-  if (!Number.isFinite(seconds) || seconds <= 0) {
+  const text = String(value ?? '').trim();
+  const seconds = Number(text);
+  if (!DECIMAL_SECONDS.test(text) || !Number.isFinite(seconds) || seconds <= 0) {
     throw new Error(`--scan-timeout must be a positive number of seconds: ${value}`);
   }
   return seconds;
