@@ -856,12 +856,31 @@ test('UNKNOWN re-polls stop when the remaining budget cannot cover the sleep', a
   assert.deepEqual(result.results.map(r => r.status), ['unknown']);
 });
 
-test('invalid scan-timeout values are rejected', async (t) => {
+test('invalid scan-timeout values are rejected', () => {
   for (const value of ['0', '-1', 'abc', '']) {
     assert.throws(() => parseScanTimeout(value), /--scan-timeout must be a positive number of seconds/);
   }
   assert.equal(parseScanTimeout('2.5'), 2.5);
+});
 
+test('scan-timeout accepts only plain decimal seconds', () => {
+  // Number() reads these as other values (16, 3, 7, 0.001, 1000, 30) instead of rejecting them
+  for (const value of ['0x10', '0b11', '0o7', '1e-3', '1e3', '+30', '0.0', '.', '   ', '1_000', 'Infinity', '9'.repeat(400)]) {
+    assert.throws(() => parseScanTimeout(value), /--scan-timeout must be a positive number of seconds/, `expected ${JSON.stringify(value)} to be rejected`);
+  }
+  assert.equal(parseScanTimeout('300'), 300);
+  assert.equal(parseScanTimeout(' 45 '), 45);
+  assert.equal(parseScanTimeout('7.'), 7);
+  assert.equal(parseScanTimeout('.5'), 0.5);
+  assert.equal(parseScanTimeout('0010'), 10);
+  // execute() passes numbers through the same parser
+  assert.equal(parseScanTimeout(120), 120);
+  assert.equal(parseScanTimeout(1.5), 1.5);
+  assert.throws(() => parseScanTimeout(0), /--scan-timeout/);
+  assert.throws(() => parseScanTimeout(null), /--scan-timeout/);
+});
+
+test('an invalid scan-timeout fails the run before any work', async (t) => {
   const fx = await fixture(t);
   const { fixer } = makeFixer(fx, [fx.pr]);
   const result = await fixer.run(config(), { scanTimeoutSeconds: 0 });

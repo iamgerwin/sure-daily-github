@@ -179,7 +179,7 @@ sure-daily-github fix-conflicts [options]
 | `--scan-only` | Only list conflicted PRs and gated-out repos; nothing is cloned |
 | `--repo <owner/repo>` | Only process this configured repository (repeatable; a repository named twice is processed once); filter only, never bypasses the gate |
 | `--pr <number>` | Only process this PR (a positive integer written as plain digits, e.g. `42`; requires exactly one `--repo`) |
-| `--scan-timeout <seconds>` | Gather-phase budget for this run (overrides `scanTimeoutSeconds`) |
+| `--scan-timeout <seconds>` | Gather-phase budget for this run (overrides `scanTimeoutSeconds`). A positive decimal number of seconds such as `300` or `2.5`; hex, binary, octal and exponent forms (`0x10`, `1e3`) are rejected |
 | `--config <path>` | Path to the configuration file |
 
 Examples:
