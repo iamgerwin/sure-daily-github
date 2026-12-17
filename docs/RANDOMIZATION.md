@@ -156,6 +156,8 @@ Placeholders filled in `title` and `body`:
 
 Values are inserted literally, and any other `${name}` is left as written.
 
+GitHub rejects an issue title longer than 256 characters. Config validation checks a title's fixed text, without its placeholders; when the filled-in values push the rendered title past 256 characters (in either issue handler), it is cut to 255 characters followed by `…` so the issue is still created.
+
 The simple issue handler (fixed targets) and commit mode always use `contentTemplate`, and there it supports only `${date}`, `${time}`, `${timestamp}` and `${repo}`.
 
 ## Repository Selection Strategies
