@@ -201,6 +201,32 @@ test('validate accepts valid cron expressions and ignores cron when the schedule
   assert.equal(cfg.schedule.enabled, false);
 });
 
+test('validate rejects a seconds field that fires more than once a minute', () => {
+  for (const expression of ['* * * * * *', '*/10 * * * * *', '0,30 * * * * *', '0-5 * * * * *']) {
+    assert.throws(
+      () => config.validate({ repositories: [baseRepo], schedule: { enabled: true, cron: expression } }),
+      /schedule\.cron seconds field must be a single number/,
+      `${JSON.stringify(expression)} should be rejected`
+    );
+  }
+});
+
+test('validate rejects cron fields past the sixth that node-cron would ignore', () => {
+  assert.throws(
+    () => config.validate({ repositories: [baseRepo], schedule: { enabled: true, cron: '0 0 9 * * * 2027' } }),
+    /schedule\.cron has 7 fields/
+  );
+});
+
+test('validate accepts a 6-field cron with a fixed second and ignores field shape when the schedule is disabled', () => {
+  for (const expression of ['30 */15 * * * *', ' 0 9 * * * ', '0  9 * * 1-5']) {
+    const cfg = config.validate({ repositories: [baseRepo], schedule: { enabled: true, cron: expression } });
+    assert.equal(cfg.schedule.cron, expression);
+  }
+  const cfg = config.validate({ repositories: [baseRepo], schedule: { enabled: false, cron: '* * * * * *' } });
+  assert.equal(cfg.schedule.enabled, false);
+});
+
 test('validate still reports a missing cron expression separately', () => {
   assert.throws(
     () => config.validate({ repositories: [baseRepo], schedule: { enabled: true } }),

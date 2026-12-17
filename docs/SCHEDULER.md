@@ -13,6 +13,8 @@ schedule:
   timezone: "Asia/Manila" # Your timezone
 ```
 
+`cron` takes the standard 5 fields (minute, hour, day of month, month, day of week). A 6-field expression is also accepted, with a leading seconds field, but that field must be a single number (e.g. `30 */15 * * * *`): every execution makes GitHub API calls, so `validate` and `start` reject a seconds field such as `*` or `*/10` that would run several times a minute. More than 6 fields is rejected too, since the scheduler would silently ignore the extra fields (a trailing year included).
+
 ## Common Interval Patterns
 
 ### Minutes
