@@ -4,6 +4,7 @@ import randomizer from '../utils/randomizer.js';
 import stateManager from '../utils/state.js';
 import { getTemplateDateParts } from '../utils/template-date.js';
 import { DEFAULT_CONTENT_TEMPLATE } from '../config/loader.js';
+import { fitIssueTitle } from '../utils/issue-title.js';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -302,7 +303,7 @@ class AdvancedIssueHandler {
     // placeholders are left as written.
     const fill = text => text.replace(/\$\{(\w+)\}/g, (match, key) =>
       Object.hasOwn(replacements, key) ? String(replacements[key]) : match);
-    title = fill(title);
+    title = fitIssueTitle(fill(title));
     body = fill(body);
     
     return {

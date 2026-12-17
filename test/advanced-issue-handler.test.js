@@ -825,6 +825,20 @@ test('inserts configured titles literally, without replacement patterns or neste
   assert.equal(body, `${bugTitle} in shop`);
 });
 
+test('cuts a rendered title that a long random title pushes past the GitHub limit', () => {
+  const { handler } = createHandler();
+  const config = {
+    randomization: { bugTitles: ['b'.repeat(400)] },
+    contentTemplates: [{ title: 'Bug: ${randomBugTitle}', body: '${randomBugTitle}' }]
+  };
+
+  const { title, body } = handler.generateIssueContent(repo(), config);
+
+  assert.equal([...title].length, 256);
+  assert.equal(title, `Bug: ${'b'.repeat(250)}…`);
+  assert.equal(body, 'b'.repeat(400));
+});
+
 test('falls back to the default random titles when a title list is empty', () => {
   const { handler } = createHandler();
   const config = {

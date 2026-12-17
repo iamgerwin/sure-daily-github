@@ -177,6 +177,19 @@ test('generateIssueContent renders date and time in the configured timezone', ()
   assert.deepEqual(content, { title: 'Update 2026-10-15', body: '07:30:05 2026-10-14T23:30:05.000Z' });
 });
 
+test('generateIssueContent cuts a title that placeholders push past the GitHub limit', () => {
+  const { handler } = createHandler();
+  const now = new Date('2026-10-14T23:30:05Z');
+  // 240 fixed characters pass config validation; ${timestamp} adds 24 more
+  const template = { title: `${'t'.repeat(240)} \${timestamp}`, body: '${timestamp}' };
+
+  const content = handler.generateIssueContent(template, 'UTC', now);
+
+  assert.equal([...content.title].length, 256);
+  assert.equal(content.title, `${'t'.repeat(240)} 2026-10-14T23:…`);
+  assert.equal(content.body, '2026-10-14T23:30:05.000Z');
+});
+
 test('createDailyIssue passes the configured timezone to issue templates', async () => {
   const { handler, calls } = createHandler();
   const timezone = 'Pacific/Kiritimati';
