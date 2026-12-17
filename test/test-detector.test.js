@@ -408,6 +408,58 @@ test('detectTestCommand prefers npm test, make test, Go, Cargo, Maven and Gradle
   assert.deepEqual(detectTestCommand(withDeps), { install: null, test: 'deno task test' });
 });
 
+test('detectTestCommand runs dotnet test for a lone solution or .NET project at the root', (t) => {
+  for (const file of ['App.sln', 'App.slnx', 'App.csproj', 'App.fsproj', 'App.vbproj']) {
+    const dir = repoDir(t, { [file]: '<Project />\n' });
+    assert.deepEqual(detectTestCommand(dir), { install: null, test: 'dotnet test' }, file);
+  }
+
+  // Projects in subdirectories do not count against the root solution
+  const nested = repoDir(t, { 'App.sln': '' });
+  fs.mkdirSync(path.join(nested, 'tests'));
+  fs.writeFileSync(path.join(nested, 'tests', 'App.Tests.csproj'), '<Project />\n');
+  assert.deepEqual(detectTestCommand(nested), { install: null, test: 'dotnet test' });
+
+  // dotnet restores packages itself, even with installDeps on
+  const withPkg = repoDir(t, { 'App.csproj': '', 'package.json': JSON.stringify({ dependencies: { x: '1' } }) });
+  assert.deepEqual(detectTestCommand(withPkg, {}, { installDeps: true }), { install: null, test: 'dotnet test' });
+});
+
+test('detectTestCommand skips dotnet when MSBuild would refuse to pick a project', (t) => {
+  // dotnet test stops with MSB1011 when the folder holds more than one
+  assert.equal(detectTestCommand(repoDir(t, { 'A.sln': '', 'B.sln': '' })), null);
+  assert.equal(detectTestCommand(repoDir(t, { 'App.sln': '', 'Lib.csproj': '' })), null);
+  assert.equal(detectTestCommand(repoDir(t, { 'A.csproj': '', 'B.fsproj': '' })), null);
+  // Any *.*proj counts toward that, even one dotnet cannot test
+  assert.equal(detectTestCommand(repoDir(t, { 'App.csproj': '', 'Db.sqlproj': '' })), null);
+
+  // A lone project dotnet test cannot run is not a suite
+  assert.equal(detectTestCommand(repoDir(t, { 'Native.vcxproj': '' })), null);
+  assert.equal(detectTestCommand(repoDir(t, { 'Db.sqlproj': '' })), null);
+
+  // Only regular files count: a directory named like a solution is not one
+  const dirNamed = repoDir(t);
+  fs.mkdirSync(path.join(dirNamed, 'App.sln'));
+  assert.equal(detectTestCommand(dirNamed), null);
+});
+
+test('detectTestCommand prefers testCommand, npm test, make test, Go and Cargo over dotnet', (t) => {
+  const configured = repoDir(t, { 'App.sln': '' });
+  assert.deepEqual(
+    detectTestCommand(configured, { testCommand: 'dotnet test --filter Unit' }),
+    { install: null, test: 'dotnet test --filter Unit' }
+  );
+
+  const npm = repoDir(t, { 'App.sln': '', 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = repoDir(t, { 'App.sln': '', Makefile: 'test:\n\tdotnet test -c Release\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: 'make test' });
+
+  const go = repoDir(t, { 'App.csproj': '', 'go.mod': 'module x\n' });
+  assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
+});
+
 test('detectTestCommand returns null without a runnable suite', (t) => {
   assert.equal(detectTestCommand(repoDir(t, { Makefile: 'build:\n\tcc x.c\n' })), null);
   assert.equal(detectTestCommand(repoDir(t)), null);
