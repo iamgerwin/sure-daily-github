@@ -310,9 +310,20 @@ export class StateManager {
     return Number.isInteger(index) && index >= 0 ? index : 0;
   }
 
+  // A failed save leaves the cursor where it was: the scheduler keeps this
+  // state in memory across ticks, so a moved but unsaved cursor would skip
+  // repositories on the next tick and be persisted by the next successful save
   setRoundRobinIndex(index) {
+    const hadCursor = Object.hasOwn(this.state, 'roundRobin');
+    const previous = this.state.roundRobin;
     this.state.roundRobin = { index };
-    this.save();
+    try {
+      this.save();
+    } catch (error) {
+      if (hadCursor) this.state.roundRobin = previous;
+      else delete this.state.roundRobin;
+      throw error;
+    }
   }
 
   // Backward compatible methods

@@ -96,6 +96,35 @@ test('StateManager persists the round-robin cursor', () => {
   assert.equal(new StateManager({ filePath }).getRoundRobinIndex(), 0);
 });
 
+test('a round-robin cursor whose save fails stays where it was', (t) => {
+  const filePath = tmpStateFile();
+  const sm = new StateManager({ filePath });
+  sm.setRoundRobinIndex(2);
+
+  t.mock.method(fs, 'renameSync', () => { throw new Error('disk full'); });
+  assert.throws(() => sm.setRoundRobinIndex(3), /Could not save state to .*: disk full/);
+  fs.renameSync.mock.restore();
+
+  // The same process (a long-running scheduler) still starts the next tick at 2,
+  // and a later successful save does not persist the unsaved move
+  assert.equal(sm.getRoundRobinIndex(), 2);
+  sm.recordAction('me', 'demo', { type: 'commit', timezone: 'UTC' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(filePath, 'utf8')).roundRobin, { index: 2 });
+});
+
+test('a first round-robin cursor whose save fails leaves no cursor behind', (t) => {
+  const filePath = tmpStateFile();
+  const sm = new StateManager({ filePath });
+
+  t.mock.method(fs, 'renameSync', () => { throw new Error('disk full'); });
+  assert.throws(() => sm.setRoundRobinIndex(1), /disk full/);
+  fs.renameSync.mock.restore();
+
+  assert.equal(sm.getRoundRobinIndex(), 0);
+  sm.recordAction('me', 'demo', { type: 'commit', timezone: 'UTC' });
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(filePath, 'utf8')), 'roundRobin'), false);
+});
+
 test('save writes atomically and leaves no temp file behind', () => {
   const filePath = tmpStateFile();
   const sm = new StateManager({ filePath });
