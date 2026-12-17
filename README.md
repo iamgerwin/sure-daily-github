@@ -289,7 +289,7 @@ repositorySelection:
 | `owner` | string | ✅ | GitHub username/organization |
 | `repo` | string | ✅ | Repository name (each `owner/repo` may appear only once, case-insensitive) |
 | `enabled` | boolean | ❌ | Enable/disable repository (default: true) |
-| `branch` | string | ❌ | Target branch (default: the repository's default branch) |
+| `branch` | string | ❌ | Target branch (default: the repository's default branch). Quote a name such as `"1.10"`: unquoted, YAML reads it as a number and `validate` rejects it unless it is a whole number |
 | `dailyTarget` | number or range | ❌ | Override global target |
 | `path` | string | ❌ | Path for commits (default: daily-updates; surrounding whitespace and leading, trailing, and repeated slashes are ignored) |
 | `commitMessage` | string | ❌ | Commit message template (`${date}`, `${time}` in `general.timezone`, `${timestamp}` UTC ISO, `${repo}`) |

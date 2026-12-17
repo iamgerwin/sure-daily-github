@@ -411,6 +411,12 @@ class ConfigLoader {
           && !(typeof repo.branch === 'number' && Number.isFinite(repo.branch))
           && (typeof repo.branch !== 'string' || !repo.branch.trim())) {
           errors.push(`Repository ${idx}: branch must be a non-empty branch name`);
+        } else if (typeof repo.branch === 'number' && Number.isFinite(repo.branch)
+          && !(Number.isSafeInteger(repo.branch) && repo.branch >= 0)) {
+          // YAML has already changed any other number: `branch: 1.10` reads
+          // as 1.1 and `2.0` as 2, so every commit would target a branch
+          // other than the one written in the config
+          errors.push(`Repository ${idx}: branch must be quoted unless it is a whole number (YAML read it as ${repo.branch})`);
         }
         if (repo.testCommand !== undefined && repo.testCommand !== null
           && (typeof repo.testCommand !== 'string' || !repo.testCommand.trim())) {
