@@ -25,8 +25,9 @@ class CommitHandler {
     return result;
   }
 
-  // ${repo} is filled when the repository name is given, as in commit messages
-  generateContent(template, timezone = 'UTC', now = new Date(), repo = null) {
+  // ${repo} and ${owner} are filled when the repository name and owner are
+  // given, as in commit messages
+  generateContent(template, timezone = 'UTC', now = new Date(), repo = null, owner = null) {
     const { date, time, timestamp } = getTemplateDateParts(timezone, now);
 
     const content = template.body || `# Daily Update\n\nProgress update for ${date}`;
@@ -35,20 +36,22 @@ class CommitHandler {
       .replace(/\$\{date\}/g, date)
       .replace(/\$\{time\}/g, time)
       .replace(/\$\{timestamp\}/g, timestamp);
-    return repo ? rendered.replace(/\$\{repo\}/g, repo) : rendered;
+    const withRepo = repo ? rendered.replace(/\$\{repo\}/g, () => repo) : rendered;
+    return owner ? withRepo.replace(/\$\{owner\}/g, () => owner) : withRepo;
   }
 
   // Supports the same ${date}, ${time} and ${timestamp} placeholders as the
-  // content template, plus ${repo}
-  generateCommitMessage(template, repo, timezone = 'UTC', now = new Date()) {
+  // content template, plus ${repo} and (when given) ${owner}
+  generateCommitMessage(template, repo, timezone = 'UTC', now = new Date(), owner = null) {
     const { date, time, timestamp } = getTemplateDateParts(timezone, now);
     const message = template || `docs: daily update ${date}`;
 
-    return message
+    const rendered = message
       .replace(/\$\{date\}/g, date)
       .replace(/\$\{time\}/g, time)
       .replace(/\$\{timestamp\}/g, timestamp)
       .replace(/\$\{repo\}/g, repo);
+    return owner ? rendered.replace(/\$\{owner\}/g, () => owner) : rendered;
   }
 
   generateFilePath(basePath, repo, timezone = 'UTC', now = new Date()) {
@@ -80,8 +83,8 @@ class CommitHandler {
         return { success: true, skipped: true, reason: 'target_met' };
       }
 
-      const content = this.generateContent(contentTemplate, timezone, now, repo);
-      const message = this.generateCommitMessage(commitMessage, repo, timezone, now);
+      const content = this.generateContent(contentTemplate, timezone, now, repo, owner);
+      const message = this.generateCommitMessage(commitMessage, repo, timezone, now, owner);
       const filePath = this.generateFilePath(basePath, repo, timezone, now);
 
       // Rendered like a real run, so a dry run shows the file and message a
