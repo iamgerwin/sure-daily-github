@@ -1,14 +1,17 @@
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import logger from './logger.js';
+import { ledgerFilePath } from './ledger-file.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-// Anchored to the project root so scripts/health-check.sh finds it without config
-const DEFAULT_HEARTBEAT_FILE = path.join(__dirname, '../../data/scheduler-heartbeat.json');
-
+// SDG_HEARTBEAT_FILE, or data/scheduler-heartbeat.json. A relative value is
+// anchored to the project root, as scripts/health-check.sh resolves it against
+// the app directory: resolved against the working directory instead, a
+// scheduler started from elsewhere (pm2, cron, a manual run) writes a heartbeat
+// the health check never reads, and it restarts a healthy service. Surrounding
+// whitespace is ignored and a blank value keeps the default, as the health
+// check's .env reading does.
 export function heartbeatFilePath() {
-  return process.env.SDG_HEARTBEAT_FILE || DEFAULT_HEARTBEAT_FILE;
+  return ledgerFilePath('SDG_HEARTBEAT_FILE', 'data/scheduler-heartbeat.json');
 }
 
 // Minutes an execution may stay in flight before skipped ticks stop refreshing
