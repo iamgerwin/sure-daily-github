@@ -146,6 +146,7 @@ Placeholders filled in `title` and `body`:
 | `${date}`, `${time}` | Creation date and time in `general.timezone` |
 | `${timestamp}` | Creation instant as a UTC ISO string |
 | `${repo}` | Repository name |
+| `${owner}` | Repository owner (user or organization) |
 | `${randomBugTitle}`, `${randomFeatureTitle}`, `${randomDocTitle}`, `${randomPerfTitle}` | A random entry from `bugTitles`, `featureTitles`, `docTitles`, `perfTitles` |
 | `${priority}` | `Low`, `Medium` or `High`, picked at random |
 | `${randomBugDescription}`, `${randomFeatureDescription}` | Fixed generic descriptions |
@@ -156,7 +157,7 @@ Placeholders filled in `title` and `body`:
 
 Values are inserted literally, and any other `${name}` is left as written.
 
-The simple issue handler (fixed targets) and commit mode always use `contentTemplate`, and there it supports only `${date}`, `${time}`, `${timestamp}` and `${repo}`.
+The simple issue handler (fixed targets) and commit mode always use `contentTemplate`, and there it supports only `${date}`, `${time}`, `${timestamp}`, `${repo}` and `${owner}`.
 
 ## Repository Selection Strategies
 

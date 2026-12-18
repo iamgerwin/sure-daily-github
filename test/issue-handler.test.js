@@ -196,6 +196,23 @@ test('createDailyIssue fills ${repo} in the issue title and body', async () => {
   assert.equal(calls[0].body, 'Repo: shop, shop');
 });
 
+test('createDailyIssue fills ${owner} in the issue title and body', async () => {
+  const { handler, calls } = createHandler();
+
+  await handler.createDailyIssue({ ...repoConfig('owned'), owner: 'acme-org' }, { title: '${owner}/${repo} update', body: 'Owner: ${owner}, ${owner}' }, false, null, {});
+
+  assert.equal(calls[0].title, 'acme-org/owned update');
+  assert.equal(calls[0].body, 'Owner: acme-org, acme-org');
+});
+
+test('generateIssueContent leaves ${owner} as written when no owner is given', () => {
+  const { handler } = createHandler();
+
+  const content = handler.generateIssueContent({ title: '${owner}/${repo}', body: 'x' }, 'UTC', new Date(), 'demo');
+
+  assert.equal(content.title, '${owner}/demo');
+});
+
 test('generateIssueContent leaves ${repo} as written when no repository is given', () => {
   const { handler } = createHandler();
 
