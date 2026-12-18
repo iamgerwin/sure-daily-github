@@ -21,7 +21,8 @@ function tmpDir(t) {
 
 function useHeartbeatFile(t, file) {
   const previous = process.env.SDG_HEARTBEAT_FILE;
-  process.env.SDG_HEARTBEAT_FILE = file;
+  if (file === undefined) delete process.env.SDG_HEARTBEAT_FILE;
+  else process.env.SDG_HEARTBEAT_FILE = file;
   t.after(() => {
     if (previous === undefined) delete process.env.SDG_HEARTBEAT_FILE;
     else process.env.SDG_HEARTBEAT_FILE = previous;
@@ -47,6 +48,24 @@ test('writeHeartbeat reports a failure instead of throwing', (t) => {
 test('heartbeatFilePath honors SDG_HEARTBEAT_FILE', (t) => {
   useHeartbeatFile(t, '/tmp/custom-heartbeat.json');
   assert.equal(heartbeatFilePath(), '/tmp/custom-heartbeat.json');
+});
+
+test('heartbeatFilePath defaults to data/scheduler-heartbeat.json under the project root', (t) => {
+  useHeartbeatFile(t, undefined);
+  assert.equal(heartbeatFilePath(), path.join(root, 'data', 'scheduler-heartbeat.json'));
+  process.env.SDG_HEARTBEAT_FILE = '   ';
+  assert.equal(heartbeatFilePath(), path.join(root, 'data', 'scheduler-heartbeat.json'));
+});
+
+// health-check.sh resolves a relative SDG_HEARTBEAT_FILE against the app
+// directory; the scheduler must write to the same file from any directory
+test('heartbeatFilePath resolves a relative SDG_HEARTBEAT_FILE against the project root, not the cwd', (t) => {
+  const elsewhere = tmpDir(t);
+  const cwd = process.cwd();
+  process.chdir(elsewhere);
+  t.after(() => process.chdir(cwd));
+  useHeartbeatFile(t, ' run/tick.json ');
+  assert.equal(heartbeatFilePath(), path.join(root, 'run', 'tick.json'));
 });
 
 test('every scheduled tick writes a heartbeat, including one skipped for overlap', async (t) => {
