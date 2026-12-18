@@ -265,6 +265,19 @@ test('backs up a corrupt state file instead of silently discarding it', async ()
   assert.ok(fs.readdirSync(dir).some(f => f.startsWith('issue-state.json.corrupt-')));
 });
 
+test('reads a state file saved with a UTF-8 byte order mark instead of resetting it', async () => {
+  const { handler } = createHandler();
+  const dir = path.dirname(handler.stateFile);
+  fs.mkdirSync(dir, { recursive: true });
+  const saved = { lastDailyReset: '2025-01-06', repositories: { 'me/demo': { issuesCreatedToday: 2 } } };
+  fs.writeFileSync(handler.stateFile, `\uFEFF${JSON.stringify(saved)}`);
+
+  const state = await handler.loadState();
+
+  assert.deepEqual(state, saved);
+  assert.equal(fs.readdirSync(dir).some(f => f.startsWith('issue-state.json.corrupt-')), false);
+});
+
 // status and dry runs load without saving, so the corrupt file stays in place
 test('keeps one backup when the same corrupt state file is loaded again', async () => {
   const { handler } = createHandler();

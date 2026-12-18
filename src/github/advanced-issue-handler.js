@@ -1,7 +1,7 @@
 import { createOctokit } from './octokit.js';
 import logger from '../utils/logger.js';
 import randomizer from '../utils/randomizer.js';
-import stateManager from '../utils/state.js';
+import stateManager, { stripBom } from '../utils/state.js';
 import { getTemplateDateParts } from '../utils/template-date.js';
 import { DEFAULT_CONTENT_TEMPLATE } from '../config/loader.js';
 import fs from 'fs/promises';
@@ -78,7 +78,9 @@ class AdvancedIssueHandler {
   async loadState() {
     try {
       const data = await fs.readFile(this.stateFile, 'utf-8');
-      const parsed = JSON.parse(data);
+      // A hand-edited file saved with a byte order mark is still this state,
+      // not a corrupt one to reset (which would repeat today's issues)
+      const parsed = JSON.parse(stripBom(data));
       if (!isPlainObject(parsed)) throw new Error('issue state is not a JSON object');
       // An array would drop every repo entry on save (so the daily target is
       // never reached) and a string or number would crash the run
