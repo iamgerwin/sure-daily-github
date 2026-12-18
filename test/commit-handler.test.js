@@ -124,6 +124,35 @@ test('createDailyCommit fills ${repo} in the file content like the commit messag
   assert.equal(content, '# content-repo\ncontent-repo');
 });
 
+test('createDailyCommit fills ${owner} in the commit message and file content', async () => {
+  const handler = new CommitHandler('ghp_test');
+  const calls = [];
+  handler.client = {
+    createOrUpdateFile: async (...args) => {
+      calls.push(args);
+      return { success: true, data: { commit: { sha: 'sha' } } };
+    }
+  };
+
+  await handler.createDailyCommit(
+    { ...repoConfig, owner: 'acme-org', repo: 'owner-repo', commitMessage: 'docs: ${owner}/${repo} update' },
+    { body: 'Owner: ${owner}, ${owner}' },
+    false
+  );
+
+  const [, , , content, message] = calls[0];
+  assert.equal(message, 'docs: acme-org/owner-repo update');
+  assert.equal(content, 'Owner: acme-org, acme-org');
+});
+
+test('commit templates leave ${owner} as written when no owner is given', () => {
+  const handler = new CommitHandler('ghp_test');
+  const now = new Date('2026-10-14T23:30:05Z');
+
+  assert.equal(handler.generateCommitMessage('docs: ${owner}/${repo}', 'demo', 'UTC', now), 'docs: ${owner}/demo');
+  assert.equal(handler.generateContent({ body: '${owner}' }, 'UTC', now, 'demo'), '${owner}');
+});
+
 test('commit message renders ${time} and ${timestamp} like the content template', () => {
   const handler = new CommitHandler('ghp_test');
   const now = new Date('2026-10-14T23:30:05Z');

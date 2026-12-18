@@ -263,6 +263,7 @@ class AdvancedIssueHandler {
 
     // Replace placeholders
     const replacements = {
+      owner: repo.owner,
       repo: repo.repo,
       timestamp,
       randomBugTitle: pick(randomization.bugTitles, 'General bug'),

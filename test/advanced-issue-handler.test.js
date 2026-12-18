@@ -882,6 +882,16 @@ test('keeps the dated default title when the config has no contentTemplate', () 
   assert.match(issue.body, /^# Automated Issue/);
 });
 
+test('fills ${owner} with the repository owner', () => {
+  const { handler } = createHandler();
+  const config = { contentTemplates: [{ title: '${owner}/${repo}', body: 'Owned by ${owner}' }] };
+
+  const { title, body } = handler.generateIssueContent(repo({ owner: 'acme-org', repo: 'shop' }), config);
+
+  assert.equal(title, 'acme-org/shop');
+  assert.equal(body, 'Owned by acme-org');
+});
+
 test('leaves unknown placeholders as written', () => {
   const { handler } = createHandler();
   const config = { contentTemplates: [{ title: '${unknown} ${repo}', body: '${constructor} ${toString}' }] };

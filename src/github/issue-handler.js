@@ -26,8 +26,9 @@ class IssueHandler {
     return result;
   }
 
-  // ${repo} is filled when the repository name is given, as in advanced issue mode
-  generateIssueContent(template, timezone = 'UTC', now = new Date(), repo = null) {
+  // ${repo} and ${owner} are filled when the repository name and owner are
+  // given, as in advanced issue mode
+  generateIssueContent(template, timezone = 'UTC', now = new Date(), repo = null, owner = null) {
     const { date, time, timestamp } = getTemplateDateParts(timezone, now);
 
     const title = template.title || `Daily Update - ${date}`;
@@ -38,7 +39,8 @@ class IssueHandler {
         .replace(/\$\{date\}/g, date)
         .replace(/\$\{time\}/g, time)
         .replace(/\$\{timestamp\}/g, timestamp);
-      return repo ? rendered.replace(/\$\{repo\}/g, repo) : rendered;
+      const withRepo = repo ? rendered.replace(/\$\{repo\}/g, () => repo) : rendered;
+      return owner ? withRepo.replace(/\$\{owner\}/g, () => owner) : withRepo;
     };
 
     return { title: fill(title), body: fill(body) };
@@ -129,7 +131,7 @@ class IssueHandler {
       }
 
       // Generate issue content
-      const { title, body } = this.generateIssueContent(contentTemplate, timezone, now, repo);
+      const { title, body } = this.generateIssueContent(contentTemplate, timezone, now, repo, owner);
       // Each label once, as in advanced issue mode: GitHub label names are
       // case-insensitive, so ["bug", "Bug"] or a repeated name is one label
       const labels = uniqueLabels(repoConfig.labels || ['automated']);
