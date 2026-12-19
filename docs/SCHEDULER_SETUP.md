@@ -46,9 +46,10 @@ The restarted scheduler writes a fresh heartbeat on start, so a heartbeat that i
 ### 4. Daily Reset
 - **Automatic**: Yes, the scheduler handles daily resets at midnight (Asia/Manila timezone)
 - **Reset Logic**: 
-  - When a new day starts (Asia/Manila timezone), the issue counter resets
-  - Creates 1 issue per day for `manopo-web` repository (daily target: 5)
-  - Randomized content for variety
+  - Days follow `general.timezone` (Asia/Manila here), not `schedule.timezone`
+  - Commit and simple issue mode count each action in the day it is dated, so a new day starts with a zero count on its own
+  - Advanced issue mode (range targets or `intervalMinutes`) clears its daily counts and targets on the first run after midnight, and keeps a pending `intervalMinutes` wait
+  - Each repository works toward its own `dailyTarget` (or `general.dailyTarget`, default `1`); see [STATE.md](STATE.md)
 
 ## How to Check Status
 
@@ -82,8 +83,8 @@ journalctl -u sure-daily-github -f
 # View scheduler logs
 tail -f /opt/sure-daily-github/logs/systemd.log
 
-# View today's issues
-tail -f /opt/sure-daily-github/logs/2025-12-24.log
+# View today's application log (daily files are named by the UTC date)
+tail -f /opt/sure-daily-github/logs/$(date -u +%F).log
 
 # View health check logs
 tail -f /opt/sure-daily-github/logs/health-check.log
@@ -92,20 +93,18 @@ tail -f /opt/sure-daily-github/logs/health-check.log
 ## What to Expect
 
 ### Daily Behavior
-1. **First Execution**: When the service starts, it runs immediately if needed
-2. **Every 30 Minutes**: Scheduler checks if an issue should be created
-3. **Once Per Day**: 
-   - For `manopo-web`: Creates 1 new issue at random time
-   - For other repos: Skipped (no daily target set)
-4. **Midnight Reset**: At midnight Asia/Manila time, the daily counter resets
+1. **Start**: Starting the service only schedules the cron and writes a heartbeat; nothing is created on start. The first execution runs at the first cron tick after start (up to 30 minutes later with `*/30 * * * *`). Use `npm run run` to execute once right away.
+2. **Every Cron Tick**: Each enabled repository that is below today's target (and, in advanced issue mode, past its `intervalMinutes` wait) gets an issue or commit; the others are logged as skipped. `repositorySelection` (`maxPerExecution`, strategy) can leave some ready repositories for a later tick. A tick that arrives while the previous execution is still running is skipped.
+3. **Daily Target**: Every enabled repository works toward its own `dailyTarget`, falling back to `general.dailyTarget` (default `1`); a repository without one is not skipped. In simple issue mode an enabled `randomization` range replaces it as the daily cap. A range target is rolled once per repository per day.
+4. **New Day**: At midnight in `general.timezone` the daily counts start over (see [Daily Reset](#4-daily-reset)).
 
 ### Log Entry Examples
 ```
 [2025-12-24T04:24:15.300Z] [INFO] Configuration loaded successfully {"repos":3,"schedule":true}
-[2025-12-24T04:24:17.766Z] [INFO] Scheduler started {"cron":"*/30 * * * *","timezone":"Asia/Manila"}
+[2025-12-24T04:24:17.766Z] [INFO] Scheduler started {"cron":"*/30 * * * *","timezone":"Asia/Manila","maxExecutionMinutes":"off"}
 [2025-12-24T04:30:01.500Z] [INFO] Scheduled task triggered
-[2025-12-24T04:30:02.250Z] [INFO] Issue created {"repo":"iamgerwin/manopo-web","number":490,"title":"Automated Issue - ..."}
-[2025-12-24T04:30:02.300Z] [INFO] Execution completed {"total":3,"successful":1,"skipped":2,"failed":0}
+[2025-12-24T04:30:02.250Z] [INFO] Issue created {"repo":"yourusername/your-repo","number":490,"title":"Automated Issue - ..."}
+[2025-12-24T04:30:02.300Z] [INFO] Execution completed {"total":3,"successful":1,"previewed":0,"skipped":2,"failed":0}
 ```
 
 ## Troubleshooting
