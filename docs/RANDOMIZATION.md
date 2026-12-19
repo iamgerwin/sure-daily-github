@@ -39,7 +39,7 @@ general:
     max: 50
 ```
 
-This will randomly generate between 12 and 50 issues per execution.
+This will randomly generate between 12 and 50 issues per day.
 
 In commit mode, a range picks one target per repository per day (for example, 3 to 8 commits) and the repository stops receiving commits once that day's target is reached.
 
@@ -74,7 +74,7 @@ randomization:
     max: 50
 ```
 
-When randomization is enabled in issue mode with fixed targets (the simple issue handler), it overrides each repository's `dailyTarget` and uses the global `issueCount` range instead. If `issueCount` is omitted, it defaults to `general.dailyTarget` (or 1 when that is unset). Each repository rolls one daily target from the range per day and stops once it is reached, so a schedule that runs several times a day still ends each day somewhere in the range instead of always at its `max`.
+When randomization is enabled in issue mode with fixed targets (the simple issue handler), it overrides each repository's `dailyTarget` and uses the global `issueCount` range instead. If `issueCount` is omitted, it defaults to `general.dailyTarget` (or 1 when that is unset). Each repository rolls one daily target from the range per day and stops once it is reached, so a schedule that runs several times a day still ends each day somewhere in the range instead of always at its `max`. Each run creates every issue that day's target still allows (within any `hourly` and `weekly` caps), so a schedule that runs once a day reaches the rolled target in that one run.
 
 > `issueCount` and `timeVariations` are only used by the simple issue handler. Commit mode, and issue mode with a `dailyTarget` range or `intervalMinutes` on any enabled repository (the advanced issue handler), follow each repository's `dailyTarget` and ignore them; the advanced issue handler still uses the `bugTitles`, `featureTitles`, `docTitles` and `perfTitles` lists. `validate` prints a warning when randomization is enabled but its counts will not be used.
 
@@ -109,7 +109,7 @@ The system automatically selects the appropriate time period based on your sched
 
 > When randomization is enabled, `issueCount` and each configured `timeVariations` period (when `timeVariations.enabled` is true) must have whole-number `min` and `max` values of at least 1, with `min` not greater than `max`. Invalid ranges are rejected when the configuration loads instead of failing partway through a run.
 
-> If `timeVariations.enabled` is true but no `daily` range is set, the per-run issue count and the daily cap both fall back to `issueCount`.
+> If `timeVariations.enabled` is true but no `daily` range is set, the daily target is rolled from `issueCount` instead.
 
 ## Issue Content Templates
 
