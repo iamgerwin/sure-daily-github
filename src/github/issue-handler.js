@@ -245,21 +245,25 @@ class IssueHandler {
         continue;
       }
 
-      // Determine how many issues to create for this repo
-      let issueCount = 1;
-
-      if (randomizationConfig?.enabled) {
-        // Use randomization config
+      // Create what today's rolled target still allows (within the hourly and
+      // weekly caps). Rolling a second, per-run count from the same range and
+      // stopping at the lower of the two skewed a once-a-day schedule toward
+      // the range's min and left the day short of the target status reports.
+      const remaining = this.remainingIssues(repo, config);
+      let issueCount;
+      if (Number.isFinite(remaining)) {
+        issueCount = remaining;
+      } else if (randomizationConfig?.enabled) {
+        // No cap applies at all: fall back to a roll from the configured range
         issueCount = randomizer.getRandomCountWithTimeVariation(randomizationConfig, 'daily');
-        logger.info('Using randomized issue count', {
-          owner: repo.owner,
-          repo: repo.repo,
-          count: issueCount
-        });
       } else {
-        // Use repo's dailyTarget range
         issueCount = randomizer.getRandomCount(repo.dailyTarget);
       }
+      logger.info('Issues to create this run', {
+        owner: repo.owner,
+        repo: repo.repo,
+        count: issueCount
+      });
 
       // Create issues for this repository
       if (issueCount > 1) {
