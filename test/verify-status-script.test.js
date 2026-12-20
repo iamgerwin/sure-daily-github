@@ -87,6 +87,19 @@ test('verify-status honors CONFIG_PATH and SDG_ISSUE_STATE_FILE', (t) => {
   assert.match(output, /Last reset: 2026-10-30T16:00:00\.000Z/);
 });
 
+test('verify-status reports never for an issue state that has not reset yet', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  // The initial state advanced issue mode saves before its first daily reset
+  fs.writeFileSync(path.join(appDir, 'data/issue-state.json'),
+    JSON.stringify({ lastDailyReset: null, repositories: {} }, null, 2));
+
+  const output = run(appDir);
+
+  assert.match(output, /Last reset: never/);
+  assert.doesNotMatch(output, /Last reset: null/);
+});
+
 test('verify-status names the paths it looked at when files are missing', (t) => {
   const appDir = makeAppDir();
   t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
