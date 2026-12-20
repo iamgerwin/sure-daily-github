@@ -30,7 +30,7 @@ schedule:
 |-----------------|-------------|----------|
 | `0 * * * *` | Every hour (on the hour) | Hourly updates |
 | `0 */2 * * *` | Every 2 hours | Regular activity |
-| `0 */6 * * *` | Every 6 hours (default) | Balanced frequency |
+| `0 */6 * * *` | Every 6 hours (the example config's value) | Balanced frequency |
 | `0 */12 * * *` | Every 12 hours | Twice daily |
 
 ### Daily
