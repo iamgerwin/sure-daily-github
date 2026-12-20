@@ -5,10 +5,28 @@
 # /opt or a moved config or state file is still reported correctly
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG_FILE="${CONFIG_PATH:-$APP_DIR/config/config.yaml}"
+
+# A state file override resolved the way the app resolves it (src/utils/state.js,
+# src/github/advanced-issue-handler.js): surrounding whitespace is ignored, a
+# blank value keeps the default, and a relative path is anchored to the app
+# root rather than the directory this script is run from
+state_file_path() {
+  local value="$1" default="$2"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  if [ -z "$value" ]; then
+    echo "$default"
+  elif [ "${value:0:1}" = "/" ]; then
+    echo "$value"
+  else
+    echo "$APP_DIR/${value#./}"
+  fi
+}
+
 # Commit and simple issue mode count in state.json; advanced issue mode
 # (range targets or intervalMinutes) keeps its own issue-state.json
-COUNTER_STATE_FILE="${SDG_STATE_FILE:-$APP_DIR/data/state.json}"
-ISSUE_STATE_FILE="${SDG_ISSUE_STATE_FILE:-$APP_DIR/data/issue-state.json}"
+COUNTER_STATE_FILE="$(state_file_path "$SDG_STATE_FILE" "$APP_DIR/data/state.json")"
+ISSUE_STATE_FILE="$(state_file_path "$SDG_ISSUE_STATE_FILE" "$APP_DIR/data/issue-state.json")"
 HEARTBEAT_FILE="${SDG_HEARTBEAT_FILE:-$APP_DIR/data/scheduler-heartbeat.json}"
 LOG_DIR="$APP_DIR/logs"
 
