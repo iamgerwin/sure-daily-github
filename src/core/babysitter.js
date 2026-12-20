@@ -690,6 +690,7 @@ export class Babysitter {
       // batch failed
       const failedBatch = batchFailureMap(triage.batchFailures);
       const contradicted = new Set(triage.conflicting || []);
+      const rejected = new Map((triage.invalid || []).map(entry => [entry.id, entry.error]));
       for (const comment of pending) {
         const batch = failedBatch.get(comment.id);
         const decision = byId.get(comment.id);
@@ -697,6 +698,7 @@ export class Babysitter {
         else if (batch) failures.push({ comment, action: null, error: `triage failed: ${batch.error}` });
         else if (decision) plan.push({ comment, decision });
         else if (contradicted.has(comment.id)) failures.push({ comment, action: null, error: 'triage gave conflicting actions for this comment' });
+        else if (rejected.has(comment.id)) failures.push({ comment, action: null, error: `triage entry was invalid: ${rejected.get(comment.id)}` });
         else failures.push({ comment, action: null, error: 'triage returned no decision for this comment' });
       }
     }
