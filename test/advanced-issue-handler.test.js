@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
@@ -661,13 +661,13 @@ for (const [label, remainingMs, minutes] of [
 
 // Freezes Date.now so the capped wait can be compared exactly
 async function withFrozenNow(fn) {
-  const realNow = Date.now;
-  const now = realNow();
-  Date.now = () => now;
+  // Freezes new Date() too, which processRepositories uses for its clock
+  const now = Date.now();
+  mock.timers.enable({ apis: ['Date'], now });
   try {
     return await fn(now);
   } finally {
-    Date.now = realNow;
+    mock.timers.reset();
   }
 }
 
