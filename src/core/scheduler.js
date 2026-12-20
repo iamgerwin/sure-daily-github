@@ -1,6 +1,6 @@
 import cron from 'node-cron';
 import logger from '../utils/logger.js';
-import executor from './executor.js';
+import executor, { describeFailures } from './executor.js';
 import babysitter from './babysitter.js';
 import { writeHeartbeat, maxExecutionMs, invalidMaxExecutionMinutes } from '../utils/heartbeat.js';
 
@@ -44,6 +44,10 @@ class Scheduler {
         logger.warn('Another process holds the run lock, skipped this run', { error: result.error });
       } else if (!result?.success) {
         logger.error('Scheduled task failed', { error: result?.error });
+      } else if (result.summary?.failed > 0) {
+        // A completed run can still fail repositories; `run` exits non-zero for
+        // it, so the scheduled run reports it at error level too
+        logger.error('Scheduled task had failures', { summary: result.summary, failures: describeFailures(result.results) });
       }
       // A shutdown requested during the execution skips the babysit scan
       if (!this.pendingExit) await this.runScheduledBabysit(config);
