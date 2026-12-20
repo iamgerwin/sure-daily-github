@@ -49,6 +49,25 @@ test('heartbeatFilePath honors SDG_HEARTBEAT_FILE', (t) => {
   assert.equal(heartbeatFilePath(), '/tmp/custom-heartbeat.json');
 });
 
+// health-check.sh resolves a relative SDG_HEARTBEAT_FILE against the app
+// directory, so the service must too, whatever its working directory
+test('heartbeatFilePath resolves a relative SDG_HEARTBEAT_FILE against the project root', (t) => {
+  useHeartbeatFile(t, 'run/tick.json');
+  const cwd = process.cwd();
+  process.chdir(os.tmpdir());
+  t.after(() => process.chdir(cwd));
+  assert.equal(heartbeatFilePath(), path.join(root, 'run', 'tick.json'));
+});
+
+test('heartbeatFilePath trims SDG_HEARTBEAT_FILE and keeps the default when it is blank', (t) => {
+  useHeartbeatFile(t, '  /tmp/custom-heartbeat.json\t');
+  assert.equal(heartbeatFilePath(), '/tmp/custom-heartbeat.json');
+  process.env.SDG_HEARTBEAT_FILE = '   ';
+  assert.equal(heartbeatFilePath(), path.join(root, 'data', 'scheduler-heartbeat.json'));
+  process.env.SDG_HEARTBEAT_FILE = '';
+  assert.equal(heartbeatFilePath(), path.join(root, 'data', 'scheduler-heartbeat.json'));
+});
+
 test('every scheduled tick writes a heartbeat, including one skipped for overlap', async (t) => {
   const file = path.join(tmpDir(t), 'heartbeat.json');
   useHeartbeatFile(t, file);
