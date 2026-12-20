@@ -20,6 +20,9 @@ export function stateFilePath() {
   return text ? path.resolve(PROJECT_ROOT, text) : DEFAULT_STATE_FILE;
 }
 
+// A leading UTF-8 byte order mark, which JSON.parse does not accept
+export const stripBom = (text) => (text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text);
+
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const isCount = (value) => Number.isInteger(value) && value >= 0;
 
@@ -33,7 +36,10 @@ export class StateManager {
     try {
       if (fs.existsSync(this.filePath)) {
         const data = fs.readFileSync(this.filePath, 'utf8');
-        const parsed = JSON.parse(data);
+        // An editor that saves UTF-8 with a byte order mark (Notepad, some
+        // Windows tools) leaves valid JSON that JSON.parse rejects; resetting
+        // it would zero every counter and repeat today's commits and issues
+        const parsed = JSON.parse(stripBom(data));
         // Valid JSON of the wrong shape is replaced on the next save, so it is
         // backed up like unparseable state. Only a malformed repositories
         // section is reset; the rest (e.g. the round-robin cursor) is kept.
