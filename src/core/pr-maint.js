@@ -40,18 +40,31 @@ const shortSha = (sha) => String(sha || 'none').slice(0, 7);
 // (an issue comment, which is not part of the snapshot) are excluded. Managed
 // labels are reconciled separately against what we last wrote (managedLabels).
 export function fingerprint(pr) {
-  return sha1(JSON.stringify([
+  const parts = [
     pr.headRefOid,
     pr.mergeable,
     pr.mergeStateStatus ?? null,
     pr.checks,
     pr.reviewThreads.map(t => `${t.id}:${t.lastCommentId}:${t.isResolved}`).sort(),
     pr.reviews.map(r => r.id).sort(),
-    pr.labels.filter(l => !MANAGED_LABELS.includes(l)).sort(),
-    // Only when some threads were not read, so every other PR keeps the
-    // fingerprint it already has; a new thread past the read ones still wakes it
-    ...(pr.reviewThreadsUnread > 0 ? [pr.reviewThreadsUnread] : [])
-  ]));
+    pr.labels.filter(l => !MANAGED_LABELS.includes(l)).sort()
+  ];
+  // Threads past the ones read are only visible through their count. Added
+  // only when some went unread, so every other PR keeps its fingerprint.
+  const unread = unreadThreads(pr);
+  if (unread > 0) parts.push(unread);
+  return sha1(JSON.stringify(parts));
+}
+
+// Review threads GitHub reported beyond the ones the snapshot read
+export function unreadThreads(pr) {
+  const count = pr.reviewThreadCount;
+  const unread = pr.reviewThreadsUnread;
+  return Math.max(
+    Number.isInteger(count) ? count - pr.reviewThreads.length : 0,
+    Number.isInteger(unread) ? unread : 0,
+    0
+  );
 }
 
 // Our managed labels on a PR, in a stable order
@@ -98,9 +111,14 @@ function waitingNext(pr) {
   if (pr.checks === 'FAILURE') return 'checks are failing';
   if (pr.checks === 'PENDING') return 'waiting for checks';
   const open = pr.reviewThreads.filter(t => !t.isResolved).length;
+  // Unread threads may be unresolved: never report the threads as done
+  const unread = unreadThreads(pr);
+  // Keep the total-count snapshot's status wording; older unread-only
+  // snapshots still render their existing status text.
+  if (unread && Number.isInteger(pr.reviewThreadCount)) {
+    return `${open} unresolved of the first ${pr.reviewThreads.length} review threads, ${unread} more not read`;
+  }
   const threads = `${open} unresolved review thread${open === 1 ? '' : 's'}`;
-  // Unread threads may be unresolved, so the PR is not waiting on the merge policy alone
-  const unread = pr.reviewThreadsUnread || 0;
   if (unread > 0) return `${threads} in the first ${pr.reviewThreads.length}; ${unread} more could not be read`;
   if (open) return threads;
   return 'waiting for the merge policy (ships in a later release)';
