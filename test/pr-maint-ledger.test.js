@@ -150,3 +150,56 @@ test('a failed save removes its temp file and rethrows', (t) => {
   assert.throws(() => ledger.save(emptyState()));
   assert.deepEqual(fs.readdirSync(path.dirname(filePath)), ['state.json']);
 });
+
+for (const stage of ['mkdir', 'write', 'rename']) {
+  test(`a ${stage} failure preserves the saved maintenance budget and permits recovery`, (t) => {
+    const { filePath, ledger } = tmpLedger(t);
+    const original = {
+      breaker: { until: 2000, reason: 'write budget' },
+      writes: [100, 200],
+      repos: {
+        'me/demo': {
+          prs: { 7: { stickyCommentId: 9, stickyHash: 'old' } },
+          escalations: { 7: { active: true, history: [100] } },
+          dashboard: { number: 10 }
+        }
+      }
+    };
+    ledger.save(original);
+    const savedBytes = fs.readFileSync(filePath, 'utf8');
+    const pending = structuredClone(original);
+    pending.writes.push(300);
+    pending.repos['me/demo'].prs['7'].stickyHash = 'new';
+    const tmpFile = `${filePath}.${process.pid}.tmp`;
+    const failure = Object.assign(new Error(`injected ${stage} failure`), {
+      code: stage === 'write' ? 'ENOSPC' : 'EACCES'
+    });
+    const method = { mkdir: 'mkdirSync', write: 'writeFileSync', rename: 'renameSync' }[stage];
+    const realMethod = fs[method];
+    const realWrite = fs.writeFileSync;
+    let attempts = 0;
+    const mock = t.mock.method(fs, method, (...args) => {
+      const target = stage === 'mkdir' ? path.dirname(filePath) : tmpFile;
+      if (args[0] !== target) return realMethod(...args);
+      attempts++;
+      // Simulate a disk filling after part of the temporary file was written.
+      if (stage === 'write') realWrite(tmpFile, '{"breaker":');
+      throw failure;
+    });
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.throws(() => ledger.save(pending), error => error === failure);
+      assert.equal(fs.readFileSync(filePath, 'utf8'), savedBytes);
+      assert.deepEqual(new PrMaintLedger({ filePath }).load(), original);
+      assert.deepEqual(fs.readdirSync(path.dirname(filePath)), ['state.json']);
+    }
+    assert.equal(attempts, 2, 'both save attempts reached the injected failure');
+    assert.equal(pending.writes.length, 3, 'failed saves do not mutate the caller state');
+    assert.equal(pending.repos['me/demo'].prs['7'].stickyHash, 'new');
+
+    mock.mock.restore();
+    ledger.save(pending);
+    assert.deepEqual(new PrMaintLedger({ filePath }).load(), pending);
+    assert.deepEqual(fs.readdirSync(path.dirname(filePath)), ['state.json']);
+  });
+}

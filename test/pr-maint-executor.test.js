@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ActionExecutor, effectiveMode, actionKey, BREAKER_MS } from '../src/core/executor.js';
+import { ActionExecutor, effectiveMode, boundBreaker, actionKey, BREAKER_MS } from '../src/core/executor.js';
 import { MARKERS, MERGE_POLICY_CONTEXT } from '../src/core/policy.js';
 
 const OWNER = 'iamgerwin';
@@ -24,7 +24,7 @@ const dashboard = () => ({
   payload: { marker: 'dashboard', body: `${MARKERS.dashboard}\nok` }
 });
 
-function setup(t, { mode = 'act', policy, fresh, caps, dryRun = false } = {}) {
+function setup(t, { mode = 'act', policy, fresh, caps, dryRun = false, decisionsMaxBytes, handlers = {}, decisionsFile } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-pr-maint-exec-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const calls = [];
@@ -37,22 +37,25 @@ function setup(t, { mode = 'act', policy, fresh, caps, dryRun = false } = {}) {
       'label.remove:pr': handler('label.remove'),
       'comment.upsert:pr': handler('sticky'),
       'comment.upsert:dashboard': handler('dashboard'),
-      'status.post:pr': handler('status')
+      'status.post:pr': handler('status'),
+      ...handlers
     },
-    fresh: fresh || (async () => ({ headRefOid: SHA, state: 'OPEN', labels: [] })),
+    // null turns live reads off, so the working copy carries label effects
+    fresh: fresh === undefined ? (async () => ({ headRefOid: SHA, state: 'OPEN', labels: [] })) : fresh,
     state,
     ctx: { owner: OWNER, authors: [OWNER], caps },
     repo: 'iamgerwin/demo',
     dryRun,
     now: () => NOW,
-    decisionsFile: path.join(dir, 'decisions.jsonl'),
+    decisionsFile: decisionsFile ? decisionsFile(dir) : path.join(dir, 'decisions.jsonl'),
+    ...(decisionsMaxBytes ? { decisionsMaxBytes } : {}),
     ...(policy ? { policy } : {})
   });
   const decisions = () => {
     const file = path.join(dir, 'decisions.jsonl');
     return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
   };
-  return { executor, calls, state, decisions };
+  return { executor, calls, state, decisions, dir };
 }
 
 test('shadow executor writes only the dashboard, even when the policy allows everything', async (t) => {
@@ -193,6 +196,38 @@ test('a dry run evaluates and simulates but writes nothing, not even the decisio
   assert.equal(executor.decisions.length, 1);
 });
 
+test('a decisions log that reached its size limit moves to .1 and a fresh log starts', async (t) => {
+  const { executor, decisions, dir } = setup(t, { decisionsMaxBytes: 64 });
+  const file = path.join(dir, 'decisions.jsonl');
+  fs.writeFileSync(`${file}.1`, 'oldest\n');
+  fs.writeFileSync(file, `${'x'.repeat(64)}\n`);
+  await executor.run(labelAdd('sdg:waiting'), { snapshotPr: snapshotPr() });
+  assert.equal(fs.readFileSync(`${file}.1`, 'utf8'), `${'x'.repeat(64)}\n`);
+  assert.deepEqual(decisions().map(d => [d.type, d.verdict]), [['label.add', 'allow']]);
+});
+
+test('a decisions log under its size limit keeps growing in place', async (t) => {
+  const { executor, decisions, dir } = setup(t, { decisionsMaxBytes: 1024 * 1024 });
+  await executor.run(labelAdd('sdg:waiting'), { snapshotPr: snapshotPr() });
+  await executor.run(labelAdd('sdg:ready', 8), { snapshotPr: snapshotPr({ number: 8 }) });
+  assert.equal(decisions().length, 2);
+  assert.equal(fs.existsSync(path.join(dir, 'decisions.jsonl.1')), false);
+});
+
+test('a decisions log that cannot be rotated still gets the decision', async (t) => {
+  const { executor, decisions, dir } = setup(t, { decisionsMaxBytes: 8 });
+  const file = path.join(dir, 'decisions.jsonl');
+  fs.writeFileSync(file, `${JSON.stringify({ old: true })}\n`);
+  // A directory at <file>.1 makes the rename fail
+  fs.mkdirSync(`${file}.1`);
+  fs.writeFileSync(path.join(`${file}.1`, 'keep'), '');
+  await executor.run(labelAdd('sdg:waiting'), { snapshotPr: snapshotPr() });
+  const lines = decisions();
+  assert.equal(lines.length, 2);
+  assert.deepEqual(lines[0], { old: true });
+  assert.equal(lines[1].type, 'label.add');
+});
+
 test('status posts reach their handler with the pinned head', async (t) => {
   const { executor, calls } = setup(t);
   const action = { type: 'status.post', scope: 'pr', pr: 7, headSha: SHA, payload: { context: MERGE_POLICY_CONTEXT, state: 'pending', description: 'x' } };
@@ -208,8 +243,155 @@ test('effectiveMode caps the configured mode while the breaker is active', () =>
   assert.equal(effectiveMode('act', null, NOW), 'act');
 });
 
+test('boundBreaker leaves a breaker with at most 24 hours left as it is', () => {
+  const tripped = { trippedAt: NOW, until: NOW + BREAKER_MS, from: 'act', to: 'shadow', reason: 'rate: cap', pr: 7 };
+  assert.equal(boundBreaker(tripped, NOW), tripped);
+  const expired = { ...tripped, until: NOW - 1000 };
+  assert.equal(boundBreaker(expired, NOW), expired);
+  assert.equal(boundBreaker(null, NOW), null);
+});
+
+test('boundBreaker caps a breaker ending more than 24 hours ahead (clock stepped back) at 24 hours from now', () => {
+  const YEAR = 365 * 24 * 60 * 60 * 1000;
+  const breaker = { trippedAt: NOW + YEAR, until: NOW + YEAR + BREAKER_MS, from: 'autonomous', to: 'act', reason: 'rate: cap', pr: 7 };
+  const bounded = boundBreaker(breaker, NOW);
+  assert.deepEqual(bounded, { ...breaker, until: NOW + BREAKER_MS });
+  assert.equal(breaker.until, NOW + YEAR + BREAKER_MS, 'the input is not mutated');
+  // Still caps the mode for the bounded window, then lets it go
+  assert.equal(effectiveMode('autonomous', bounded, NOW + BREAKER_MS - 1), 'act');
+  assert.equal(effectiveMode('autonomous', bounded, NOW + BREAKER_MS), 'autonomous');
+  assert.equal(boundBreaker({ ...breaker, until: NOW + BREAKER_MS + 1 }, NOW).until, NOW + BREAKER_MS);
+});
+
 test('actionKey tells different bodies apart without embedding them', () => {
   assert.notEqual(actionKey(sticky('a')), actionKey(sticky('b')));
   assert.equal(actionKey(sticky('a')), actionKey(sticky('a')));
   assert.ok(!actionKey(sticky('secret body')).includes('secret body'));
+});
+
+test('a failed fresh read is logged as an error, spends no budget, and the next action still runs', async (t) => {
+  let reads = 0;
+  const { executor, calls, state, decisions } = setup(t, {
+    fresh: async () => {
+      reads++;
+      if (reads === 1) throw new Error('HTTP 502');
+      return { headRefOid: SHA, state: 'OPEN', labels: [] };
+    }
+  });
+
+  const failed = await executor.run(labelAdd('sdg:waiting'), { snapshotPr: snapshotPr() });
+  assert.equal(failed.status, 'error');
+  assert.equal(failed.error, 'HTTP 502');
+  assert.deepEqual(calls, []);
+  assert.deepEqual(state.writes, []);
+  assert.equal(state.breaker, null);
+  assert.equal(executor.mode, 'act');
+
+  // Not remembered as a denial: the same action is judged again and written
+  const retried = await executor.run(labelAdd('sdg:waiting'), { snapshotPr: snapshotPr() });
+  assert.equal(retried.status, 'done');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(decisions().map(d => [d.verdict, d.outcome || null, d.reason || null]), [
+    ['error', null, 'fresh read failed: HTTP 502'],
+    ['allow', 'written', null]
+  ]);
+});
+
+test('an allowed action without a handler is reported as an error and spends no budget', async (t) => {
+  const { executor, state, decisions } = setup(t, { policy: () => ({ allowed: true }) });
+  const action = { type: 'review.dismiss', scope: 'pr', pr: 7, headSha: SHA, payload: {} };
+
+  const result = await executor.run(action, { snapshotPr: snapshotPr() });
+  assert.equal(result.status, 'error');
+  assert.equal(result.error, 'no handler for review.dismiss on pr');
+  assert.deepEqual(state.writes, []);
+  assert.equal(state.breaker, null);
+  assert.deepEqual(decisions().map(d => [d.type, d.verdict, d.reason]), [['review.dismiss', 'error', 'no handler']]);
+});
+
+test('a failed write spends no budget, applies no label, and can be retried in the same tick', async (t) => {
+  let attempts = 0;
+  const { executor, state, decisions } = setup(t, {
+    mode: 'shadow',
+    handlers: {
+      'comment.upsert:dashboard': async () => {
+        attempts++;
+        if (attempts === 1) throw new Error('HTTP 500');
+        return { written: 1 };
+      }
+    }
+  });
+
+  const failed = await executor.run(dashboard());
+  assert.equal(failed.status, 'error');
+  assert.equal(failed.error, 'HTTP 500');
+  assert.equal(failed.verdict.allowed, true);
+  assert.deepEqual(state.writes, []);
+  assert.equal(state.breaker, null);
+
+  const retried = await executor.run(dashboard());
+  assert.equal(retried.status, 'done');
+  assert.deepEqual(state.writes, [NOW]);
+  assert.deepEqual(decisions().map(d => [d.verdict, d.outcome, d.reason || null]), [
+    ['allow', 'error', 'HTTP 500'],
+    ['allow', 'written', null]
+  ]);
+});
+
+test('a failed label write leaves the working labels unchanged for later actions', async (t) => {
+  const seen = [];
+  const { executor, decisions } = setup(t, {
+    fresh: null,
+    policy: (action, fresh) => { seen.push([...fresh.labels]); return { allowed: true }; },
+    handlers: { 'label.add:pr': async (action) => { if (action.payload.label === 'sdg:waiting') throw new Error('HTTP 422'); return { written: 1 }; } }
+  });
+  const pr = snapshotPr();
+
+  assert.equal((await executor.run(labelAdd('sdg:waiting'), { snapshotPr: pr })).status, 'error');
+  assert.equal((await executor.run(labelAdd('sdg:conflict'), { snapshotPr: pr })).status, 'done');
+  assert.equal((await executor.run(labelAdd('sdg:merged'), { snapshotPr: pr })).status, 'done');
+  // The failed add is not seen by later actions; the successful one is
+  assert.deepEqual(seen, [[], [], ['sdg:conflict']]);
+  assert.deepEqual(pr.labels, [], 'the snapshot itself is untouched');
+  assert.deepEqual(decisions().map(d => d.outcome), ['error', 'written', 'written']);
+});
+
+test('a write that changed nothing is logged as unchanged and spends no budget', async (t) => {
+  const { executor, state, decisions } = setup(t, {
+    handlers: { 'comment.upsert:pr': async () => ({ written: 0 }) }
+  });
+  const result = await executor.run(sticky(`${MARKERS.status}\nsame`), { snapshotPr: snapshotPr() });
+  assert.equal(result.status, 'done');
+  assert.deepEqual(state.writes, []);
+  assert.deepEqual(decisions().map(d => d.outcome), ['unchanged']);
+});
+
+test('an unwritable decisions log does not fail the action and keeps the in-memory record', async (t) => {
+  const { executor, calls, state } = setup(t, {
+    // The log's parent "directory" is a regular file, so mkdir and append both fail
+    decisionsFile: (dir) => {
+      fs.writeFileSync(path.join(dir, 'blocker'), '');
+      return path.join(dir, 'blocker', 'decisions.jsonl');
+    }
+  });
+
+  const result = await executor.run(labelAdd('sdg:waiting'), { snapshotPr: snapshotPr() });
+  assert.equal(result.status, 'done');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(state.writes, [NOW]);
+  assert.deepEqual(executor.decisions.map(d => [d.verdict, d.outcome]), [['allow', 'written']]);
+});
+
+test('a failed setup write is rethrown, logged, spends no budget, and a later setup write still runs', async (t) => {
+  const { executor, state, decisions } = setup(t);
+  await assert.rejects(executor.runSetup('create label a', async () => { throw new Error('HTTP 403'); }), /HTTP 403/);
+  assert.deepEqual(state.writes, []);
+  assert.equal(state.breaker, null);
+
+  assert.equal(await executor.runSetup('create label a', async () => {}), true);
+  assert.deepEqual(state.writes, [NOW]);
+  assert.deepEqual(decisions().map(d => [d.type, d.verdict, d.outcome, d.reason || null]), [
+    ['setup', 'allow', 'error', 'HTTP 403'],
+    ['setup', 'allow', 'written', null]
+  ]);
 });

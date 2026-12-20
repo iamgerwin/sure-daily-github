@@ -1,10 +1,10 @@
 import { createOctokit } from './octokit.js';
+import { fitIssueTitle, fitIssueBody } from './issue-limits.js';
 import logger from '../utils/logger.js';
 import randomizer from '../utils/randomizer.js';
-import stateManager from '../utils/state.js';
+import stateManager, { stripBom } from '../utils/state.js';
 import { getTemplateDateParts } from '../utils/template-date.js';
 import { DEFAULT_CONTENT_TEMPLATE } from '../config/loader.js';
-import { fitIssueTitle } from '../utils/issue-title.js';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -79,7 +79,9 @@ class AdvancedIssueHandler {
   async loadState() {
     try {
       const data = await fs.readFile(this.stateFile, 'utf-8');
-      const parsed = JSON.parse(data);
+      // A hand-edited file saved with a byte order mark is still this state,
+      // not a corrupt one to reset (which would repeat today's issues)
+      const parsed = JSON.parse(stripBom(data));
       if (!isPlainObject(parsed)) throw new Error('issue state is not a JSON object');
       // An array would drop every repo entry on save (so the daily target is
       // never reached) and a string or number would crash the run
@@ -160,7 +162,9 @@ class AdvancedIssueHandler {
     const existing = Object.keys(state.repositories)
       .find(k => k.toLowerCase() === lower && isPlainObject(state.repositories[k]));
     if (existing) return existing;
-    return state.repositories[repo.repo] ? repo.repo : key;
+    // Legacy name-only entries must belong to the loaded state: names such as
+    // "__proto__" otherwise alias Object.prototype and receive counter updates.
+    return Object.hasOwn(state.repositories, repo.repo) ? repo.repo : key;
   }
 
   // Moves a differently keyed entry (other casing, or legacy name-only) to the configured key
@@ -238,6 +242,13 @@ class AdvancedIssueHandler {
     return Number.isInteger(target) && sameRange && target >= min && target <= max;
   }
 
+  // The longest wait between issues the repository's intervalMinutes allows,
+  // with the same default as the roll after each issue; 0 without an interval
+  longestIntervalMs(repo) {
+    if (!repo.intervalMinutes) return 0;
+    return (repo.intervalMinutes.max || 180) * 60 * 1000;
+  }
+
   getRandomElement(array) {
     if (!array || array.length === 0) return null;
     return array[Math.floor(Math.random() * array.length)];
@@ -264,6 +275,7 @@ class AdvancedIssueHandler {
 
     // Replace placeholders
     const replacements = {
+      owner: repo.owner,
       repo: repo.repo,
       timestamp,
       randomBugTitle: pick(randomization.bugTitles, 'General bug'),
@@ -303,8 +315,10 @@ class AdvancedIssueHandler {
     // placeholders are left as written.
     const fill = text => text.replace(/\$\{(\w+)\}/g, (match, key) =>
       Object.hasOwn(replacements, key) ? String(replacements[key]) : match);
+    // Capped after filling: a long configured title or randomization title
+    // list entry would otherwise be rejected by GitHub on every run
     title = fitIssueTitle(fill(title));
-    body = fill(body);
+    body = fitIssueBody(fill(body));
     
     return {
       title,
@@ -379,6 +393,22 @@ class AdvancedIssueHandler {
         continue;
       }
       
+      // A stored wait longer than the configured interval allows from now was
+      // written while the clock ran ahead, or before intervalMinutes was
+      // shortened or removed; honored as is, it would hold the repository back
+      // for that whole stale wait (possibly for good). Capped here and saved
+      // with the rest of the state, so the cap does not move with each run.
+      const longestWaitMs = this.longestIntervalMs(repo);
+      if (typeof repoState.nextIssueTime === 'number' && repoState.nextIssueTime > now + longestWaitMs) {
+        const capped = longestWaitMs > 0 ? now + longestWaitMs : null;
+        logger.warn('Next issue time is further ahead than intervalMinutes allows, capping it', {
+          repo: `${repo.owner}/${repo.repo}`,
+          stored: new Date(repoState.nextIssueTime).toISOString(),
+          capped: capped === null ? null : new Date(capped).toISOString()
+        });
+        repoState.nextIssueTime = capped;
+      }
+
       // Check if enough time has passed since last issue
       if (repoState.nextIssueTime && now < repoState.nextIssueTime) {
         // Rounded up: a wait under half a minute would otherwise read as
