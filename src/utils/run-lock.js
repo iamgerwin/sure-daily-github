@@ -103,6 +103,21 @@ function createLockFile(filePath, contents) {
 // both would run. Renaming is atomic, so exactly one caller moves the lock aside,
 // and a caller that moved a lock other than the stale one it read (a fresh lock
 // taken meanwhile) puts it back before giving up.
+// The fresh lock is put back by hard-linking the moved file, which writes no
+// data: rewriting it through a new temp file fails on a full disk or quota,
+// and the moved copy is then deleted, so the live holder would lose its lock
+// and the next caller would run alongside it. Like createLockFile, the link
+// fails with EEXIST if a lock was taken meanwhile; a filesystem without hard
+// links falls back to rewriting the contents.
+function restoreLock(moved, filePath, raw) {
+  try {
+    fs.linkSync(moved, filePath);
+  } catch (error) {
+    if (!NO_LINK_CODES.has(error.code)) throw error;
+    createLockFile(filePath, raw);
+  }
+}
+
 function reclaimStaleLock(filePath, staleRaw) {
   const moved = `${filePath}.${process.pid}.${Date.now()}.stale`;
   try {
@@ -116,7 +131,7 @@ function reclaimStaleLock(filePath, staleRaw) {
     const raw = readRaw(moved);
     if (raw !== null && raw !== staleRaw) {
       try {
-        createLockFile(filePath, raw);
+        restoreLock(moved, filePath, raw);
       } catch (error) {
         if (error.code !== 'EEXIST') throw error;
       }
