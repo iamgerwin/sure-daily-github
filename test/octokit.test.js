@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createOctokit, getRetryDelayMs, SECONDARY_RATE_LIMIT_DELAY_MS, MAX_RETRY_DELAY_MS, getRequestRetries, getRequestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS, isIdempotentRequest, parseRetryAfterMs, graphqlRateLimitError, attemptSignal } from '../src/github/octokit.js';
+import { createOctokit, getRetryDelayMs, SECONDARY_RATE_LIMIT_DELAY_MS, MAX_RETRY_DELAY_MS, getRequestRetries, getRequestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS, isIdempotentRequest, parseRetryAfterMs, graphqlRateLimitError, attemptSignal, fallbackAttemptSignal, releaseAttemptSignal } from '../src/github/octokit.js';
 import { MAX_TIMER_MS } from '../src/utils/process.js';
 
 // Serves the queued responses in order, recording each request method
@@ -485,6 +485,50 @@ test('attemptSignal combines the caller signal with the deadline', { skip: typeo
   caller.abort(reason);
   assert.equal(combined.aborted, true);
   assert.equal(combined.reason, reason);
+});
+
+test('fallbackAttemptSignal enforces the deadline without AbortSignal.any', async () => {
+  const caller = new AbortController();
+  const signal = fallbackAttemptSignal(caller.signal, 20);
+  assert.notEqual(signal, caller.signal);
+  await aborted(signal);
+  assert.equal(signal.reason.name, 'TimeoutError');
+  assert.equal(caller.signal.aborted, false);
+});
+
+test('fallbackAttemptSignal follows a caller abort, including one before the attempt', () => {
+  const caller = new AbortController();
+  const reason = new Error('stop');
+  const signal = fallbackAttemptSignal(caller.signal, 60000);
+  caller.abort(reason);
+  assert.equal(signal.aborted, true);
+  assert.equal(signal.reason, reason);
+
+  const already = fallbackAttemptSignal(caller.signal, 60000);
+  assert.equal(already.aborted, true);
+  assert.equal(already.reason, reason);
+});
+
+test('releaseAttemptSignal clears the fallback deadline and its caller listener', async () => {
+  const caller = new AbortController();
+  const added = [];
+  const removed = [];
+  const add = caller.signal.addEventListener.bind(caller.signal);
+  const remove = caller.signal.removeEventListener.bind(caller.signal);
+  caller.signal.addEventListener = (type, fn, opts) => { added.push(fn); add(type, fn, opts); };
+  caller.signal.removeEventListener = (type, fn, opts) => { removed.push(fn); remove(type, fn, opts); };
+
+  const signal = fallbackAttemptSignal(caller.signal, 20);
+  releaseAttemptSignal(signal);
+  assert.equal(added.length, 1);
+  assert.deepEqual(removed, added);
+
+  // The deadline timer is gone, so the released signal never aborts
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(signal.aborted, false);
+  // Releasing twice, or a signal that needs no cleanup, is a no-op
+  releaseAttemptSignal(signal);
+  releaseAttemptSignal(AbortSignal.timeout(1000));
 });
 
 test('getRetryDelayMs refuses to wait for a distant rate limit reset', () => {

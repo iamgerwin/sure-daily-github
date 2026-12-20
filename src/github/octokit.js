@@ -132,11 +132,51 @@ export function getRetryDelayMs(error, request, attempt, baseDelayMs = DEFAULT_R
 // caller's cancellation signal when there is one. Using the caller's signal
 // alone would drop the deadline, so a stalled connection on a cancellable
 // request would hang until the caller gave up, if ever. Node releases without
-// AbortSignal.any (before 18.17 / 20.3) keep only the caller's signal.
+// AbortSignal.any (before 18.17 / 20.3) get the same behavior from a fallback.
 export function attemptSignal(callerSignal, timeoutMs) {
-  const deadline = AbortSignal.timeout(timeoutMs);
-  if (!callerSignal) return deadline;
-  return typeof AbortSignal.any === 'function' ? AbortSignal.any([callerSignal, deadline]) : callerSignal;
+  if (!callerSignal) return AbortSignal.timeout(timeoutMs);
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([callerSignal, AbortSignal.timeout(timeoutMs)]);
+  }
+  return fallbackAttemptSignal(callerSignal, timeoutMs);
+}
+
+// Cleanup for fallback signals, run by releaseAttemptSignal when the attempt ends
+const attemptCleanups = new WeakMap();
+
+// AbortSignal.any without AbortSignal.any: a controller aborted by an unref'd
+// deadline timer (with the same TimeoutError AbortSignal.timeout uses) or by
+// the caller, whichever comes first
+export function fallbackAttemptSignal(callerSignal, timeoutMs) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  if (callerSignal.aborted) {
+    controller.abort(callerSignal.reason);
+    return signal;
+  }
+
+  const onCallerAbort = () => controller.abort(callerSignal.reason);
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+  }, timeoutMs);
+  timer.unref?.();
+  const cleanup = () => {
+    clearTimeout(timer);
+    callerSignal.removeEventListener('abort', onCallerAbort);
+    attemptCleanups.delete(signal);
+  };
+
+  callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  signal.addEventListener('abort', cleanup, { once: true });
+  attemptCleanups.set(signal, cleanup);
+  return signal;
+}
+
+// Clear a finished attempt's deadline timer and its listener on the caller's
+// signal, so a long-lived caller signal does not collect one per request.
+// A no-op for signals that need no cleanup.
+export function releaseAttemptSignal(signal) {
+  attemptCleanups.get(signal)?.();
 }
 
 // Every GitHub API call gets an abort deadline (per attempt) so a stalled
@@ -157,7 +197,8 @@ export function createOctokit(options = {}) {
 
     for (let attempt = 0; ; attempt++) {
       callerSignal?.throwIfAborted();
-      requestOptions.request.signal = attemptSignal(callerSignal, timeoutMs);
+      const signal = attemptSignal(callerSignal, timeoutMs);
+      requestOptions.request.signal = signal;
 
       let response;
       let failure;
@@ -167,6 +208,8 @@ export function createOctokit(options = {}) {
         if (!failure) return response;
       } catch (error) {
         failure = error;
+      } finally {
+        releaseAttemptSignal(signal);
       }
 
       // Cancellation is not a transient network failure. Stop before planning
