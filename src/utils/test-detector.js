@@ -134,6 +134,30 @@ function nativeTestCommand(dir) {
   return isFile(dir, build.wrapper) ? `sh ./${build.wrapper} ${build.args}` : `${build.tool} ${build.args}`;
 }
 
+// Deno reads deno.json or, failing that, deno.jsonc. A `test` task is the
+// repository's own way to run its suite (often with the permissions its tests
+// need), as an npm test script is; otherwise `deno test` runs the standard
+// test files. A config with comments (allowed in both files) is not plain
+// JSON, so its tasks cannot be read here and it falls back to `deno test`.
+const DENO_CONFIG_FILES = ['deno.json', 'deno.jsonc'];
+
+function denoTestCommand(dir) {
+  const name = DENO_CONFIG_FILES.find(file => fs.existsSync(path.join(dir, file)));
+  if (!name) return null;
+  let task;
+  try {
+    task = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))?.tasks?.test;
+  } catch (_) {
+    task = null;
+  }
+  // A task is a command string, or (Deno 2) an object with a command and/or
+  // the tasks it depends on
+  const defined = typeof task === 'string'
+    ? task.trim() !== ''
+    : Boolean(task) && typeof task === 'object' && !Array.isArray(task);
+  return defined ? 'deno task test' : 'deno test';
+}
+
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
@@ -161,9 +185,9 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
     return { install: installDeps ? COMPOSER_INSTALL : null, test: COMPOSER_TEST };
   }
 
-  // Go, Cargo, Maven and Gradle fetch dependencies themselves, so there is
-  // no install step
-  const native = nativeTestCommand(dir);
+  // Go, Cargo, Maven, Gradle and Deno fetch dependencies themselves, so
+  // there is no install step
+  const native = nativeTestCommand(dir) || denoTestCommand(dir);
   if (native) {
     return { install: null, test: native };
   }
