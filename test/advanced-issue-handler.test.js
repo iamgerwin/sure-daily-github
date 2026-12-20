@@ -46,6 +46,51 @@ function readState(handler) {
   return JSON.parse(fs.readFileSync(handler.stateFile, 'utf8'));
 }
 
+test('legacy state lookup ignores inherited repository names', () => {
+  const handler = new AdvancedIssueHandler('ghp_test');
+  for (const name of ['__proto__', 'constructor', 'toString']) {
+    const state = { repositories: {} };
+    const target = repo({ repo: name });
+    assert.equal(handler.findRepoKey(state, target), `me/${name}`);
+    assert.equal(handler.getRepoState(state, target), undefined);
+    assert.deepEqual(Object.keys(state.repositories), []);
+  }
+});
+
+test('legacy state lookup preserves own entries with prototype-like names', () => {
+  const handler = new AdvancedIssueHandler('ghp_test');
+  for (const name of ['__proto__', 'constructor', 'toString']) {
+    const entry = { issuesCreatedToday: 2, todayTarget: 3 };
+    // JSON can contain an own "__proto__" key, unlike an object literal.
+    const state = { repositories: JSON.parse(JSON.stringify({ [name]: entry })) };
+    const target = repo({ repo: name });
+    const saved = state.repositories[name];
+    assert.equal(handler.findRepoKey(state, target), name);
+    assert.equal(handler.getRepoState(state, target), saved);
+    assert.equal(Object.hasOwn(state.repositories, name), false);
+    assert.equal(state.repositories[`me/${name}`], saved);
+    assert.equal(saved.issuesCreatedToday, 2);
+  }
+});
+
+test('prototype-like repository names persist independent daily limits', async () => {
+  const { handler, created } = createHandler();
+  const before = Object.getOwnPropertyDescriptors(Object.prototype);
+  const repositories = ['__proto__', 'constructor', 'toString'].map(name =>
+    repo({ repo: name, dailyTarget: { min: 1, max: 1 } }));
+
+  await handler.processRepositories(repositories, {}, false, config);
+  await handler.processRepositories(repositories, {}, false, config);
+
+  assert.deepEqual(created.map(issue => issue.repo), repositories.map(target => target.repo));
+  const saved = readState(handler).repositories;
+  for (const target of repositories) {
+    assert.equal(saved[`me/${target.repo}`].issuesCreatedToday, 1);
+    assert.equal(saved[`me/${target.repo}`].todayTarget, 1);
+  }
+  assert.deepEqual(Object.getOwnPropertyDescriptors(Object.prototype), before);
+});
+
 test('persists state when the data directory does not exist yet', async () => {
   const { handler, created } = createHandler();
 
