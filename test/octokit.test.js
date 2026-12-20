@@ -531,6 +531,76 @@ test('releaseAttemptSignal clears the fallback deadline and its caller listener'
   releaseAttemptSignal(AbortSignal.timeout(1000));
 });
 
+// Runs fn as on a Node release without AbortSignal.any, so the fallback path is
+// covered on every runtime rather than only on old ones
+async function withoutAbortSignalAny(fn) {
+  const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+  delete AbortSignal.any;
+  try {
+    return await fn();
+  } finally {
+    if (descriptor) Object.defineProperty(AbortSignal, 'any', descriptor);
+  }
+}
+
+test('without AbortSignal.any, a stalled GET with a caller signal still times out and is retried', async () => {
+  await withoutAbortSignalAny(async () => {
+    assert.equal(typeof AbortSignal.any, 'undefined');
+    const srv = await startStallingServer();
+    const controller = new AbortController();
+    process.env.GITHUB_REQUEST_TIMEOUT_MS = '200';
+    try {
+      const octokit = createOctokit({ baseUrl: srv.baseUrl, retry: { baseDelayMs: 5 } });
+      const { data } = await octokit.request('GET /user', { request: { signal: controller.signal } });
+      assert.equal(data.login, 'me');
+      assert.equal(srv.calls(), 2);
+      assert.equal(controller.signal.aborted, false);
+    } finally {
+      delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+      srv.close();
+    }
+  });
+});
+
+test('without AbortSignal.any, a stalled POST with a caller signal times out without a retry', async () => {
+  await withoutAbortSignalAny(async () => {
+    let calls = 0;
+    const server = http.createServer(() => { calls++; });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    process.env.GITHUB_REQUEST_TIMEOUT_MS = '200';
+    const controller = new AbortController();
+    try {
+      const octokit = createOctokit({ baseUrl: `http://127.0.0.1:${server.address().port}`, retry: { baseDelayMs: 5 } });
+      await assert.rejects(octokit.request('POST /repos/{owner}/{repo}/issues', {
+        owner: 'me', repo: 'r', title: 't', request: { signal: controller.signal }
+      }));
+      assert.equal(calls, 1);
+      assert.equal(controller.signal.aborted, false);
+    } finally {
+      delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+});
+
+test('without AbortSignal.any, a caller abort during a stalled request wins and is not retried', async () => {
+  await withoutAbortSignalAny(async () => {
+    const srv = await startStallingServer();
+    const controller = new AbortController();
+    const reason = new Error('scan canceled');
+    const timer = setTimeout(() => controller.abort(reason), 50);
+    try {
+      const octokit = createOctokit({ baseUrl: srv.baseUrl, retry: { baseDelayMs: 5 } });
+      await assert.rejects(octokit.request('GET /user', { request: { signal: controller.signal } }), error => error === reason);
+      assert.equal(srv.calls(), 1);
+    } finally {
+      clearTimeout(timer);
+      srv.close();
+    }
+  });
+});
+
 test('getRetryDelayMs refuses to wait for a distant rate limit reset', () => {
   const reset = Math.floor(Date.now() / 1000) + 3600;
   const error = { status: 403, response: { headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(reset) } } };
