@@ -295,11 +295,11 @@ repositorySelection:
 | `branch` | string | ❌ | Target branch (default: the repository's default branch) |
 | `dailyTarget` | number or range | ❌ | Override global target |
 | `path` | string | ❌ | Path for commits (default: daily-updates; surrounding whitespace and leading, trailing, and repeated slashes are ignored) |
-| `commitMessage` | string | ❌ | Commit message template (`${date}`, `${time}` in `general.timezone`, `${timestamp}` UTC ISO, `${repo}`) |
-| `labels` | array | ❌ | Labels to apply (issue mode); each name at most 50 characters, as GitHub requires. A repeated name is sent once (case-insensitive, as on GitHub; the first spelling wins) |
+| `commitMessage` | string | ❌ | Commit message template (`${date}`, `${time}` in `general.timezone`, `${timestamp}` UTC ISO, `${repo}`; default: `docs: daily update ${date}`) |
+| `labels` | array | ❌ | Labels to apply (issue mode; default: `["automated"]`, and `[]` applies none); each name at most 50 characters, as GitHub requires. A repeated name is sent once (case-insensitive, as on GitHub; the first spelling wins) |
 | `intervalMinutes` | range | ❌ | Issue mode: wait a random `{ min, max }` whole number of minutes between issues (default: no wait) |
 | `weight` | number | ❌ | Positive weight for weighted selection (default: 1) |
-| `testCommand` | string | ❌ | Test command for `fix-conflicts` (overrides detection) |
+| `testCommand` | string | ❌ | Test gate command for `fix-conflicts` and `babysit` (overrides detection) |
 | `conflictFixer` | boolean | ❌ | Per-repo `fix-conflicts` gate override |
 
 > See [docs/RANDOMIZATION.md](./docs/RANDOMIZATION.md) for detailed examples, [docs/BABYSIT.md](./docs/BABYSIT.md) for the `babysit:` block, and [docs/CONFLICT_FIXER.md](./docs/CONFLICT_FIXER.md) for the `conflictFixer:` block.
