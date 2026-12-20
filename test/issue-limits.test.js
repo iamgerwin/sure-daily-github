@@ -44,3 +44,8 @@ test('non-string values pass through untouched', () => {
   assert.equal(fitIssueTitle(undefined), undefined);
   assert.equal(fitIssueBody(null), null);
 });
+
+test('fitIssueTitle drops trailing whitespace before the ellipsis', () => {
+  const title = fitIssueTitle(`${'a'.repeat(250)}${' '.repeat(10)}tail`);
+  assert.equal(title, `${'a'.repeat(250)}...`);
+});
