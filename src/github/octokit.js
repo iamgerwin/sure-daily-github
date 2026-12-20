@@ -15,12 +15,16 @@ export const SECONDARY_RATE_LIMIT_DELAY_MS = 60000;
 const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD']);
 
 // Capped at the timer limit: AbortSignal.timeout fires after 1ms beyond it, which
-// would abort every request at once. Rounded down to whole milliseconds:
-// AbortSignal.timeout throws a RangeError for a fractional delay, which would
-// fail every GitHub request; a value below 1ms falls back to the default.
+// would abort every request at once. Whole milliseconds only, ignoring
+// surrounding whitespace, as GITHUB_REQUEST_RETRIES: Number() reads "0x10" as
+// 16 and "1.5" as 1.5, a deadline that aborts every request before GitHub
+// answers, so any other form keeps the default. This also keeps fractional
+// delays away from AbortSignal.timeout, which throws a RangeError for them and
+// would fail every GitHub request.
 export function getRequestTimeoutMs() {
-  const value = Math.floor(Number(process.env.GITHUB_REQUEST_TIMEOUT_MS));
-  return Number.isFinite(value) && value > 0 ? clampTimerMs(value) : DEFAULT_REQUEST_TIMEOUT_MS;
+  const text = String(process.env.GITHUB_REQUEST_TIMEOUT_MS ?? '').trim();
+  const value = Number(text);
+  return /^\d+$/.test(text) && value > 0 ? clampTimerMs(value) : DEFAULT_REQUEST_TIMEOUT_MS;
 }
 
 // Plain whole digits only, ignoring surrounding whitespace (a systemd
