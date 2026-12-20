@@ -507,6 +507,52 @@ test('resolveConflicts rejects a _test.go resolution with fewer Go tests than a 
   assert.match(result.reason, /keeps 3 tests, fewer than the 4 on one side/);
 });
 
+function pyTestFile(...names) {
+  const parts = ['import pytest\n'];
+  for (const name of names) parts.push(`\n\ndef test_${name}():\n    assert True\n`);
+  return parts.join('');
+}
+
+// pytest files were source files: newer-wins kept only one side's functions
+test('resolveConflicts keeps Python test functions added on both sides', async (t) => {
+  for (const file of ['test_app.py', 'pkg_test.py']) {
+    const dir = await conflictedRepo(t, {
+      base: { [file]: pyTestFile('base') },
+      master: [[{ [file]: pyTestFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+      feature: [[{ [file]: pyTestFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+    });
+
+    const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+    assert.equal(result.resolved, true, result.reason);
+    assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+    assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), pyTestFile('base', 'feature', 'master'));
+  }
+});
+
+test('resolveConflicts runs the test-count guard on a Python test file', async (t) => {
+  const filler = Array.from({ length: 6 }, (_, i) => `# spacer ${i + 1}\n`).join('');
+  const file = (top, bottom) => [
+    'import pytest\n',
+    ...top.map(name => `def test_${name}(): pass\n`),
+    filler,
+    'def test_three(): pass\n',
+    ...bottom.map(name => `def test_${name}(): pass\n`)
+  ].join('');
+  // master deletes test_three cleanly; both sides add a test at the top
+  const dir = await conflictedRepo(t, {
+    base: { 'test_app.py': file([], ['four']) },
+    master: [[{ 'test_app.py': file(['master'], []).replace('def test_three(): pass\n', '') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'test_app.py': file(['feature'], ['four']) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.equal(result.file, 'test_app.py');
+  assert.match(result.reason, /resolution keeps \d+ tests, fewer than/);
+});
+
 test('resolveConflicts resolves a file that already had a marker-like line outside the hunks', async (t) => {
   // A Markdown heading underlined with exactly seven "=" reads like a separator
   const readme = (overrides) => `License\n=======\n\n${numbered(overrides)}`;
