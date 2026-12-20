@@ -35,6 +35,26 @@ test('a valid ledger object is returned as parsed', (t) => {
   assert.deepEqual(errors, []);
 });
 
+test('a ledger saved with a UTF-8 byte order mark is read, not reset', (t) => {
+  const filePath = tmpFile(t);
+  const errors = captureStderr(t);
+  fs.writeFileSync(filePath, '\uFEFF{"me/demo#7": {"rounds": 3}}');
+
+  assert.deepEqual(readLedgerObject(filePath, 'test ledger'), { 'me/demo#7': { rounds: 3 } });
+  assert.deepEqual(errors, []);
+  assert.equal(fs.existsSync(`${filePath}.bak`), false);
+});
+
+test('only a leading byte order mark is skipped; a broken body is still backed up', (t) => {
+  const filePath = tmpFile(t);
+  const errors = captureStderr(t);
+  fs.writeFileSync(filePath, '\uFEFF{"me/demo#7": ');
+
+  assert.equal(readLedgerObject(filePath, 'test ledger'), null);
+  assert.equal(fs.readFileSync(`${filePath}.bak`, 'utf8'), '\uFEFF{"me/demo#7": ');
+  assert.equal(errors.length, 1);
+});
+
 test('an unparsable ledger is copied to .bak and the report says so', (t) => {
   const filePath = tmpFile(t);
   const errors = captureStderr(t);
