@@ -189,3 +189,26 @@ test('a state file whose backup cannot be written says the next save replaces it
   assert.doesNotMatch(messages[0], /is kept at/);
   assert.match(messages[0], /the original could not be copied to .*state\.json\.bak \(.+\) and the next save replaces it$/);
 });
+
+test('a state file saved with a UTF-8 byte order mark keeps its counters', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-state-malformed-'));
+  const filePath = path.join(dir, 'state.json');
+  const saved = {
+    roundRobin: { index: 2 },
+    repositories: { 'me/demo': { counters: { daily: { key: DAY, count: 3 } } } }
+  };
+  fs.writeFileSync(filePath, `\uFEFF${JSON.stringify(saved)}`);
+
+  const { result: sm, messages } = captureConsoleError(() => new StateManager({ filePath }));
+
+  assert.deepEqual(messages, []);
+  assert.equal(fs.existsSync(`${filePath}.bak`), false);
+  assert.equal(sm.getRoundRobinIndex(), 2);
+  assert.equal(sm.isWithinLimits('me', 'demo', { dailyMax: 3 }, 'UTC', NOW).allowed, false);
+
+  // The next save writes plain JSON without the mark
+  sm.recordAction('me', 'demo', { type: 'issue', timezone: 'UTC', now: NOW });
+  const raw = fs.readFileSync(filePath, 'utf8');
+  assert.notEqual(raw.charCodeAt(0), 0xFEFF);
+  assert.equal(JSON.parse(raw).repositories['me/demo'].counters.daily.count, 4);
+});
