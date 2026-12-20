@@ -244,7 +244,11 @@ node src/cli.js status
 
 1. **Check daily target:**
    - Ensure `dailyTarget` is not already met
-   - View current state: `cat data/state.json`
+   - View today's target and count for every repository:
+     ```bash
+     node src/cli.js status
+     ```
+     It reads whichever state file the current mode uses and needs no `GITHUB_TOKEN`. Commit mode and simple issue mode count in `data/state.json`; issue mode with a `dailyTarget` range or `intervalMinutes` (the advanced issue handler) counts in `data/issue-state.json`, and its table also shows when the next issue is due. `SDG_STATE_FILE` and `SDG_ISSUE_STATE_FILE` move these files (see [STATE.md](STATE.md#overriding-state-path)).
 
 2. **Verify repository config:**
    - Each repo can have its own `dailyTarget`
@@ -257,15 +261,17 @@ node src/cli.js status
 
 ### Timezone Issues
 
-1. **List available timezones:**
+1. **Check the configured timezones:**
    ```bash
-   ls /usr/share/zoneinfo/
+   node src/cli.js validate
    ```
+   `general.timezone` and `schedule.timezone` are checked against the timezone data built into Node.js, not the system's `/usr/share/zoneinfo`, so a name that exists there can still be rejected (for example `posix/Asia/Manila`, `right/UTC` or `localtime`). An unknown name is reported as `general.timezone is not a valid IANA timezone: <name>` (or `schedule.timezone ...`).
 
-2. **Test timezone:**
+2. **Test a timezone name with Node.js:**
    ```bash
-   TZ=Asia/Manila date
+   node -e 'console.log(new Date().toLocaleString("en-US", { timeZone: "Asia/Manila" }))'
    ```
+   This prints the current time in that timezone, or throws `RangeError: Invalid time zone specified` for a name the scheduler would reject. `TZ=Asia/Manila date` only tests the system's timezone files.
 
 3. **Verify in logs:**
    - Scheduler logs show timezone on startup
