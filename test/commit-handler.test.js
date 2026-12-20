@@ -347,6 +347,71 @@ test('an unwritable state file fails the run before any commit is created', asyn
   assert.match(result.error, /Could not save state to .*: read-only file system/);
 });
 
+for (const operation of ['writeFileSync', 'renameSync']) {
+  test(`a post-commit ${operation} failure rolls back counters and allows recovery`, async (t) => {
+    const handler = new CommitHandler('ghp_test');
+    const now = new Date('2026-03-10T08:00:00Z');
+    const repo = { ...repoConfig, repo: `save-recovery-${operation}` };
+    const other = { ...repoConfig, repo: `save-other-${operation}` };
+    const calls = [];
+    let failSave = false;
+    const original = fs[operation];
+    t.mock.method(fs, operation, (...args) => {
+      if (failSave) {
+        failSave = false;
+        throw new Error('disk full after remote commit');
+      }
+      return original(...args);
+    });
+    handler.client = {
+      createOrUpdateFile: async (owner, name) => {
+        calls.push(name);
+        // The preflight save has passed; only the save after this remote
+        // success fails. A later repository must still be able to persist.
+        if (calls.length === 2) failSave = true;
+        return { success: true, data: { commit: { sha: `sha${calls.length}` } } };
+      }
+    };
+
+    const first = await handler.createDailyCommit(repo, {}, false, 'UTC', now);
+    assert.equal(first.success, true);
+    const before = structuredClone(state.getRepoState(repo.owner, repo.repo));
+    const diskBefore = fs.readFileSync(state.filePath, 'utf8');
+
+    const failed = await handler.createDailyCommit(repo, {}, false, 'UTC', now);
+    assert.equal(failed.success, false);
+    assert.match(failed.error, /Could not save state to .*: disk full after remote commit/);
+    assert.deepEqual(calls, [repo.repo, repo.repo]);
+    assert.deepEqual(state.getRepoState(repo.owner, repo.repo), before);
+    assert.equal(fs.readFileSync(state.filePath, 'utf8'), diskBefore);
+    assert.equal(fs.existsSync(`${state.filePath}.${process.pid}.tmp`), false);
+
+    const independent = await handler.createDailyCommit(other, {}, false, 'UTC', now);
+    assert.equal(independent.success, true);
+    const { StateManager } = await import('../src/utils/state.js');
+    const reloaded = new StateManager({ filePath: state.filePath });
+    assert.deepEqual(reloaded.getRepoState(repo.owner, repo.repo), before);
+    assert.equal(reloaded.getCounts(other.owner, other.repo, 'UTC', now).daily, 1);
+
+    const recovered = await handler.createDailyCommit(repo, {}, false, 'UTC', now);
+    assert.equal(recovered.success, true);
+    assert.deepEqual(state.getCounts(repo.owner, repo.repo, 'UTC', now), {
+      hourly: 2, daily: 2, weekly: 2
+    });
+    const saved = state.getRepoState(repo.owner, repo.repo);
+    assert.equal(saved.totalCommits, 2);
+    assert.equal(saved.commitsToday, 2);
+    assert.equal(saved.totals.commits, 2);
+    assert.equal(saved.lastCommitDate, '2026-03-10');
+    assert.deepEqual(new StateManager({ filePath: state.filePath }).getRepoState(repo.owner, repo.repo), saved);
+
+    const capped = await handler.createDailyCommit(repo, {}, false, 'UTC', now);
+    assert.equal(capped.skipped, true);
+    assert.equal(capped.reason, 'target_met');
+    assert.deepEqual(calls, [repo.repo, repo.repo, other.repo, repo.repo]);
+  });
+}
+
 test('a commit-mode dry run previews the file path and message a real run would use', async () => {
   const handler = new CommitHandler('ghp_test');
   const now = new Date('2026-03-10T08:00:00Z');
