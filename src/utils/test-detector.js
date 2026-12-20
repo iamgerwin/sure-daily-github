@@ -104,6 +104,36 @@ const NATIVE_TEST_COMMANDS = [
   ['Cargo.toml', 'cargo test']
 ];
 
+// Maven and Gradle builds resolve their own dependencies, like Go and Cargo.
+// A committed wrapper pins the build tool version the project expects, so it
+// is preferred over a build tool on PATH; it runs through sh because a
+// wrapper committed from Windows often lacks its executable bit.
+const JVM_BUILDS = [
+  { manifests: ['pom.xml'], wrapper: 'mvnw', tool: 'mvn', args: '-B test' },
+  {
+    manifests: ['build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts'],
+    wrapper: 'gradlew',
+    tool: 'gradle',
+    args: 'test'
+  }
+];
+
+const isFile = (dir, file) => {
+  try {
+    return fs.statSync(path.join(dir, file)).isFile();
+  } catch (_) {
+    return false;
+  }
+};
+
+function nativeTestCommand(dir) {
+  const native = NATIVE_TEST_COMMANDS.find(([file]) => fs.existsSync(path.join(dir, file)))?.[1];
+  if (native) return native;
+  const build = JVM_BUILDS.find(({ manifests }) => manifests.some(file => fs.existsSync(path.join(dir, file))));
+  if (!build) return null;
+  return isFile(dir, build.wrapper) ? `sh ./${build.wrapper} ${build.args}` : `${build.tool} ${build.args}`;
+}
+
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
@@ -131,8 +161,9 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
     return { install: installDeps ? COMPOSER_INSTALL : null, test: COMPOSER_TEST };
   }
 
-  // Go and Cargo fetch dependencies themselves, so there is no install step
-  const native = NATIVE_TEST_COMMANDS.find(([file]) => fs.existsSync(path.join(dir, file)))?.[1];
+  // Go, Cargo, Maven and Gradle fetch dependencies themselves, so there is
+  // no install step
+  const native = nativeTestCommand(dir);
   if (native) {
     return { install: null, test: native };
   }

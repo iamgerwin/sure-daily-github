@@ -289,6 +289,48 @@ test('detectTestCommand prefers testCommand, npm test and make test over a compo
   assert.deepEqual(detectTestCommand(native), COMPOSER);
 });
 
+test('detectTestCommand runs Maven and Gradle builds, preferring a committed wrapper', (t) => {
+  const maven = repoDir(t, { 'pom.xml': '<project/>\n' });
+  assert.deepEqual(detectTestCommand(maven), { install: null, test: 'mvn -B test' });
+
+  const mavenWrapper = repoDir(t, { 'pom.xml': '<project/>\n', mvnw: '#!/bin/sh\n' });
+  assert.deepEqual(detectTestCommand(mavenWrapper), { install: null, test: 'sh ./mvnw -B test' });
+
+  for (const manifest of ['build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts']) {
+    const gradle = repoDir(t, { [manifest]: '\n' });
+    assert.deepEqual(detectTestCommand(gradle), { install: null, test: 'gradle test' }, manifest);
+  }
+
+  const gradleWrapper = repoDir(t, { 'build.gradle.kts': '\n', gradlew: '#!/bin/sh\n' });
+  assert.deepEqual(detectTestCommand(gradleWrapper), { install: null, test: 'sh ./gradlew test' });
+});
+
+test('detectTestCommand ignores a wrapper path that is not a regular file', (t) => {
+  const dir = repoDir(t, { 'build.gradle': '\n' });
+  fs.mkdirSync(path.join(dir, 'gradlew'));
+  assert.deepEqual(detectTestCommand(dir), { install: null, test: 'gradle test' });
+});
+
+test('detectTestCommand prefers npm test, make test, Go and Cargo over Maven and Gradle', (t) => {
+  const npm = repoDir(t, { 'pom.xml': '<project/>\n', 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = repoDir(t, { 'build.gradle': '\n', gradlew: '#!/bin/sh\n', Makefile: 'test:\n\t./gradlew check\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: 'make test' });
+
+  const go = repoDir(t, { 'go.mod': 'module x\n', 'pom.xml': '<project/>\n' });
+  assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
+
+  // A Maven pom wins over Gradle files that sit next to it
+  const both = repoDir(t, { 'pom.xml': '<project/>\n', 'build.gradle': '\n' });
+  assert.deepEqual(detectTestCommand(both), { install: null, test: 'mvn -B test' });
+
+  // The JVM build resolves its own dependencies, so a package.json without a
+  // test script adds no npm install, as for Go and Cargo
+  const withPkg = repoDir(t, { 'pom.xml': '<project/>\n', 'package.json': JSON.stringify({ devDependencies: { x: '1' } }) });
+  assert.deepEqual(detectTestCommand(withPkg), { install: null, test: 'mvn -B test' });
+});
+
 test('detectTestCommand returns null without a runnable suite', (t) => {
   assert.equal(detectTestCommand(repoDir(t, { Makefile: 'build:\n\tcc x.c\n' })), null);
   assert.equal(detectTestCommand(repoDir(t)), null);
