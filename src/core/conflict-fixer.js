@@ -20,10 +20,13 @@ export const DEFAULT_RETRY_COOLDOWN_MINUTES = 240;
 const FIXED_STATUSES = new Set(['fixed', 'would-fix']);
 const SIGNALS = ['SIGINT', 'SIGTERM'];
 const PUSH_BLOCKED_PROTOCOLS = ['ext', 'file', 'git', 'ssh'];
-// What `git init --bare` writes across git versions; anything else was planted
+// What `git init --bare` writes across git versions; anything else was planted.
+// A git that defaults to the reftable ref backend (built with breaking changes,
+// or Git 3.0) also writes extensions.refstorage; it only names the ref storage
+// format, and any value but files or reftable makes git refuse the repository.
 const FRESH_PUSH_CONFIG_KEYS = new Set([
   'core.repositoryformatversion', 'core.filemode', 'core.bare', 'core.logallrefupdates',
-  'core.ignorecase', 'core.precomposeunicode', 'core.symlinks'
+  'core.ignorecase', 'core.precomposeunicode', 'core.symlinks', 'extensions.refstorage'
 ]);
 
 export function isFreshPushConfig({ code, stdout }) {
