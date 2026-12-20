@@ -429,8 +429,9 @@ test('parseTriage and parseImplementReport accept fenced engine output and valid
   assert.deepEqual(triage.missing, ['b']);
 
   const invalid = parseTriage('```json\n{"comments":[{"id":"a","action":"maybe","reasoning":"x"}]}\n```', ['a']);
-  assert.equal(invalid.ok, false);
-  assert.match(invalid.error, /triage action for a/);
+  assert.equal(invalid.ok, true);
+  assert.deepEqual(invalid.missing, ['a']);
+  assert.match(invalid.invalid[0].error, /triage action for a/);
 
   const report = parseImplementReport(`﻿\`\`\`json\n${JSON.stringify({
     fixes: [{ id: 'a', status: 'implemented', summary: 'done' }]
