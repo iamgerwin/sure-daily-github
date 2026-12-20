@@ -62,6 +62,79 @@ test('the same broken contents are reported once, new contents again', (t) => {
   assert.equal(fs.readFileSync(`${filePath}.bak`, 'utf8'), '"text"');
 });
 
+test('invalid JSON shapes are backed up instead of returned as ledger objects', async (t) => {
+  for (const raw of ['null', '[]', '"text"', '42', 'true']) {
+    await t.test(raw, (t) => {
+      const filePath = tmpFile(t);
+      const errors = captureStderr(t);
+      fs.writeFileSync(filePath, raw);
+
+      assert.equal(readLedgerObject(filePath, 'test ledger'), null);
+      assert.equal(fs.readFileSync(`${filePath}.bak`, 'utf8'), raw);
+      assert.equal(fs.readFileSync(filePath, 'utf8'), raw, 'reading does not replace the original');
+      assert.equal(errors.length, 1);
+      assert.match(errors[0], /not a JSON object/);
+    });
+  }
+});
+
+test('repeated reads copy identical corruption once and changed corruption again', (t) => {
+  const filePath = tmpFile(t);
+  const errors = captureStderr(t);
+  const copy = t.mock.method(fs, 'copyFileSync');
+  fs.writeFileSync(filePath, '{broken');
+
+  assert.equal(readLedgerObject(filePath, 'test ledger'), null);
+  assert.equal(readLedgerObject(filePath, 'test ledger'), null);
+  assert.equal(copy.mock.callCount(), 1);
+  assert.deepEqual(copy.mock.calls[0].arguments, [filePath, `${filePath}.bak`]);
+
+  fs.writeFileSync(filePath, '{different');
+  assert.equal(readLedgerObject(filePath, 'test ledger'), null);
+  assert.equal(copy.mock.callCount(), 2);
+  assert.equal(errors.length, 2);
+  assert.equal(fs.readFileSync(`${filePath}.bak`, 'utf8'), '{different');
+});
+
+test('a valid read resets deduplication so identical later corruption is backed up again', (t) => {
+  const filePath = tmpFile(t);
+  const errors = captureStderr(t);
+  const copy = t.mock.method(fs, 'copyFileSync');
+  fs.writeFileSync(filePath, '{broken');
+  assert.equal(readLedgerObject(filePath, 'test ledger'), null);
+
+  fs.writeFileSync(filePath, '{}');
+  assert.deepEqual(readLedgerObject(filePath, 'test ledger'), {});
+  assert.equal(errors.length, 1, 'recovery does not report an error');
+  assert.equal(copy.mock.callCount(), 1, 'valid data is not backed up');
+  assert.equal(fs.readFileSync(`${filePath}.bak`, 'utf8'), '{broken', 'recovery preserves the earlier backup');
+
+  // A new incident with the same bytes must not be hidden by the old cache.
+  fs.writeFileSync(filePath, '{broken');
+  assert.equal(readLedgerObject(filePath, 'test ledger'), null);
+  assert.equal(copy.mock.callCount(), 2);
+  assert.equal(errors.length, 2);
+  assert.equal(fs.readFileSync(`${filePath}.bak`, 'utf8'), '{broken');
+});
+
+test('backup deduplication is independent for ledgers with identical corrupt contents', (t) => {
+  const first = tmpFile(t);
+  const second = tmpFile(t);
+  const errors = captureStderr(t);
+  const copy = t.mock.method(fs, 'copyFileSync');
+  for (const filePath of [first, second]) {
+    fs.writeFileSync(filePath, '{broken');
+    assert.equal(readLedgerObject(filePath, 'test ledger'), null);
+    assert.equal(readLedgerObject(filePath, 'test ledger'), null);
+    assert.equal(fs.readFileSync(`${filePath}.bak`, 'utf8'), '{broken');
+  }
+  assert.deepEqual(copy.mock.calls.map(call => call.arguments), [
+    [first, `${first}.bak`],
+    [second, `${second}.bak`]
+  ]);
+  assert.equal(errors.length, 2);
+});
+
 test('a ledger that cannot be copied is not reported as kept at .bak', (t) => {
   const filePath = tmpFile(t);
   const errors = captureStderr(t);
