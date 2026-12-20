@@ -65,7 +65,9 @@ them, and other repositories are never queried.
 Commands are spawned with an argument array and no shell. The prompt, which
 embeds untrusted review text, goes to the engine's **stdin**, never into argv,
 so it cannot be read as shell syntax or hit the OS argument-size limit
-(`E2BIG`). Comments are also **batched**: one engine call gets at most about
+(`E2BIG`). The PR title, which the PR author writes, appears in the prompt as
+a JSON string literal and is marked untrusted like the comment bodies, so its
+quotes or newlines cannot pass as prompt instructions. Comments are also **batched**: one engine call gets at most about
 100,000 characters of comment bodies (a comment is never split from its id),
 and large reviews take several calls whose results are merged.
 
