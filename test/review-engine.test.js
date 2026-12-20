@@ -9,6 +9,7 @@ import {
   CLAUDE_DISALLOWED_TOOLS,
   ENGINE_ENV_LOCKDOWN,
   MAX_BATCH_CHARS,
+  batchBySize,
   buildEngineCommand,
   opencodePolicy,
   runEngine,
@@ -16,6 +17,7 @@ import {
   runImplement,
   parseTriage,
   parseImplementReport,
+  parseEngineJson,
   createReviewEngine
 } from '../src/utils/review-engine.js';
 import { runProcess, killActiveEngines } from '../src/utils/process.js';
@@ -75,6 +77,12 @@ test('the opencode policy denies network, push, credential, and wrapper commands
     assert.equal(permission.bash[`${command} *`], 'deny', `${command} *`);
   }
   assert.equal(permission.bash['*/git *'], 'deny');
+  // An absolute path must not slip past a non-git deny (/usr/bin/curl, /bin/sh -c)
+  for (const command of ['gh', 'curl', 'wget', 'ssh', 'scp', 'sftp', 'rsync', 'nc', 'ncat', 'socat', 'telnet', 'ftp', 'sudo', 'env', 'xargs', 'bash -c', 'sh -c', 'zsh -c']) {
+    assert.equal(permission.bash[`*/${command}`], 'deny', `*/${command}`);
+    assert.equal(permission.bash[`*/${command} *`], 'deny', `*/${command} *`);
+  }
+  assert.ok(!Object.keys(permission.bash).some(key => key.startsWith('*/git ') && key !== '*/git *'), 'git forms rely on */git *');
   assert.equal(permission.edit, 'allow');
   assert.equal(permission.external_directory, 'deny');
   assert.equal(permission.webfetch, 'deny');
@@ -176,13 +184,11 @@ test('runTriage ignores stdout and fails when the engine writes no file', async 
   assert.match(result.error, /did not write the triage file/);
 });
 
-test('runTriage reports invalid JSON, bad actions, and missing reasoning', async () => {
+test('runTriage reports invalid JSON and a missing comments array', async () => {
   const outputFile = path.join(tmpDir(), 'triage.json');
   const cases = [
     ['not json', /not valid JSON/],
-    ['{"decisions":[]}', /"comments" array/],
-    [JSON.stringify({ comments: [{ id: 'review:2', action: 'merge', reasoning: 'x' }] }), /must be one of: fix, defer, wontfix, note/],
-    [JSON.stringify({ comments: [{ id: 'review:2', action: 'note', reasoning: ' ' }] }), /reasoning for review:2 is missing/]
+    ['{"decisions":[]}', /"comments" array/]
   ];
   for (const [raw, pattern] of cases) {
     const { runner } = stubRunner({ write: () => fs.writeFileSync(outputFile, raw) });
@@ -192,17 +198,95 @@ test('runTriage reports invalid JSON, bad actions, and missing reasoning', async
   }
 });
 
-test('parseTriage reports undecided ids and ignores unknown or duplicate ones', () => {
+test('runTriage keeps the batch when one entry has a bad action or no reasoning', async () => {
+  const outputFile = path.join(tmpDir(), 'triage.json');
+  const cases = [
+    [{ id: 'review:2', action: 'merge', reasoning: 'x' }, /must be one of: fix, defer, wontfix, note/],
+    [{ id: 'review:2', action: 'note', reasoning: ' ' }, /reasoning for review:2 is missing/]
+  ];
+  for (const [bad, pattern] of cases) {
+    const raw = JSON.stringify({ comments: [{ id: 'review_comment:1', action: 'fix', reasoning: 'real bug' }, bad] });
+    const { runner } = stubRunner({ write: () => fs.writeFileSync(outputFile, raw) });
+    const result = await runTriage({ engine: 'opencode', model: 'm', cwd: '/w', pr, comments, diff: '', outputFile, runner });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.batchFailures, []);
+    assert.deepEqual(result.decisions.map(d => [d.id, d.action]), [['review_comment:1', 'fix']]);
+    assert.deepEqual(result.missing, ['review:2']);
+    assert.deepEqual(result.invalid.map(entry => entry.id), ['review:2']);
+    assert.match(result.invalid[0].error, pattern);
+  }
+});
+
+test('parseTriage lets a later valid entry decide an id whose first entry was invalid', () => {
+  const result = parseTriage(JSON.stringify({
+    comments: [
+      { id: 'review:2', action: 'Note', reasoning: 'wrong case' },
+      { id: 'review:2', action: 'note', reasoning: '' },
+      { id: 'review:2', action: 'note', reasoning: 'summary only' },
+      { id: 'review_comment:1', action: 'fix' }
+    ]
+  }), ['review_comment:1', 'review:2']);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.decisions.map(d => [d.id, d.action, d.reasoning]), [['review:2', 'note', 'summary only']]);
+  assert.deepEqual(result.missing, ['review_comment:1']);
+  assert.deepEqual(result.invalid, [{ id: 'review_comment:1', error: 'triage reasoning for review_comment:1 is missing' }]);
+});
+
+test('parseTriage reports undecided ids and ignores unknown or repeated ones', () => {
   const result = parseTriage(JSON.stringify({
     comments: [
       { id: 'review:2', action: 'note', reasoning: 'summary only' },
-      { id: 'review:2', action: 'fix', reasoning: 'dup' },
+      { id: 'review:2', action: 'note', reasoning: 'said again' },
       { id: 'review:999', action: 'fix', reasoning: 'not ours' }
+    ]
+  }), ['review_comment:1', 'review:2']);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.decisions.map(d => [d.id, d.action, d.reasoning]), [['review:2', 'note', 'summary only']]);
+  assert.deepEqual(result.missing, ['review_comment:1']);
+  assert.deepEqual(result.conflicting, []);
+  assert.deepEqual(result.invalid, []);
+});
+
+test('parseTriage leaves an id with conflicting actions undecided instead of keeping the first', () => {
+  const result = parseTriage(JSON.stringify({
+    comments: [
+      { id: 'review_comment:1', action: 'wontfix', reasoning: 'not a bug' },
+      { id: 'review:2', action: 'note', reasoning: 'summary only' },
+      { id: 'review_comment:1', action: 'fix', reasoning: 'off-by-one in the loop' },
+      // A repeat with an unknown action is ignored, as before
+      { id: 'review:2', action: 'maybe', reasoning: 'unsure' }
     ]
   }), ['review_comment:1', 'review:2']);
   assert.equal(result.ok, true);
   assert.deepEqual(result.decisions.map(d => [d.id, d.action]), [['review:2', 'note']]);
   assert.deepEqual(result.missing, ['review_comment:1']);
+  assert.deepEqual(result.conflicting, ['review_comment:1']);
+});
+
+test('runTriage collects conflicting ids across batches', async () => {
+  const outputFile = path.join(tmpDir(), 'triage.json');
+  const big = 'x'.repeat(60000);
+  const batchComments = [
+    { id: 'review_comment:1', kind: 'review_comment', author: 'a', body: big },
+    { id: 'review_comment:2', kind: 'review_comment', author: 'a', body: big }
+  ];
+  let call = 0;
+  const runner = async () => {
+    call++;
+    const file = call === 1 ? outputFile : outputFile.replace(/\.json$/, '-2.json');
+    const id = `review_comment:${call}`;
+    const comments = call === 1
+      ? [{ id, action: 'note', reasoning: 'ok' }]
+      : [{ id, action: 'defer', reasoning: 'later' }, { id, action: 'fix', reasoning: 'now' }];
+    fs.writeFileSync(file, JSON.stringify({ comments }));
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  const triage = await runTriage({ engine: 'opencode', model: 'm', cwd: '/w', pr, comments: batchComments, diff: '', outputFile, runner });
+  assert.equal(call, 2);
+  assert.equal(triage.ok, true);
+  assert.deepEqual(triage.decisions.map(d => d.id), ['review_comment:1']);
+  assert.deepEqual(triage.missing, ['review_comment:2']);
+  assert.deepEqual(triage.conflicting, ['review_comment:2']);
 });
 
 test('runTriage fails on a non-zero exit, a spawn error, a signal, or a timeout', async () => {
@@ -218,6 +302,26 @@ test('runTriage fails on a non-zero exit, a spawn error, a signal, or a timeout'
     const triage = await runTriage({ engine: 'opencode', model: 'm', cwd: '/w', pr, comments, diff: '', outputFile, runner });
     assert.equal(triage.ok, false);
     assert.match(triage.error, pattern);
+  }
+});
+
+test('an engine failure names the reason on stdout when stderr holds only whitespace', async () => {
+  const outputFile = path.join(tmpDir(), 'triage.json');
+  const cases = [
+    // A stray newline or cleared spinner on stderr used to hide stdout entirely
+    [{ code: 1, stdout: 'Error: model m not found\n', stderr: '\n  \n' }, 'opencode exited with code 1: Error: model m not found'],
+    // Blank and CRLF-terminated lines do not use up the three lines shown
+    [{ code: 1, stdout: '', stderr: 'one\r\ntwo\r\n\r\n\r\nthree\r\n\r\n' }, 'opencode exited with code 1: one | two | three'],
+    // stderr with content still wins over stdout
+    [{ code: 3, stdout: 'progress 100%', stderr: 'quota exceeded' }, 'opencode exited with code 3: quota exceeded'],
+    // Nothing printed anywhere leaves just the exit code
+    [{ code: 1, stdout: ' \n', stderr: '\n' }, 'opencode exited with code 1']
+  ];
+  for (const [result, expected] of cases) {
+    const { runner } = stubRunner({ result, write: () => fs.writeFileSync(outputFile, '{"comments":[]}') });
+    const triage = await runTriage({ engine: 'opencode', model: 'm', cwd: '/w', pr, comments, diff: '', outputFile, runner });
+    assert.equal(triage.ok, false);
+    assert.equal(triage.error, expected);
   }
 });
 
@@ -284,6 +388,56 @@ test('parseImplementReport never settles an id reported with conflicting statuse
     assert.deepEqual(report.missing, ['a']);
     assert.deepEqual(report.conflicting, ['a']);
   }
+});
+
+test('parseEngineJson unwraps a whole-file code fence and a byte order mark', () => {
+  const json = '{"comments":[{"id":"a","note":"use ``` here"}]}';
+  const expected = { comments: [{ id: 'a', note: 'use ``` here' }] };
+  for (const raw of [
+    json,
+    `﻿${json}`,
+    `\`\`\`json\n${json}\n\`\`\``,
+    `\n\`\`\`JSON \n${json}\n\`\`\`\n\n`,
+    `﻿\`\`\`\n${json}\n\`\`\``,
+    `~~~json\n${json}\n~~~`,
+    `\`\`\`\`json\n${json}\n\`\`\`\``,
+    `\`\`\`json\r\n${json}\r\n\`\`\``
+  ]) {
+    assert.deepEqual(parseEngineJson(raw), expected, JSON.stringify(raw));
+  }
+});
+
+test('parseEngineJson still rejects prose around a fence and unclosed or mismatched fences', () => {
+  for (const raw of [
+    `Here is the triage:\n\`\`\`json\n{"comments":[]}\n\`\`\``,
+    `\`\`\`json\n{"comments":[]}\n\`\`\`\nDone.`,
+    '```json\n{"comments":[]}',
+    '```json\n{"comments":[]}\n~~~',
+    '```json\n{"comments":[]}\n``',
+    'garbage'
+  ]) {
+    assert.throws(() => parseEngineJson(raw), SyntaxError, JSON.stringify(raw));
+  }
+});
+
+test('parseTriage and parseImplementReport accept fenced engine output and validate it as before', () => {
+  const triage = parseTriage(`\`\`\`json\n${JSON.stringify({
+    comments: [{ id: 'a', action: 'fix', reasoning: 'real bug', plan: 'patch it' }]
+  })}\n\`\`\``, ['a', 'b']);
+  assert.equal(triage.ok, true);
+  assert.deepEqual(triage.decisions.map(d => [d.id, d.action]), [['a', 'fix']]);
+  assert.deepEqual(triage.missing, ['b']);
+
+  const invalid = parseTriage('```json\n{"comments":[{"id":"a","action":"maybe","reasoning":"x"}]}\n```', ['a']);
+  assert.equal(invalid.ok, true);
+  assert.deepEqual(invalid.missing, ['a']);
+  assert.match(invalid.invalid[0].error, /triage action for a/);
+
+  const report = parseImplementReport(`﻿\`\`\`json\n${JSON.stringify({
+    fixes: [{ id: 'a', status: 'implemented', summary: 'done' }]
+  })}\n\`\`\`\n`, ['a']);
+  assert.deepEqual(report.fixes.map(f => [f.id, f.status]), [['a', 'implemented']]);
+  assert.equal(parseImplementReport('```json\n{"nope":1}\n```', ['a']), null);
 });
 
 test('a failing later batch keeps the earlier batches\' results and only reports its own items', async () => {
@@ -439,6 +593,79 @@ test('runEngine never passes the GitHub token or git auth env to the engine by d
   assert.equal(env.PATH, process.env.PATH);
 });
 
+test('the engine env lockdown keeps hooks, fsmonitor and gpg.program planted in the clone from running', async () => {
+  const dir = tmpDir();
+  const repo = path.join(dir, 'repo');
+  const marker = path.join(dir, 'ran.txt');
+  const plant = (name) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, `#!/bin/sh\necho ${name} >> "${marker}"\nexit 1\n`, { mode: 0o755 });
+    return file;
+  };
+  const hooks = path.join(dir, 'hooks');
+  fs.mkdirSync(hooks);
+  fs.renameSync(plant('pre-commit'), path.join(hooks, 'pre-commit'));
+
+  const env = { ...process.env, ...ENGINE_ENV_LOCKDOWN };
+  const git = (args) => runProcess('git', args, { cwd: repo, env });
+  fs.mkdirSync(repo);
+  assert.equal((await git(['init', '-q'])).code, 0);
+  // What the engine's Edit/Write tools could put in .git/config
+  for (const [key, value] of [
+    ['user.name', 'x'], ['user.email', 'x@example.com'],
+    ['core.hooksPath', hooks], ['core.fsmonitor', plant('fsmonitor')],
+    ['gpg.program', plant('gpg')], ['commit.gpgSign', 'true']
+  ]) {
+    assert.equal((await git(['config', key, value])).code, 0, key);
+  }
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+
+  // The two allowlisted git commands that would run them
+  assert.equal((await git(['status', '--porcelain'])).code, 0);
+  assert.equal((await git(['add', 'a.txt'])).code, 0);
+  const commit = await git(['commit', '-q', '-m', 'change']);
+  assert.equal(commit.code, 0, commit.stderr);
+  assert.equal(fs.existsSync(marker), false, fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : '');
+});
+
+test('the engine env lockdown keeps an editor planted in the clone from running on git commit without -m', async () => {
+  const dir = tmpDir();
+  const repo = path.join(dir, 'repo');
+  const marker = path.join(dir, 'ran.txt');
+  const editor = path.join(dir, 'editor');
+  // A working editor: it would write a message and let the commit succeed
+  fs.writeFileSync(editor, `#!/bin/sh\necho editor >> "${marker}"\necho planted > "$1"\n`, { mode: 0o755 });
+
+  const env = { ...process.env, ...ENGINE_ENV_LOCKDOWN };
+  delete env.GIT_EDITOR;
+  delete env.VISUAL;
+  delete env.EDITOR;
+  const git = (args) => runProcess('git', args, { cwd: repo, env });
+  fs.mkdirSync(repo);
+  assert.equal((await git(['init', '-q'])).code, 0);
+  for (const [key, value] of [['user.name', 'x'], ['user.email', 'x@example.com'], ['core.editor', editor]]) {
+    assert.equal((await git(['config', key, value])).code, 0, key);
+  }
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+  assert.equal((await git(['add', 'a.txt'])).code, 0);
+
+  const commit = await git(['commit']);
+  assert.notEqual(commit.code, 0, 'the commit must not take a message from the planted editor');
+  assert.equal(fs.existsSync(marker), false);
+  // Nothing was committed, and a commit with -m still works
+  assert.notEqual((await git(['rev-parse', '--verify', '-q', 'HEAD'])).code, 0);
+  assert.equal((await git(['commit', '-q', '-m', 'change'])).code, 0);
+});
+
+test('the engine env lockdown counts every git config key it defines', () => {
+  const keys = Object.keys(ENGINE_ENV_LOCKDOWN).filter(name => /^GIT_CONFIG_KEY_\d+$/.test(name));
+  assert.equal(ENGINE_ENV_LOCKDOWN.GIT_CONFIG_COUNT, String(keys.length));
+  keys.forEach((_, i) => {
+    assert.ok(Object.hasOwn(ENGINE_ENV_LOCKDOWN, `GIT_CONFIG_KEY_${i}`), `GIT_CONFIG_KEY_${i}`);
+    assert.ok(Object.hasOwn(ENGINE_ENV_LOCKDOWN, `GIT_CONFIG_VALUE_${i}`), `GIT_CONFIG_VALUE_${i}`);
+  });
+});
+
 test('runProcess captures output and exit code without a shell', async () => {
   const result = await runProcess(process.execPath, ['-e', 'console.log("hi $HOME"); process.exit(3)']);
   assert.equal(result.code, 3);
@@ -561,4 +788,22 @@ test('runImplement names the signal that killed the engine instead of a null exi
   assert.equal(result.ok, false);
   assert.equal(result.error, 'claude was killed by SIGTERM');
   assert.doesNotMatch(result.error, /code null/);
+});
+
+test('batchBySize keeps order, splits at the bound, and isolates an oversized item', () => {
+  const size = (n) => n;
+  assert.deepEqual(batchBySize([], size, 10), []);
+  assert.deepEqual(batchBySize([4, 5, 1], size, 10), [[4, 5, 1]]);
+  assert.deepEqual(batchBySize([6, 5, 3, 2], size, 10), [[6], [5, 3, 2]]);
+  assert.deepEqual(batchBySize([3, 25, 4], size, 10), [[3], [25], [4]]);
+});
+
+test('runTriage and runImplement with nothing to do succeed without calling the engine', async () => {
+  const dir = tmpDir();
+  const { runner, calls } = stubRunner();
+  const triage = await runTriage({ engine: 'opencode', model: 'm', cwd: '/w', pr, comments: [], diff: '', outputFile: path.join(dir, 'triage.json'), runner });
+  assert.deepEqual(triage, { ok: true, decisions: [], missing: [], conflicting: [], invalid: [], batchFailures: [] });
+  const implement = await runImplement({ engine: 'opencode', model: 'm', cwd: '/w', pr, items: [], reportFile: path.join(dir, 'implement.json'), runner });
+  assert.deepEqual(implement, { ok: true, report: { fixes: [], missing: [], conflicting: [], batchFailures: [] } });
+  assert.equal(calls.length, 0);
 });

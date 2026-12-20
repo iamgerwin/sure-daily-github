@@ -1,7 +1,8 @@
 import { createOctokit } from './octokit.js';
+import { fitIssueTitle, fitIssueBody } from './issue-limits.js';
 import logger from '../utils/logger.js';
 import randomizer from '../utils/randomizer.js';
-import stateManager from '../utils/state.js';
+import stateManager, { stripBom } from '../utils/state.js';
 import { getTemplateDateParts } from '../utils/template-date.js';
 import { DEFAULT_CONTENT_TEMPLATE } from '../config/loader.js';
 import fs from 'fs/promises';
@@ -10,10 +11,28 @@ import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Anchored to the project root (like StateManager) so it does not depend on cwd
-const DEFAULT_STATE_FILE = path.join(__dirname, '../../data/issue-state.json');
+const PROJECT_ROOT = path.join(__dirname, '../..');
+const DEFAULT_STATE_FILE = path.join(PROJECT_ROOT, 'data/issue-state.json');
+
+// A relative SDG_ISSUE_STATE_FILE is anchored to the project root too, so a
+// run started from another directory still sees today's issue counts and
+// pending intervals instead of starting a fresh file and creating them again.
+// Surrounding whitespace is ignored, and a blank value keeps the default.
+export function issueStateFilePath() {
+  const text = String(process.env.SDG_ISSUE_STATE_FILE ?? '').trim();
+  return text ? path.resolve(PROJECT_ROOT, text) : DEFAULT_STATE_FILE;
+}
 
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const isCount = (value) => Number.isInteger(value) && value >= 0;
+// ISO string for a stored instant, or null when it cannot be placed in time
+// (hand edit, or a number past the Date range): toISOString() and Intl would
+// throw a RangeError and fail the whole status report for one bad field
+const toIsoOrNull = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+};
 // The loader normalizes dailyTarget to { min, max }; a bare number is one value
 const targetBounds = (dailyTarget) => (typeof dailyTarget === 'object'
   ? dailyTarget
@@ -37,7 +56,7 @@ class AdvancedIssueHandler {
   constructor(token) {
     this.token = token;
     this.client = null;
-    this.stateFile = process.env.SDG_ISSUE_STATE_FILE || DEFAULT_STATE_FILE;
+    this.stateFile = issueStateFilePath();
     // Persists the round-robin cursor shared with the simple issue handler
     this.cursorStore = stateManager;
   }
@@ -60,7 +79,9 @@ class AdvancedIssueHandler {
   async loadState() {
     try {
       const data = await fs.readFile(this.stateFile, 'utf-8');
-      const parsed = JSON.parse(data);
+      // A hand-edited file saved with a byte order mark is still this state,
+      // not a corrupt one to reset (which would repeat today's issues)
+      const parsed = JSON.parse(stripBom(data));
       if (!isPlainObject(parsed)) throw new Error('issue state is not a JSON object');
       // An array would drop every repo entry on save (so the daily target is
       // never reached) and a string or number would crash the run
@@ -69,9 +90,18 @@ class AdvancedIssueHandler {
     } catch (error) {
       if (error.code !== 'ENOENT') {
         // Keep the unreadable file for inspection instead of silently discarding progress
-        const backup = `${this.stateFile}.corrupt-${Date.now()}`;
-        await fs.copyFile(this.stateFile, backup).catch(() => {});
-        logger.error('Failed to load issue state, starting fresh', { error: error.message, backup });
+        // A file that cannot be read (permissions, a directory) usually cannot
+        // be copied either; naming a backup that does not exist would hide that
+        // the next save replaces the only copy
+        try {
+          const backup = await this.backupCorruptState();
+          logger.error('Failed to load issue state, starting fresh', { error: error.message, backup });
+        } catch (copyError) {
+          logger.error('Failed to load issue state, starting fresh; the original could not be backed up and the next save replaces it', {
+            error: error.message,
+            backupError: copyError.message
+          });
+        }
       }
       // Initialize default state
       return {
@@ -79,6 +109,27 @@ class AdvancedIssueHandler {
         repositories: {}
       };
     }
+  }
+
+  // Copies the unreadable state file to `<file>.corrupt-<time>` and returns that
+  // path. `status` and dry runs never save, so the corrupt file stays in place
+  // and every later load would add another identical copy (a scheduler left in
+  // dry-run mode, every tick): an existing backup with the same bytes is reused.
+  // Throws when the copy fails so the caller does not name a missing backup.
+  async backupCorruptState() {
+    const dir = path.dirname(this.stateFile);
+    const prefix = `${path.basename(this.stateFile)}.corrupt-`;
+    const raw = await fs.readFile(this.stateFile).catch(() => null);
+    if (raw) {
+      const names = (await fs.readdir(dir).catch(() => [])).filter(name => name.startsWith(prefix)).sort();
+      for (const name of names) {
+        const existing = await fs.readFile(path.join(dir, name)).catch(() => null);
+        if (existing && existing.equals(raw)) return path.join(dir, name);
+      }
+    }
+    const backup = `${this.stateFile}.corrupt-${Date.now()}`;
+    await fs.copyFile(this.stateFile, backup);
+    return backup;
   }
 
   // Throws on failure: if progress cannot be persisted, creating more issues
@@ -111,7 +162,9 @@ class AdvancedIssueHandler {
     const existing = Object.keys(state.repositories)
       .find(k => k.toLowerCase() === lower && isPlainObject(state.repositories[k]));
     if (existing) return existing;
-    return state.repositories[repo.repo] ? repo.repo : key;
+    // Legacy name-only entries must belong to the loaded state: names such as
+    // "__proto__" otherwise alias Object.prototype and receive counter updates.
+    return Object.hasOwn(state.repositories, repo.repo) ? repo.repo : key;
   }
 
   // Moves a differently keyed entry (other casing, or legacy name-only) to the configured key
@@ -189,18 +242,23 @@ class AdvancedIssueHandler {
     return Number.isInteger(target) && sameRange && target >= min && target <= max;
   }
 
-  // The time the repository's next issue may be created, as the run applies it.
-  // A wait is drawn from intervalMinutes, so it never legitimately reaches past
+  // The time status reports for the repository's next issue. A wait is drawn
+  // from intervalMinutes, so it never legitimately reaches past
   // now + intervalMinutes.max; a stored time beyond that (the system clock was
-  // stepped back, a hand edit, or max was lowered since) is cut to that bound,
-  // which still spaces the next issue out instead of holding the repository
-  // back for as long as the stored time says. Without intervalMinutes the stored
-  // time is kept as is.
+  // stepped back, a hand edit, or max was lowered since) is shown at that bound,
+  // as the next run caps it. Without intervalMinutes the stored time is shown
+  // as is.
   effectiveNextIssueTime(repoState, repo, now = Date.now()) {
     const next = repoState?.nextIssueTime;
     if (!Number.isFinite(next) || !repo?.intervalMinutes) return next;
-    const maxWaitMs = (repo.intervalMinutes.max || 180) * 60 * 1000;
-    return Math.min(next, now + maxWaitMs);
+    return Math.min(next, now + this.longestIntervalMs(repo));
+  }
+
+  // The longest wait between issues the repository's intervalMinutes allows,
+  // with the same default as the roll after each issue; 0 without an interval
+  longestIntervalMs(repo) {
+    if (!repo.intervalMinutes) return 0;
+    return (repo.intervalMinutes.max || 180) * 60 * 1000;
   }
 
   getRandomElement(array) {
@@ -229,6 +287,7 @@ class AdvancedIssueHandler {
 
     // Replace placeholders
     const replacements = {
+      owner: repo.owner,
       repo: repo.repo,
       timestamp,
       randomBugTitle: pick(randomization.bugTitles, 'General bug'),
@@ -268,8 +327,10 @@ class AdvancedIssueHandler {
     // placeholders are left as written.
     const fill = text => text.replace(/\$\{(\w+)\}/g, (match, key) =>
       Object.hasOwn(replacements, key) ? String(replacements[key]) : match);
-    title = fill(title);
-    body = fill(body);
+    // Capped after filling: a long configured title or randomization title
+    // list entry would otherwise be rejected by GitHub on every run
+    title = fitIssueTitle(fill(title));
+    body = fitIssueBody(fill(body));
     
     return {
       title,
@@ -278,21 +339,26 @@ class AdvancedIssueHandler {
     };
   }
 
-  async processRepositories(repositories, contentTemplate, dryRun, fullConfig) {
+  // One clock reading (`at`) decides the daily reset, the interval waits, the
+  // recorded issue times and the ${date}/${time}/${timestamp} of every issue
+  // in the run. Reading the clock again when an issue is rendered (after API
+  // calls and the pause between repositories) could date a run started at
+  // 23:59 on the next day while its count stays in the day the run reset to.
+  async processRepositories(repositories, contentTemplate, dryRun, fullConfig, at = new Date()) {
     const state = await this.loadState();
     const timezone = fullConfig.general?.timezone || 'UTC';
-    
+
     // Check if we need to reset daily counters
-    if (this.shouldResetDaily(state, timezone)) {
+    if (this.shouldResetDaily(state, timezone, at)) {
       logger.info('Performing daily reset', { timezone });
-      state.lastDailyReset = new Date().toISOString();
+      state.lastDailyReset = at.toISOString();
       state.repositories = this.resetRepositories(state.repositories);
     }
-    
+
     // Results use the same { owner, repo } shape as the other handlers so the
     // CLI failure summary can name the repository
     const results = [];
-    const now = Date.now();
+    const now = at.getTime();
     const ready = [];
 
     for (const repo of repositories) {
@@ -339,16 +405,23 @@ class AdvancedIssueHandler {
         continue;
       }
       
-      // Check if enough time has passed since last issue. A wait cut to the
-      // configured maximum is saved, so it ends at that bound on later runs too.
-      const nextIssueTime = this.effectiveNextIssueTime(repoState, repo, now);
-      if (nextIssueTime !== repoState.nextIssueTime) {
-        logger.warn(`Stored next issue time for ${repo.repo} is past the longest configured interval, shortening the wait`, {
+      // A stored wait longer than the configured interval allows from now was
+      // written while the clock ran ahead, or before intervalMinutes was
+      // shortened or removed; honored as is, it would hold the repository back
+      // for that whole stale wait (possibly for good). Capped here and saved
+      // with the rest of the state, so the cap does not move with each run.
+      const longestWaitMs = this.longestIntervalMs(repo);
+      if (typeof repoState.nextIssueTime === 'number' && repoState.nextIssueTime > now + longestWaitMs) {
+        const capped = longestWaitMs > 0 ? now + longestWaitMs : null;
+        logger.warn('Next issue time is further ahead than intervalMinutes allows, capping it', {
+          repo: `${repo.owner}/${repo.repo}`,
           stored: new Date(repoState.nextIssueTime).toISOString(),
-          next: new Date(nextIssueTime).toISOString()
+          capped: capped === null ? null : new Date(capped).toISOString()
         });
-        repoState.nextIssueTime = nextIssueTime;
+        repoState.nextIssueTime = capped;
       }
+
+      // Check if enough time has passed since last issue
       if (repoState.nextIssueTime && now < repoState.nextIssueTime) {
         // Rounded up: a wait under half a minute would otherwise read as
         // "0 minutes remaining" while the repository is still held back
@@ -395,7 +468,7 @@ class AdvancedIssueHandler {
 
       try {
         // Generate issue content
-        const issueContent = this.generateIssueContent(repo, fullConfig);
+        const issueContent = this.generateIssueContent(repo, fullConfig, at);
         
         if (dryRun) {
           logger.info('DRY RUN: Would create issue', {
@@ -526,7 +599,7 @@ class AdvancedIssueHandler {
         : pending;
       // An elapsed interval no longer holds the repo back (processRepositories
       // only waits while now < nextIssueTime), so it must not read as a future time
-      const waiting = nextIssueTime && now < nextIssueTime;
+      const nextIssueAt = nextIssueTime && now < nextIssueTime ? toIsoOrNull(nextIssueTime) : null;
       // A target rolled for a dailyTarget that has since been edited is
       // replaced by the next run, so it is not the target that run works to
       const targetApplies = !repo.dailyTarget || this.keepsTodayTarget(todayState, repo.dailyTarget);
@@ -534,14 +607,16 @@ class AdvancedIssueHandler {
         repo: `${repo.owner}/${repo.repo}`,
         issuesCreatedToday: todayState.issuesCreatedToday || 0,
         todayTarget: (targetApplies && todayState.todayTarget) || 'Not set',
-        lastIssueTime: repoState.lastIssueTime ? new Date(repoState.lastIssueTime).toISOString() : 'Never',
-        nextIssueTime: waiting ? new Date(nextIssueTime).toISOString() : 'Any time'
+        lastIssueTime: toIsoOrNull(repoState.lastIssueTime) || 'Never',
+        nextIssueTime: nextIssueAt || 'Any time'
       });
     }
     
     // The CLI renders these instants in the configured timezone, not the host's
+    // An unparseable reset time is treated as no reset (shouldResetDaily does
+    // the same), so the CLI omits the line instead of failing after the table
     return {
-      lastDailyReset: state.lastDailyReset,
+      lastDailyReset: toIsoOrNull(state.lastDailyReset),
       timezone,
       repositories: statuses
     };

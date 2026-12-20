@@ -13,6 +13,8 @@ schedule:
   timezone: "Asia/Manila" # Your timezone
 ```
 
+`cron` takes the standard 5 fields (minute, hour, day of month, month, day of week). A 6-field expression is also accepted, with a leading seconds field, but that field must be a single number (e.g. `30 */15 * * * *`): every execution makes GitHub API calls, so `validate` and `start` reject a seconds field such as `*` or `*/10` that would run several times a minute. More than 6 fields is rejected too, since the scheduler would silently ignore the extra fields (a trailing year included).
+
 ## Common Interval Patterns
 
 ### Minutes
@@ -30,7 +32,7 @@ schedule:
 |-----------------|-------------|----------|
 | `0 * * * *` | Every hour (on the hour) | Hourly updates |
 | `0 */2 * * *` | Every 2 hours | Regular activity |
-| `0 */6 * * *` | Every 6 hours (default) | Balanced frequency |
+| `0 */6 * * *` | Every 6 hours (the example config's value) | Balanced frequency |
 | `0 */12 * * *` | Every 12 hours | Twice daily |
 
 ### Daily
@@ -242,7 +244,11 @@ node src/cli.js status
 
 1. **Check daily target:**
    - Ensure `dailyTarget` is not already met
-   - View current state: `cat data/state.json`
+   - View today's target and count for every repository:
+     ```bash
+     node src/cli.js status
+     ```
+     It reads whichever state file the current mode uses and needs no `GITHUB_TOKEN`. Commit mode and simple issue mode count in `data/state.json`; issue mode with a `dailyTarget` range or `intervalMinutes` (the advanced issue handler) counts in `data/issue-state.json`, and its table also shows when the next issue is due. `SDG_STATE_FILE` and `SDG_ISSUE_STATE_FILE` move these files (see [STATE.md](STATE.md#overriding-state-path)).
 
 2. **Verify repository config:**
    - Each repo can have its own `dailyTarget`
@@ -255,19 +261,21 @@ node src/cli.js status
 
 ### Timezone Issues
 
-1. **List available timezones:**
+1. **Check the configured timezones:**
    ```bash
-   ls /usr/share/zoneinfo/
+   node src/cli.js validate
    ```
+   `general.timezone` and `schedule.timezone` are checked against the timezone data built into Node.js, not the system's `/usr/share/zoneinfo`, so a name that exists there can still be rejected (for example `posix/Asia/Manila`, `right/UTC` or `localtime`). An unknown name is reported as `general.timezone is not a valid IANA timezone: <name>` (or `schedule.timezone ...`).
 
-2. **Test timezone:**
+2. **Test a timezone name with Node.js:**
    ```bash
-   TZ=Asia/Manila date
+   node -e 'console.log(new Date().toLocaleString("en-US", { timeZone: "Asia/Manila" }))'
    ```
+   This prints the current time in that timezone, or throws `RangeError: Invalid time zone specified` for a name the scheduler would reject. `TZ=Asia/Manila date` only tests the system's timezone files.
 
 3. **Verify in logs:**
    - Scheduler logs show timezone on startup
-   - Check: `[INFO] Scheduler started {"timezone":"Asia/Manila"}`
+   - Check: `[INFO] Scheduler started {"cron":"*/3 * * * *","timezone":"Asia/Manila","maxExecutionMinutes":"off"}`
 
 ## Best Practices
 
@@ -278,8 +286,7 @@ node src/cli.js status
    - Avoid intervals < 1 hour on VPS
 
 2. **Resource Management:**
-   - Longer intervals = less API calls
-   - Prevents hitting GitHub rate limits
+   - Longer intervals = fewer runs, each of which authenticates once (see [Rate Limits](#rate-limits))
    - Reduces VPS load
 
 3. **Monitoring:**
@@ -301,20 +308,23 @@ node src/cli.js status
 
 ## Rate Limits
 
-### GitHub API Limits
+### GitHub API Usage per Execution
 
-- **Authenticated**: 5,000 requests/hour
-- **Per repo**: ~10 requests per execution
-- **Safe intervals**:
-  - Every 15 min = ~40 repos max
-  - Every hour = ~166 repos max
-  - Every 6 hours = ~1,000 repos max
+Progress is counted in the local state files, so a repository that has met its daily target (or, in advanced issue mode, is still waiting for its interval) costs no request at all. What an execution sends:
+
+- **1 request per execution** to authenticate the token (`GET /user`), even when every target is already met
+- **2 requests per commit** in commit mode: one to look up the file, one to write it
+- **1 request per issue** in issue mode
+- Retries: a failed request is retried up to `GITHUB_REQUEST_RETRIES` times (default `2`); see [Rate Limit Issues](../README.md#rate-limit-issues)
+
+The daily request total is therefore about the number of scheduled runs plus the sum of each repository's daily target (doubled in commit mode), whatever the interval. For example, 50 repositories with a `dailyTarget` of 5 in commit mode on a `*/15` schedule send about 96 + 500 = 596 requests a day, far below the 5,000 requests an hour an authenticated token gets.
+
+The opt-in babysit scan (`babysit.enabled`) runs after each execution and makes its own requests; see [BABYSIT.md](./BABYSIT.md).
 
 ### Recommendations
 
-- **1-5 repos**: Any interval works
-- **5-20 repos**: Use hourly or longer
-- **20+ repos**: Use 6-hour intervals or daily
+- The interval mostly decides when in the day the targets are met, not how many requests are made: commit mode makes one commit per repository per run and simple issue mode can create several issues for a repository in one run, up to its daily cap (advanced issue mode spaces them by `intervalMinutes`), and once a target is met, later runs that day only authenticate
+- Every commit and issue is a content-creating request, which GitHub also limits separately (secondary rate limits, at most about 80 a minute and 500 an hour). The handlers pause 1 second between repositories and 2 seconds between issues for the same repository, so this only matters when hundreds of commits or issues are due at once: lower `dailyTarget` or set `repositorySelection.maxPerExecution` to spread them over more runs
 
 ## Examples in Production
 

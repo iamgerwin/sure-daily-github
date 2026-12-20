@@ -92,6 +92,17 @@ test('clearConditionText names the allowlisted condition, else a human', () => {
   }
 });
 
+test('head-based clearing conditions promise only a new head, which is all they check', () => {
+  // A base branch push leaves the head where it was: the escalation must stay,
+  // so the text a human reads must not promise that a base move clears it
+  const baseMoved = pr({ headRefOid: OLD_SHA, baseRefName: 'release' });
+  for (const reason of ['attempts', 'uncertain', 'scorecard']) {
+    assert.equal(clearConditionMet(escalation({ reason }), baseMoved), false, reason);
+    assert.equal(clearConditionText(reason), 'a new commit is pushed', reason);
+    assert.doesNotMatch(clearConditionText(reason), /base/, reason);
+  }
+});
+
 test('canAutoClear refuses inactive escalations and reasons only a human may clear', () => {
   assert.equal(canAutoClear(escalation(), pr(), NOW), true);
   assert.equal(canAutoClear(escalation({ active: false }), pr(), NOW), false);
@@ -180,7 +191,7 @@ test('targetLifecycle moves a conflicted pull request to sdg:conflict', () => {
   for (const conflict of [{ mergeable: 'CONFLICTING' }, { mergeStateStatus: 'DIRTY' }]) {
     const target = targetLifecycle(pr({ labels: ['sdg:waiting'], ...conflict }));
     assert.equal(target.label, 'sdg:conflict', JSON.stringify(conflict));
-    assert.match(target.why, /`master`/);
+    assert.equal(target.why, 'merge conflicts with the base branch');
   }
 });
 
@@ -203,6 +214,12 @@ test('targetLifecycle moves a cleared conflict to sdg:waiting and names what it 
   assert.equal(cleared({ reviewThreads: [thread(false)] }).next, '1 unresolved review thread');
   assert.equal(cleared({ reviewThreads: [thread(false), thread(false), thread(true)] }).next, '2 unresolved review threads');
   assert.match(cleared({ reviewThreads: [thread(true)] }).next, /merge policy/);
+  // Threads past the ones read may be unresolved, so the merge policy is not all it waits for
+  assert.equal(cleared({ reviewThreads: [thread(true), thread(false)], reviewThreadsUnread: 12 }).next,
+    '1 unresolved review thread in the first 2; 12 more could not be read');
+  assert.equal(cleared({ reviewThreads: [thread(true)], reviewThreadsUnread: 1 }).next,
+    '0 unresolved review threads in the first 1; 1 more could not be read');
+  assert.equal(cleared({ reviewThreads: [thread(false)], reviewThreadsUnread: 0 }).next, '1 unresolved review thread');
 });
 
 test('targetLifecycle keeps the fixing and ready labels and defaults to sdg:waiting', () => {
