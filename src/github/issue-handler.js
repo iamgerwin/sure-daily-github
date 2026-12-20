@@ -1,4 +1,5 @@
 import GitHubClient, { authFailureMessage } from './client.js';
+import { fitIssueTitle, fitIssueBody } from './issue-limits.js';
 import state from '../utils/state.js';
 import logger from '../utils/logger.js';
 import randomizer from '../utils/randomizer.js';
@@ -26,8 +27,9 @@ class IssueHandler {
     return result;
   }
 
-  // ${repo} is filled when the repository name is given, as in advanced issue mode
-  generateIssueContent(template, timezone = 'UTC', now = new Date(), repo = null) {
+  // ${repo} and ${owner} are filled when the repository name and owner are
+  // given, as in advanced issue mode
+  generateIssueContent(template, timezone = 'UTC', now = new Date(), repo = null, owner = null) {
     const { date, time, timestamp } = getTemplateDateParts(timezone, now);
 
     const title = template.title || `Daily Update - ${date}`;
@@ -38,10 +40,11 @@ class IssueHandler {
         .replace(/\$\{date\}/g, date)
         .replace(/\$\{time\}/g, time)
         .replace(/\$\{timestamp\}/g, timestamp);
-      return repo ? rendered.replace(/\$\{repo\}/g, repo) : rendered;
+      const withRepo = repo ? rendered.replace(/\$\{repo\}/g, () => repo) : rendered;
+      return owner ? withRepo.replace(/\$\{owner\}/g, () => owner) : withRepo;
     };
 
-    return { title: fill(title), body: fill(body) };
+    return { title: fitIssueTitle(fill(title)), body: fitIssueBody(fill(body)) };
   }
 
   async createIssue(owner, repo, title, body, labels = []) {
@@ -129,7 +132,7 @@ class IssueHandler {
       }
 
       // Generate issue content
-      const { title, body } = this.generateIssueContent(contentTemplate, timezone, now, repo);
+      const { title, body } = this.generateIssueContent(contentTemplate, timezone, now, repo, owner);
       // Each label once, as in advanced issue mode: GitHub label names are
       // case-insensitive, so ["bug", "Bug"] or a repeated name is one label
       const labels = uniqueLabels(repoConfig.labels || ['automated']);
@@ -245,21 +248,25 @@ class IssueHandler {
         continue;
       }
 
-      // Determine how many issues to create for this repo
-      let issueCount = 1;
-
-      if (randomizationConfig?.enabled) {
-        // Use randomization config
+      // Create what today's rolled target still allows (within the hourly and
+      // weekly caps). Rolling a second, per-run count from the same range and
+      // stopping at the lower of the two skewed a once-a-day schedule toward
+      // the range's min and left the day short of the target status reports.
+      const remaining = this.remainingIssues(repo, config);
+      let issueCount;
+      if (Number.isFinite(remaining)) {
+        issueCount = remaining;
+      } else if (randomizationConfig?.enabled) {
+        // No cap applies at all: fall back to a roll from the configured range
         issueCount = randomizer.getRandomCountWithTimeVariation(randomizationConfig, 'daily');
-        logger.info('Using randomized issue count', {
-          owner: repo.owner,
-          repo: repo.repo,
-          count: issueCount
-        });
       } else {
-        // Use repo's dailyTarget range
         issueCount = randomizer.getRandomCount(repo.dailyTarget);
       }
+      logger.info('Issues to create this run', {
+        owner: repo.owner,
+        repo: repo.repo,
+        count: issueCount
+      });
 
       // Create issues for this repository
       if (issueCount > 1) {
@@ -319,7 +326,9 @@ class IssueHandler {
         today: counts.daily,
         total: repoState.totals?.issues ?? 0,
         lastCommit: repoState.lastCommitDate,
-        needsCommit: counts.daily < limits.dailyMax
+        // The hourly cap only pauses run until the next hour, so it does not
+        // settle the day; a reached weekly cap skips the repo until next week
+        needsCommit: counts.daily < limits.dailyMax && counts.weekly < limits.weeklyMax
       };
     });
   }

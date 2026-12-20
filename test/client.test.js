@@ -3,70 +3,7 @@ import assert from 'node:assert/strict';
 
 const { default: GitHubClient, normalizeRepoPath } = await import('../src/github/client.js');
 
-test('getRateLimit reports core limits and converts reset seconds to a Date', async () => {
-  const client = new GitHubClient('ghp_test');
-  let calls = 0;
-  client.octokit = {
-    rest: {
-      rateLimit: {
-        get: async () => {
-          calls++;
-          return {
-            data: {
-              resources: {
-                core: { limit: 5000, remaining: 0, reset: 1796601600 },
-                graphql: { limit: 5000, remaining: 4200, reset: 1796605200 }
-              }
-            }
-          };
-        }
-      }
-    }
-  };
-
-  const result = await client.getRateLimit();
-
-  assert.equal(calls, 1);
-  assert.deepEqual(result, {
-    core: { limit: 5000, remaining: 0, reset: new Date(1796601600000) }
-  });
-  assert.ok(result.core.reset instanceof Date);
-});
-
-for (const message of ['Bad credentials', 'API rate limit exceeded', 'connect ETIMEDOUT']) {
-  test(`getRateLimit reports ${message} and recovers on the next request`, async () => {
-    const client = new GitHubClient('ghp_test');
-    let calls = 0;
-    client.octokit = {
-      rest: {
-        rateLimit: {
-          get: async () => {
-            calls++;
-            if (calls === 2) throw new Error(message);
-            return {
-              data: {
-                resources: {
-                  core: { limit: 5000, remaining: 5000 - calls, reset: 1796601600 + calls }
-                }
-              }
-            };
-          }
-        }
-      }
-    };
-
-    assert.deepEqual(await client.getRateLimit(), {
-      core: { limit: 5000, remaining: 4999, reset: new Date(1796601601000) }
-    });
-    assert.deepEqual(await client.getRateLimit(), { error: message });
-    assert.deepEqual(await client.getRateLimit(), {
-      core: { limit: 5000, remaining: 4997, reset: new Date(1796601603000) }
-    });
-    assert.equal(calls, 3);
-  });
-}
-
-function stubClient({ getContent } = {}) {
+function stubClient({ getContent, put } = {}) {
   const client = new GitHubClient('ghp_test');
   const calls = { getContent: [], put: [] };
   client.octokit = {
@@ -81,6 +18,7 @@ function stubClient({ getContent } = {}) {
         },
         createOrUpdateFileContents: async (params) => {
           calls.put.push(params);
+          if (put) return put(params);
           return { data: { commit: { sha: 'abc123' } } };
         }
       }
@@ -174,6 +112,57 @@ test('createOrUpdateFile passes the existing sha for updates', async () => {
   assert.equal(calls.put[0].sha, 'old');
 });
 
+for (const { status, message, exists } of [
+  { status: 403, message: 'Resource not accessible by integration', exists: false },
+  { status: 409, message: 'File SHA does not match', exists: true },
+  { status: 422, message: 'Validation Failed', exists: true }
+]) {
+  test(`createOrUpdateFile reports a ${status} write failure and refreshes the lookup on recovery`, async () => {
+    let lookups = 0;
+    const { client, calls } = stubClient({
+      getContent: async () => {
+        lookups++;
+        if (!exists) {
+          throw Object.assign(new Error('Not Found'), { status: 404 });
+        }
+        return { data: { type: 'file', sha: lookups === 1 ? 'old-sha' : 'fresh-sha' } };
+      }
+    });
+    const committed = { commit: { sha: 'new-commit' }, content: { sha: 'new-file-sha' } };
+    client.octokit.rest.repos.createOrUpdateFileContents = async (params) => {
+      calls.put.push(params);
+      if (calls.put.length === 1) {
+        throw Object.assign(new Error(message), { status });
+      }
+      return { data: committed };
+    };
+
+    const write = () => client.createOrUpdateFile(
+      'me', 'demo', '/notes//today.md', 'Daily update ✓\n', 'docs: daily update', 'updates'
+    );
+    assert.deepEqual(await write(), { success: false, error: message });
+    assert.equal(calls.getContent.length, 1);
+    assert.equal(calls.put.length, 1, 'a rejected write is not retried inside the client');
+
+    assert.deepEqual(await write(), { success: true, data: committed });
+    assert.equal(lookups, 2, 'the next call must read the current file instead of reusing its SHA');
+    assert.deepEqual(calls.getContent, [
+      { owner: 'me', repo: 'demo', path: 'notes/today.md', ref: 'updates' },
+      { owner: 'me', repo: 'demo', path: 'notes/today.md', ref: 'updates' }
+    ]);
+    const expected = {
+      owner: 'me', repo: 'demo', path: 'notes/today.md',
+      message: 'docs: daily update',
+      content: Buffer.from('Daily update ✓\n').toString('base64'),
+      branch: 'updates'
+    };
+    assert.deepEqual(calls.put, [
+      { ...expected, ...(exists ? { sha: 'old-sha' } : {}) },
+      { ...expected, ...(exists ? { sha: 'fresh-sha' } : {}) }
+    ]);
+  });
+}
+
 test('createOrUpdateFile fails without calling the API for an invalid path', async () => {
   const { client, calls } = stubClient();
   const result = await client.createOrUpdateFile('me', 'demo', '../escape.md', 'hi', 'docs: update');
@@ -255,6 +244,83 @@ test('createOrUpdateFile targets the configured branch for both lookup and write
   assert.equal(calls.put[0].branch, 'master');
 });
 
+for (const existing of [false, true]) {
+  test(`createOrUpdateFile preserves UTF-8 content and metadata when ${existing ? 'updating' : 'creating'} a file`, async () => {
+    const { client, calls } = stubClient(existing
+      ? { getContent: async () => ({ data: { type: 'file', sha: 'previous-sha' } }) }
+      : {});
+    const content = '# Daily update\nCafé — 東京 🚀\n\nEmbedded \0 byte\n';
+    const message = 'docs: record today’s progress 🚀';
+
+    const result = await client.createOrUpdateFile('me', 'demo', 'notes/today.md', content, message, 'updates');
+
+    assert.deepEqual(result, { success: true, data: { commit: { sha: 'abc123' } } });
+    assert.deepEqual(calls.getContent, [{ owner: 'me', repo: 'demo', path: 'notes/today.md', ref: 'updates' }]);
+    assert.deepEqual(calls.put, [{
+      owner: 'me', repo: 'demo', path: 'notes/today.md', message,
+      content: Buffer.from(content, 'utf8').toString('base64'),
+      branch: 'updates',
+      ...(existing ? { sha: 'previous-sha' } : {})
+    }]);
+    assert.equal(Buffer.from(calls.put[0].content, 'base64').toString('utf8'), content);
+  });
+}
+
+test('createOrUpdateFile sends empty content when clearing an existing file', async () => {
+  const { client, calls } = stubClient({
+    getContent: async () => ({ data: { type: 'file', sha: 'previous-sha' } })
+  });
+
+  const result = await client.createOrUpdateFile('me', 'demo', 'notes/today.md', '', 'docs: clear notes');
+
+  assert.equal(result.success, true);
+  assert.equal(calls.put.length, 1);
+  assert.equal(calls.put[0].content, '');
+  assert.equal(calls.put[0].sha, 'previous-sha');
+});
+
+test('createOrUpdateFile reports rejected writes without a fallback create', async (t) => {
+  for (const [status, message] of [
+    [403, 'Resource not accessible by integration'],
+    [409, 'File SHA does not match'],
+    [422, 'Validation Failed']
+  ]) {
+    await t.test(`HTTP ${status}`, async () => {
+      const { client, calls } = stubClient({
+        getContent: async () => ({ data: { type: 'file', sha: 'previous-sha' } }),
+        put: async () => { throw apiError(message, status); }
+      });
+
+      const result = await client.createOrUpdateFile('me', 'demo', 'notes/today.md', 'new content', 'docs: update');
+
+      assert.deepEqual(result, { success: false, error: message });
+      assert.equal(calls.getContent.length, 1);
+      assert.equal(calls.put.length, 1);
+      assert.equal(calls.put[0].sha, 'previous-sha');
+    });
+  }
+});
+
+test('createOrUpdateFile reads a fresh SHA on the next call after a failed write', async () => {
+  let version = 0;
+  const { client, calls } = stubClient({
+    getContent: async () => ({ data: { type: 'file', sha: `version-${++version}` } }),
+    put: async () => {
+      if (version === 1) throw apiError('File SHA does not match', 409);
+      return { data: { commit: { sha: 'recovered' } } };
+    }
+  });
+
+  const failed = await client.createOrUpdateFile('me', 'demo', 'notes/today.md', 'first', 'docs: update');
+  const recovered = await client.createOrUpdateFile('me', 'demo', 'notes/today.md', 'second', 'docs: update');
+
+  assert.deepEqual(failed, { success: false, error: 'File SHA does not match' });
+  assert.deepEqual(recovered, { success: true, data: { commit: { sha: 'recovered' } } });
+  assert.equal(calls.getContent.length, 2);
+  assert.deepEqual(calls.put.map(params => params.sha), ['version-1', 'version-2']);
+  assert.equal(Buffer.from(calls.put[1].content, 'base64').toString('utf8'), 'second');
+});
+
 test('listOpenPullRequests follows GraphQL pagination', async () => {
   const client = new GitHubClient('ghp_test');
   const calls = [];
@@ -286,6 +352,67 @@ test('listOpenPullRequests reports API failures', async () => {
   const result = await client.listOpenPullRequests('me', 'missing');
 
   assert.deepEqual(result, { success: false, error: 'Could not resolve to a Repository' });
+});
+
+test('listOpenPullRequests discards partial results on a later-page failure and starts the next scan fresh', async () => {
+  const client = new GitHubClient('ghp_test');
+  const calls = [];
+  let failSecondPage = true;
+  client.octokit = {
+    graphql: async (query, variables) => {
+      calls.push(variables);
+      if (variables.cursor === 'c1' && failSecondPage) {
+        throw apiError('Service Unavailable', 503);
+      }
+      const page = variables.cursor === null
+        ? { nodes: [{ number: 1 }], pageInfo: { hasNextPage: true, endCursor: 'c1' } }
+        : { nodes: [{ number: 2 }], pageInfo: { hasNextPage: false, endCursor: 'c2' } };
+      return { repository: { pullRequests: page } };
+    }
+  };
+
+  const failed = await client.listOpenPullRequests('me', 'demo');
+
+  // A partial listing must not look like a successful, complete scan.
+  assert.deepEqual(failed, { success: false, error: 'Service Unavailable' });
+  assert.deepEqual(calls, [
+    { owner: 'me', repo: 'demo', cursor: null },
+    { owner: 'me', repo: 'demo', cursor: 'c1' }
+  ]);
+
+  failSecondPage = false;
+  const recovered = await client.listOpenPullRequests('me', 'demo');
+
+  // Neither the failed cursor nor the first scan's nodes survive a new call.
+  assert.deepEqual(recovered, { success: true, data: [{ number: 1 }, { number: 2 }] });
+  assert.deepEqual(calls.slice(2), [
+    { owner: 'me', repo: 'demo', cursor: null },
+    { owner: 'me', repo: 'demo', cursor: 'c1' }
+  ]);
+});
+
+test('listOpenPullRequests completes an empty terminal page without checking the next-page budget', async () => {
+  const client = new GitHubClient('ghp_test');
+  const calls = [];
+  let budgetChecks = 0;
+  client.octokit = {
+    graphql: async (query, variables) => {
+      calls.push(variables);
+      return {
+        repository: {
+          pullRequests: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } }
+        }
+      };
+    }
+  };
+
+  const result = await client.listOpenPullRequests('me', 'empty', {
+    shouldContinue: () => { budgetChecks++; return false; }
+  });
+
+  assert.deepEqual(result, { success: true, data: [] });
+  assert.deepEqual(calls, [{ owner: 'me', repo: 'empty', cursor: null }]);
+  assert.equal(budgetChecks, 0);
 });
 
 test('listOpenPullRequests stops before the next page when shouldContinue is false', async () => {
@@ -338,6 +465,61 @@ test('validate() reports the API error that authFailureMessage passes on', async
   assert.equal(result.success, false);
   assert.equal(result.error, 'Bad credentials');
 });
+
+test('validate() checks the current identity on every call rather than caching a successful response', async () => {
+  const client = new GitHubClient('ghp_test');
+  const identities = [
+    { login: 'first-user', id: 42, name: 'Ignored profile field' },
+    { login: 'second-user', id: 77, name: 'Another profile' }
+  ];
+  let calls = 0;
+  client.octokit = {
+    rest: {
+      users: {
+        getAuthenticated: async () => ({ data: identities[calls++] })
+      }
+    }
+  };
+
+  assert.equal(client.authenticated, false);
+  assert.deepEqual(await client.validate(), { success: true, user: 'first-user', id: 42 });
+  assert.equal(client.authenticated, true);
+  assert.deepEqual(await client.validate(), { success: true, user: 'second-user', id: 77 });
+  assert.equal(calls, 2);
+});
+
+for (const [message, status] of [
+  ['Bad credentials', 401],
+  ['API rate limit exceeded', 403],
+  ['connect ETIMEDOUT', undefined]
+]) {
+  test(`validate() reports ${message} and recovers without replacing the client`, async () => {
+    const client = new GitHubClient('ghp_test');
+    let calls = 0;
+    client.octokit = {
+      rest: {
+        users: {
+          getAuthenticated: async () => {
+            calls++;
+            if (calls === 1 || calls === 3) {
+              throw Object.assign(new Error(message), { status });
+            }
+            return { data: { login: 'octo', id: 42 } };
+          }
+        }
+      }
+    };
+
+    assert.deepEqual(await client.validate(), { success: false, error: message });
+    assert.equal(client.authenticated, false);
+    assert.deepEqual(await client.validate(), { success: true, user: 'octo', id: 42 });
+    assert.equal(client.authenticated, true);
+    // A previous success must not hide a later authentication or transport error.
+    assert.deepEqual(await client.validate(), { success: false, error: message });
+    assert.deepEqual(await client.validate(), { success: true, user: 'octo', id: 42 });
+    assert.equal(calls, 4);
+  });
+}
 
 function apiError(message, status) {
   const error = new Error(message);
@@ -455,4 +637,25 @@ test('createIssueComment posts to the pull request conversation by issue_number'
   const failed = await failing.client.createIssueComment('me', 'demo', 7, 'Summary');
   assert.equal(failed.success, false);
   assert.equal(failed.status, 403);
+});
+
+// An uncalled wrapper drifts from the rest of the client unnoticed: the removed
+// getDefaultBranch silently answered "main" when the repository lookup failed,
+// although commits rely on the contents API resolving the real default branch
+test('every GitHubClient method is called somewhere in src/', async () => {
+  const fs = await import('fs');
+  const path = await import('path');
+  const { fileURLToPath } = await import('url');
+  const srcDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src');
+  const listFiles = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return listFiles(full);
+    return entry.name.endsWith('.js') ? [full] : [];
+  });
+  const source = listFiles(srcDir).map(file => fs.readFileSync(file, 'utf8')).join('\n');
+
+  const methods = Object.getOwnPropertyNames(GitHubClient.prototype).filter(name => name !== 'constructor');
+  assert.ok(methods.length > 0);
+  const uncalled = methods.filter(name => !new RegExp(`\\.${name}\\(`).test(source));
+  assert.deepEqual(uncalled, []);
 });

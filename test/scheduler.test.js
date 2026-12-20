@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import scheduler from '../src/core/scheduler.js';
+import scheduler, { scheduleTimezone } from '../src/core/scheduler.js';
 import executor from '../src/core/executor.js';
 import babysitter from '../src/core/babysitter.js';
+import logger from '../src/utils/logger.js';
 import cron from 'node-cron';
 import { createOctokit } from '../src/github/octokit.js';
 import fs from 'node:fs';
@@ -88,6 +89,62 @@ test('a failing babysit scan does not change the scheduled execution result', as
   assert.deepEqual(await scheduler.runScheduledTask({ babysit: { enabled: true } }), { success: true });
   assert.equal(scheduler.executing, false);
 });
+
+for (const fails of [false, true]) {
+  test(`ticks cannot overlap a babysit scan and resume after it ${fails ? 'fails' : 'succeeds'}`, async (t) => {
+    const originalExecute = executor.execute;
+    const originalBabysit = babysitter.execute;
+    const result = { success: true, summary: { successful: 1 } };
+    let executions = 0;
+    let scans = 0;
+    let finishScan;
+    let notifyStarted;
+    const started = new Promise(resolve => { notifyStarted = resolve; });
+    executor.execute = async () => { executions++; return result; };
+    babysitter.execute = () => {
+      scans++;
+      return new Promise((resolve, reject) => {
+        finishScan = () => fails ? reject(new Error('scan failed')) : resolve({ success: true });
+        notifyStarted();
+      });
+    };
+    const config = { babysit: { enabled: true } };
+    let tick;
+    t.after(async () => {
+      // Settle an in-flight scan even if an assertion fails.
+      finishScan?.();
+      await tick;
+      executor.execute = originalExecute;
+      babysitter.execute = originalBabysit;
+    });
+
+    tick = scheduler.runScheduledTask(config);
+    await started;
+    assert.equal(scheduler.executing, true, 'the guard must cover the babysit phase too');
+    const startedAt = scheduler.executionStartedAt;
+    assert.equal(typeof startedAt, 'number');
+    assert.deepEqual(await scheduler.runScheduledTask(config), { skipped: true });
+    assert.equal(executions, 1, 'a skipped tick must not start another execution');
+    assert.equal(scans, 1, 'a skipped tick must not start another scan');
+    assert.equal(scheduler.executionStartedAt, startedAt);
+
+    finishScan();
+    assert.equal(await tick, result, 'the scan outcome must not replace the execution result');
+    assert.equal(scheduler.executing, false);
+    assert.equal(scheduler.executionStartedAt, null);
+
+    // The next tick must be allowed to execute and scan again.
+    const resumed = new Promise(resolve => { notifyStarted = resolve; });
+    tick = scheduler.runScheduledTask(config);
+    await resumed;
+    assert.equal(executions, 2);
+    assert.equal(scans, 2);
+    finishScan();
+    assert.equal(await tick, result);
+    assert.equal(scheduler.executing, false);
+    assert.equal(scheduler.executionStartedAt, null);
+  });
+}
 
 test('GitHub requests are aborted after GITHUB_REQUEST_TIMEOUT_MS', async () => {
   // Server accepts connections but never responds
@@ -397,6 +454,23 @@ test('each cron tick runs a scheduled execution with the started config', async 
   assert.equal(seen[0], cfg);
 });
 
+// docs/SCHEDULER_SETUP.md promises nothing is created on start: a restart
+// (health check, deploy) must not add an execution outside the cron schedule
+test('start runs no execution before the first cron tick', async (t) => {
+  const scheduled = stubCronSchedule(t);
+  const originalExecute = executor.execute;
+  let calls = 0;
+  executor.execute = async () => { calls++; return { success: true }; };
+  t.after(() => { executor.execute = originalExecute; });
+
+  assert.equal(scheduler.start({ schedule: { enabled: true, cron: '*/30 * * * *' }, general: {} }), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 0);
+
+  await scheduled[0].callback();
+  assert.equal(calls, 1);
+});
+
 test('runScheduledTask returns a locked or failed execution result unchanged', async (t) => {
   const originalExecute = executor.execute;
   const originalBabysit = babysitter.execute;
@@ -417,4 +491,43 @@ test('runScheduledTask returns a locked or failed execution result unchanged', a
   // The babysit scan is independent of the execution outcome
   assert.equal(babysitRuns, 1);
   assert.equal(scheduler.executing, false);
+});
+
+test('runScheduledTask logs repositories that failed in a completed execution', async (t) => {
+  const originalExecute = executor.execute;
+  const originalError = logger.error;
+  const errors = [];
+  logger.error = (message, meta) => { errors.push({ message, meta }); };
+  t.after(() => {
+    executor.execute = originalExecute;
+    logger.error = originalError;
+  });
+
+  const partial = {
+    success: true,
+    results: [
+      { owner: 'o', repo: 'ok', success: true },
+      { owner: 'o', repo: 'bad', success: false, error: 'Not Found' }
+    ],
+    summary: { total: 2, successful: 1, previewed: 0, skipped: 0, failed: 1 }
+  };
+  executor.execute = async () => partial;
+  assert.equal(await scheduler.runScheduledTask({}), partial);
+  assert.deepEqual(errors, [{
+    message: 'Scheduled task had failures',
+    meta: { summary: partial.summary, failures: ['o/bad: Not Found'] }
+  }]);
+
+  // A run with no failed repositories logs no error
+  errors.length = 0;
+  executor.execute = async () => ({ success: true, results: [], summary: { total: 0, failed: 0 } });
+  await scheduler.runScheduledTask({});
+  assert.deepEqual(errors, []);
+});
+
+test('scheduleTimezone prefers schedule.timezone, then general.timezone, then UTC', () => {
+  assert.equal(scheduleTimezone({ schedule: { timezone: 'Asia/Tokyo' }, general: { timezone: 'Europe/Berlin' } }), 'Asia/Tokyo');
+  assert.equal(scheduleTimezone({ schedule: {}, general: { timezone: 'Europe/Berlin' } }), 'Europe/Berlin');
+  assert.equal(scheduleTimezone({ schedule: {}, general: {} }), 'UTC');
+  assert.equal(scheduleTimezone(undefined), 'UTC');
 });

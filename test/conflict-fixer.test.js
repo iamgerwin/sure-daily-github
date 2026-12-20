@@ -157,6 +157,19 @@ test('fixes a conflicted PR, pushes a merge commit, and cleans up', async (t) =>
   assert.deepEqual(fs.readdirSync(fx.workRoot), []);
 });
 
+test('names the signal when the test run is killed instead of failing', async (t) => {
+  const fx = await fixture(t);
+  const { fixer } = makeFixer(fx, [fx.pr]);
+
+  const result = await fixer.run(config({ testCommand: 'echo halfway; kill -9 $$' }));
+
+  assert.equal(result.results[0].status, 'needs-manual-review');
+  assert.match(result.results[0].reason, /tests failed \(echo halfway; kill -9 \$\$\): killed by SIGKILL/);
+  assert.match(result.results[0].output, /halfway/);
+  assert.equal(await fx.remoteHead(), fx.pr.headRefOid);
+  assert.deepEqual(fs.readdirSync(fx.workRoot), []);
+});
+
 test('does not push when tests fail', async (t) => {
   const fx = await fixture(t);
   const { fixer } = makeFixer(fx, [fx.pr]);
@@ -276,6 +289,57 @@ test('skips fork PRs and reports PRs whose mergeability stays unknown', async (t
   assert.deepEqual(result.results.map(r => [r.pr, r.status]), [[1, 'skipped'], [2, 'unknown']]);
   assert.equal(client.calls.list, 4);
   assert.equal(await fx.remoteHead(), fx.pr.headRefOid);
+});
+
+test('a failed mergeability re-poll keeps the earlier complete listing', async (t) => {
+  const fx = await fixture(t);
+  const pending = { ...fx.pr, number: 8, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' };
+  const { fixer } = makeFixer(fx, [fx.pr, pending]);
+  let calls = 0;
+  fixer.client.listOpenPullRequests = async () => (++calls === 1
+    ? { success: true, data: [fx.pr, pending] }
+    : { success: false, error: 'socket hang up' });
+
+  const result = await fixer.run(config(), { scanOnly: true });
+
+  assert.equal(calls, 2);
+  assert.deepEqual(result.results.map(r => [r.pr, r.status]), [[7, 'conflicted'], [8, 'unknown']]);
+  assert.equal(result.summary.failed, 0);
+  assert.equal(getRunExitCode(result), 0);
+});
+
+test('a re-poll failure after a successful re-poll keeps the latest listing', async (t) => {
+  const fx = await fixture(t);
+  const pending = { ...fx.pr, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' };
+  const { fixer } = makeFixer(fx, [pending]);
+  let calls = 0;
+  fixer.client.listOpenPullRequests = async () => {
+    calls++;
+    if (calls === 1) return { success: true, data: [pending, { ...pending, number: 9 }] };
+    if (calls === 2) return { success: true, data: [fx.pr, { ...pending, number: 9 }] };
+    return { success: false, error: 'Bad Gateway' };
+  };
+
+  const result = await fixer.run(config(), { scanOnly: true });
+
+  assert.equal(calls, 3);
+  assert.deepEqual(result.results.map(r => [r.pr, r.status]), [[7, 'conflicted'], [9, 'unknown']]);
+});
+
+test('a failed first listing is still reported as a repository error', async (t) => {
+  const fx = await fixture(t);
+  const { fixer } = makeFixer(fx, [fx.pr]);
+  let calls = 0;
+  fixer.client.listOpenPullRequests = async () => {
+    calls++;
+    return { success: false, error: 'Bad credentials' };
+  };
+
+  const result = await fixer.run(config(), { scanOnly: true });
+
+  assert.equal(calls, 1);
+  assert.deepEqual(result.results.map(r => [r.status, r.error]), [['error', 'Bad credentials']]);
+  assert.equal(getRunExitCode(result), 1);
 });
 
 test('scan-only lists conflicted PRs without cloning', async (t) => {
@@ -856,12 +920,31 @@ test('UNKNOWN re-polls stop when the remaining budget cannot cover the sleep', a
   assert.deepEqual(result.results.map(r => r.status), ['unknown']);
 });
 
-test('invalid scan-timeout values are rejected', async (t) => {
+test('invalid scan-timeout values are rejected', () => {
   for (const value of ['0', '-1', 'abc', '']) {
     assert.throws(() => parseScanTimeout(value), /--scan-timeout must be a positive number of seconds/);
   }
   assert.equal(parseScanTimeout('2.5'), 2.5);
+});
 
+test('scan-timeout accepts only plain decimal seconds', () => {
+  // Number() reads these as other values (16, 3, 7, 0.001, 1000, 30) instead of rejecting them
+  for (const value of ['0x10', '0b11', '0o7', '1e-3', '1e3', '+30', '0.0', '.', '   ', '1_000', 'Infinity', '9'.repeat(400)]) {
+    assert.throws(() => parseScanTimeout(value), /--scan-timeout must be a positive number of seconds/, `expected ${JSON.stringify(value)} to be rejected`);
+  }
+  assert.equal(parseScanTimeout('300'), 300);
+  assert.equal(parseScanTimeout(' 45 '), 45);
+  assert.equal(parseScanTimeout('7.'), 7);
+  assert.equal(parseScanTimeout('.5'), 0.5);
+  assert.equal(parseScanTimeout('0010'), 10);
+  // execute() passes numbers through the same parser
+  assert.equal(parseScanTimeout(120), 120);
+  assert.equal(parseScanTimeout(1.5), 1.5);
+  assert.throws(() => parseScanTimeout(0), /--scan-timeout/);
+  assert.throws(() => parseScanTimeout(null), /--scan-timeout/);
+});
+
+test('an invalid scan-timeout fails the run before any work', async (t) => {
   const fx = await fixture(t);
   const { fixer } = makeFixer(fx, [fx.pr]);
   const result = await fixer.run(config(), { scanTimeoutSeconds: 0 });
