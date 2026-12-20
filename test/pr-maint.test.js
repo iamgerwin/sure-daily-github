@@ -3,15 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   PrMaint, decide, fingerprint, recordEscalation, renderDashboard, prMaintLockFile, getPrMaintExitCode, sha1, renderSticky,
-  MAX_DASHBOARD_ROWS
+  MAX_DASHBOARD_ROWS, targetLifecycle, unreadThreads
 } from '../src/core/pr-maint.js';
 import { PrMaintGitHub, normalizePullRequest } from '../src/github/pr-labels.js';
 import { PrMaintLedger } from '../src/utils/pr-maint-ledger.js';
 import { acquireRunLock } from '../src/utils/run-lock.js';
 import { PR_MAINT_DEFAULTS } from '../src/config/loader.js';
-import { MARKERS, MERGE_POLICY_CONTEXT, NEEDS_HUMAN, PAUSED, NEEDS_HUMAN_WINDOW_MS, MAX_TEXT_BYTES } from '../src/core/policy.js';
+import { MARKERS, MERGE_POLICY_CONTEXT, NEEDS_HUMAN, PAUSED, NEEDS_HUMAN_WINDOW_MS, MAX_TEXT_BYTES, check } from '../src/core/policy.js';
 
 const OWNER = 'iamgerwin';
 const NOW = Date.UTC(2026, 9, 17, 12);
@@ -62,6 +63,19 @@ test('decide: CONFLICTING moves a PR to sdg:conflict, removing the old lifecycle
   assert.equal(row.blocker, 'merge conflicts');
 });
 
+test('decide: a conflict sticky passes the text policy whatever the base branch is named', () => {
+  for (const base of ['claude/stacked-base', 'anthropic-sync', 'fix/@bob', 'co-authored-by', 'ghp_x', 'a`b']) {
+    const [row] = only([pr(2, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY', baseRefName: base })]);
+    assert.equal(row.why, 'merge conflicts with the base branch', base);
+    const sticky = row.actions.find(a => a.type === 'comment.upsert');
+    assert.ok(sticky, base);
+    assert.equal(sticky.payload.body.includes(base), false, base);
+    const fresh = pr(2, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY', baseRefName: base });
+    const ctx = { mode: 'act', owner: OWNER, authors: [OWNER], caps: { writesPerPrPerTick: 20, writesPerHour: 200 }, writes: { pr: 0, hour: 0 }, now: NOW };
+    assert.deepEqual(check(sticky, fresh, ctx), { allowed: true }, base);
+  }
+});
+
 test('decide: a DIRTY merge state counts as a conflict', () => {
   const [row] = only([pr(2, { mergeable: 'MERGEABLE', mergeStateStatus: 'DIRTY' })]);
   assert.deepEqual(labelOps(row), ['+sdg:conflict']);
@@ -89,6 +103,18 @@ test('decide: automation-paused PRs are skipped with no actions at all', () => {
   const [row] = only([pr(6, { mergeable: 'CONFLICTING', labels: [PAUSED] })]);
   assert.equal(row.skip, 'paused');
   assert.deepEqual(row.actions, []);
+});
+
+test('decide: a PR with more labels than the snapshot read is skipped with no actions', () => {
+  // A conflicting PR would otherwise get sdg:conflict, even if a label past
+  // the ones read is automation-paused or another lifecycle label
+  const [row] = only([pr(9, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY', labelsComplete: false })]);
+  assert.equal(row.skip, 'labels');
+  assert.deepEqual(row.actions, []);
+  assert.match(row.blocker, /more labels than pr-maint reads/);
+  // A paused PR still reports the kill switch first
+  const [paused] = only([pr(10, { labels: [PAUSED], labelsComplete: false })]);
+  assert.equal(paused.skip, 'paused');
 });
 
 test('decide: fork and non-allowlisted PRs are skipped', () => {
@@ -237,6 +263,48 @@ test('fingerprint ignores managed labels but sees human labels, pushes, threads 
   const withThread = fingerprint(pr(1, { reviewThreads: [thread] }));
   assert.notEqual(withThread, base);
   assert.notEqual(fingerprint(pr(1, { reviewThreads: [{ ...thread, lastCommentId: 'C2' }] })), withThread);
+  // Unread threads only enter the fingerprint when there are some, so other PRs keep theirs
+  assert.equal(fingerprint(pr(1, { reviewThreads: [thread], reviewThreadsUnread: 0 })), withThread);
+  const overflow = fingerprint(pr(1, { reviewThreads: [thread], reviewThreadsUnread: 3 }));
+  assert.notEqual(overflow, withThread);
+  assert.notEqual(fingerprint(pr(1, { reviewThreads: [thread], reviewThreadsUnread: 4 })), overflow);
+});
+
+test('fingerprint wakes on a review thread added past the ones the snapshot read', () => {
+  const threads = Array.from({ length: 100 }, (_, i) => ({ id: `T${i}`, isResolved: true, lastCommentId: `C${i}` }));
+  // A count no larger than what was read leaves the fingerprint as before
+  assert.equal(fingerprint(pr(1, { reviewThreads: threads, reviewThreadCount: 100 })), fingerprint(pr(1, { reviewThreads: threads })));
+  assert.equal(fingerprint(pr(1)), fingerprint(pr(1, { reviewThreadCount: 0 })));
+  const past = fingerprint(pr(1, { reviewThreads: threads, reviewThreadCount: 101 }));
+  assert.notEqual(past, fingerprint(pr(1, { reviewThreads: threads, reviewThreadCount: 100 })));
+  assert.notEqual(fingerprint(pr(1, { reviewThreads: threads, reviewThreadCount: 102 })), past);
+});
+
+test('total and unread thread snapshots share a fingerprint without double counting', () => {
+  const reviewThreads = [{ id: 'T1', isResolved: true, lastCommentId: 'C1' }];
+  const total = pr(1, { reviewThreads, reviewThreadCount: 4 });
+  const unread = pr(1, { reviewThreads, reviewThreadsUnread: 3 });
+  const both = pr(1, { reviewThreads, reviewThreadCount: 4, reviewThreadsUnread: 3 });
+  assert.equal(unreadThreads(both), 3);
+  assert.equal(fingerprint(total), fingerprint(unread));
+  assert.equal(fingerprint(total), fingerprint(both));
+  assert.equal(targetLifecycle(both).next, targetLifecycle(total).next);
+  assert.equal(unreadThreads(pr(1, { reviewThreads, reviewThreadCount: 1, reviewThreadsUnread: 3 })), 3);
+});
+
+test('the waiting status never reports review threads as done when some were not read', () => {
+  const threads = [{ id: 'T1', isResolved: false, lastCommentId: 'C1' }, { id: 'T2', isResolved: true, lastCommentId: 'C2' }];
+  assert.equal(unreadThreads(pr(1, { reviewThreads: threads })), 0);
+  assert.equal(unreadThreads(pr(1, { reviewThreads: threads, reviewThreadCount: 5 })), 3);
+  assert.equal(targetLifecycle(pr(1, { reviewThreads: threads })).next, '1 unresolved review thread');
+  assert.equal(targetLifecycle(pr(1, { reviewThreads: threads, reviewThreadCount: 5 })).next,
+    '1 unresolved of the first 2 review threads, 3 more not read');
+  // All read threads resolved still does not fall through to the merge policy step
+  const resolved = threads.map(t => ({ ...t, isResolved: true }));
+  assert.equal(targetLifecycle(pr(1, { reviewThreads: resolved, reviewThreadCount: 3 })).next,
+    '0 unresolved of the first 2 review threads, 1 more not read');
+  // Failing checks still come first
+  assert.equal(targetLifecycle(pr(1, { checks: 'FAILURE', reviewThreads: resolved, reviewThreadCount: 3 })).next, 'checks are failing');
 });
 
 test('fingerprint is stable across label order and unaffected by our own merge-policy status', () => {
@@ -566,6 +634,27 @@ test('dry run decides and reports but writes nothing: no GitHub writes, ledger, 
   assert.equal(fs.existsSync(files.decisions), false);
 });
 
+test('general.dryRun in the config makes a tick a dry run: no GitHub writes, ledger, or decisions log', async (t) => {
+  const files = tmpFiles(t);
+  const fake = fakeGitHub({ prs: OPEN_PRS() });
+  const result = await makeRunner(fake, files).execute(makeConfig({ mode: 'act' }, { general: { dryRun: true } }));
+  assert.equal(result.dryRun, true);
+  const planned = result.results[0].prs.flatMap(p => p.outcomes);
+  assert.ok(planned.length > 0);
+  assert.ok(planned.every(o => o.status === 'planned'));
+  assert.deepEqual(fake.writes(), []);
+  assert.equal(fs.existsSync(files.ledger), false);
+  assert.equal(fs.existsSync(files.decisions), false);
+});
+
+test('general.dryRun does not start a tick while prMaint is disabled', async (t) => {
+  const files = tmpFiles(t);
+  const fake = fakeGitHub({ prs: OPEN_PRS() });
+  const result = await makeRunner(fake, files).execute(makeConfig({ enabled: false }, { general: { dryRun: true } }));
+  assert.equal(result.skipped, true);
+  assert.deepEqual(fake.calls, []);
+});
+
 test('dry run works while prMaint is disabled; a real tick does not', async (t) => {
   const files = tmpFiles(t);
   const fake = fakeGitHub({ prs: OPEN_PRS() });
@@ -581,7 +670,7 @@ test('dry run works while prMaint is disabled; a real tick does not', async (t) 
 test('repositories outside the conflictFixer allowlist are never read or written', async (t) => {
   const files = tmpFiles(t);
   const fake = fakeGitHub({ prs: OPEN_PRS() });
-  const result = await makeRunner(fake, files).execute(makeConfig({ mode: 'act' }, {
+  const result = await makeRunner(fake, files).execute(makeConfig({}, {
     conflictFixer: { mode: 'allowlist', allowlist: [], denylist: [] }
   }));
   assert.deepEqual(result.results.map(r => [r.skipped, r.reason]), [[true, 'not-allowlisted']]);
@@ -596,6 +685,29 @@ test('--mode overrides the configured mode and --pr limits writes to that PR', a
   const touched = new Set(fake.writes().map(w => w.params.issue_number).filter(Boolean));
   const dashboardNumber = fake.state.issues[0].number;
   assert.deepEqual([...touched].filter(n => n !== dashboardNumber).sort(), [2]);
+});
+
+test('--pr reports and counts only that PR, and flags a PR that is not open', async (t) => {
+  const files = tmpFiles(t);
+  const fake = fakeGitHub({ prs: OPEN_PRS() });
+  const result = await makeRunner(fake, files).execute(makeConfig({ mode: 'shadow' }), { pr: 2 });
+  assert.equal(result.success, true);
+  assert.deepEqual(result.results[0].prs.map(p => p.number), [2]);
+  assert.equal(result.results[0].notOpen, undefined);
+  assert.equal(result.summary.prs, 1);
+  // The dashboard still lists every open PR
+  assert.match(fake.state.issues[0].body, /#1\b/);
+  assert.match(fake.state.issues[0].body, /#6\b/);
+
+  const missing = await makeRunner(fake, files).execute(makeConfig({ mode: 'shadow' }), { pr: 999 });
+  assert.equal(missing.success, true);
+  assert.deepEqual(missing.results[0].prs, []);
+  assert.equal(missing.results[0].notOpen, 999);
+  assert.equal(missing.summary.prs, 0);
+
+  const full = await makeRunner(fake, files).execute(makeConfig({ mode: 'shadow' }));
+  assert.equal(full.results[0].notOpen, undefined);
+  assert.deepEqual(full.results[0].prs.map(p => p.number).sort(), [1, 2, 3, 4, 5, 6]);
 });
 
 test('pr-maint holds its own lock, separate from run.lock', async (t) => {
@@ -682,6 +794,15 @@ test('an absolute SDG_PR_MAINT_LOCK_FILE is used as is, ignoring surrounding whi
   const file = path.join(os.tmpdir(), 'sdg-pr-maint.lock');
   withLockEnv(t, `  ${file}\n`);
   assert.equal(prMaintLockFile(), file);
+});
+
+test('a relative SDG_PR_MAINT_LOCK_FILE resolves under the project root whatever the working directory', (t) => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  process.env.SDG_PR_MAINT_LOCK_FILE = ' locks/pr-maint.lock ';
+  t.after(() => { delete process.env.SDG_PR_MAINT_LOCK_FILE; });
+  assert.equal(prMaintLockFile(), path.join(root, 'locks', 'pr-maint.lock'));
+  process.env.SDG_PR_MAINT_LOCK_FILE = '  ';
+  assert.match(prMaintLockFile(), /data[\\/]pr-maint\.lock$/);
 });
 
 // ---- review regressions ----
@@ -869,6 +990,34 @@ test('renderDashboard keeps an escalated babysit PR within the bound ahead of 50
   assert.match(body, /1 more pull request not listed \(the dashboard is capped\): https:\/\/github\.com\/iamgerwin\/demo\/pulls/);
 });
 
+test('a breaker ending more than 24 hours ahead is capped at 24 hours from now and saved', async (t) => {
+  const files = tmpFiles(t);
+  const fake = fakeGitHub({ prs: [] });
+  const YEAR = 365 * 24 * 60 * 60 * 1000;
+  const DAY = 24 * 60 * 60 * 1000;
+  const breaker = { trippedAt: NOW + YEAR, until: NOW + YEAR + DAY, from: 'act', to: 'shadow', reason: 'rate: cap', pr: null };
+  new PrMaintLedger({ filePath: files.ledger }).save({ breaker, writes: [], repos: {} });
+
+  const result = await makeRunner(fake, files).execute(makeConfig({ mode: 'act' }));
+  assert.equal(result.mode, 'shadow', 'the breaker still lowers the mode for now');
+  assert.equal(result.breaker.until, NOW + DAY);
+  assert.equal(JSON.parse(fs.readFileSync(files.ledger, 'utf8')).breaker.until, NOW + DAY);
+
+  // Once the capped window has passed, the configured mode is back
+  const later = await makeRunner(fake, files, { now: () => NOW + DAY }).execute(makeConfig({ mode: 'act' }));
+  assert.equal(later.mode, 'act');
+});
+
+test('a breaker within its 24-hour window is kept as tripped', async (t) => {
+  const files = tmpFiles(t);
+  const fake = fakeGitHub({ prs: [] });
+  const breaker = { trippedAt: NOW - 1000, until: NOW + 60000, from: 'act', to: 'shadow', reason: 'rate: cap', pr: null };
+  new PrMaintLedger({ filePath: files.ledger }).save({ breaker, writes: [], repos: {} });
+  const result = await makeRunner(fake, files).execute(makeConfig({ mode: 'act' }));
+  assert.equal(result.mode, 'shadow');
+  assert.deepEqual(JSON.parse(fs.readFileSync(files.ledger, 'utf8')).breaker, breaker);
+});
+
 test('label setup makes no write when the hourly budget is already spent', async (t) => {
   const files = tmpFiles(t);
   const fake = fakeGitHub({ prs: [] });
@@ -902,6 +1051,34 @@ test('shadow tick with many open PRs still publishes the dashboard within the te
   const body = fake.state.issues[0].body;
   assert.ok(Buffer.byteLength(body, 'utf8') <= MAX_TEXT_BYTES);
   assert.match(body, /more pull requests not listed/);
+});
+
+test('renderDashboard leaves out an overflow link the text policy would refuse', () => {
+  const rows = Array.from({ length: 120 }, (_, i) => ({ number: i + 1, lifecycle: 'sdg:waiting', next: 'waiting' }));
+  for (const repo of ['iamgerwin/claude-tools', 'Anthropic/sdk', 'iamgerwin/ghp_mirror']) {
+    const body = renderDashboard(rows, { mode: 'act', configuredMode: 'act', now: NOW, repo });
+    assert.match(body, /more pull requests not listed \(the dashboard is capped\)\.\n/, repo);
+    assert.ok(!body.includes(repo), `${repo} is not written into the body`);
+    const verdict = check({ type: 'comment.upsert', scope: 'dashboard', payload: { marker: 'dashboard', body } }, null, { mode: 'act', owner: OWNER });
+    assert.deepEqual(verdict, { allowed: true }, repo);
+  }
+  // An ordinary name keeps its link
+  const plain = renderDashboard(rows, { mode: 'act', configuredMode: 'act', now: NOW, repo: 'iamgerwin/claudette' });
+  assert.match(plain, /: https:\/\/github\.com\/iamgerwin\/claudette\/pulls/);
+});
+
+test('a tick on a repository whose name the text policy refuses publishes the overflowing dashboard without tripping the breaker', async (t) => {
+  const files = tmpFiles(t);
+  const fake = fakeGitHub({ prs: Array.from({ length: 120 }, (_, i) => ({ number: i + 1, headRefOid: sha('a') })) });
+  const result = await makeRunner(fake, files).execute(makeConfig({}, {
+    repositories: [{ owner: OWNER, repo: 'claude-tools', enabled: true, conflictFixer: null }],
+    conflictFixer: { mode: 'allowlist', allowlist: [`${OWNER}/claude-tools`], denylist: [] }
+  }));
+  assert.equal(result.results[0].dashboard, 'done');
+  assert.equal(getPrMaintExitCode(result), 0);
+  const state = JSON.parse(fs.readFileSync(files.ledger, 'utf8'));
+  assert.equal(state.breaker, null);
+  assert.match(fake.state.issues[0].body, /more pull requests not listed \(the dashboard is capped\)\./);
 });
 
 test('a dashboard the policy refuses is surfaced: failed tick, error log, decisions record', async (t) => {

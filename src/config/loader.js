@@ -80,6 +80,10 @@ export function readGitHubToken(env = process.env) {
 // so an issue that carries one fails on every run
 export const MAX_LABEL_NAME_LENGTH = 50;
 
+// GitHub rejects an issue whose title is longer than this (422 "title is too
+// long"), so a template title past it fails on every run
+export const MAX_ISSUE_TITLE_LENGTH = 256;
+
 // GitHub expects a list of label names; a bare string such as `labels: bug`
 // would be spread into one label per character ("b", "u", "g")
 function validateLabels(labels, label, errors) {
@@ -113,11 +117,33 @@ function validateRepoPath(repoPath, label, errors) {
   if (repoPath === undefined || repoPath === null) return;
   if (typeof repoPath !== 'string' && typeof repoPath !== 'number') {
     errors.push(`${label} must be a directory path string`);
+  } else if (typeof repoPath === 'number' && !(Number.isSafeInteger(repoPath) && repoPath >= 0)) {
+    // YAML reads an unquoted 1.10 as 1.1, -1 as a negative number and .inf as
+    // Infinity, so the folder written would not be the one in the config;
+    // only a plain whole number keeps its digits (like a numeric owner or repo)
+    errors.push(`${label} must be quoted unless it is a whole number (YAML read it as ${repoPath})`);
   } else if (typeof repoPath === 'string' && repoPath !== '' && !repoPath.trim()) {
     errors.push(`${label} must not be blank`);
   } else if (repoPathText(repoPath).split('/').some(segment => segment === '.' || segment === '..')) {
     errors.push(`${label} must not contain "." or ".." segments`);
   }
+}
+
+// node-cron accepts expressions that do not run the way they read. A sixth
+// leading field is seconds, so `* * * * * *` or `*/10 * * * * *` start an
+// execution (and its GitHub API calls) several times a minute; fields past
+// the sixth are ignored, so a trailing year such as `0 0 9 * * * 2027` runs
+// every day. Returns the problem, or null for a 5-field expression or a
+// 6-field one whose seconds field is a single number.
+export function cronFieldError(expression) {
+  const fields = String(expression).trim().split(/\s+/);
+  if (fields.length > 6) {
+    return `schedule.cron has ${fields.length} fields; use 5 (minute hour day-of-month month day-of-week) or 6 with a leading seconds field: ${expression}`;
+  }
+  if (fields.length === 6 && !/^\d+$/.test(fields[0])) {
+    return `schedule.cron seconds field must be a single number so the scheduler runs at most once a minute, got "${fields[0]}": ${expression}`;
+  }
+  return null;
 }
 
 // A quoted " daily-updates " would otherwise commit into a folder whose name
@@ -146,6 +172,15 @@ function validateContentTemplate(template, label, errors) {
   // is sent as is and GitHub rejects every issue with a blank title
   if (typeof template.title === 'string' && template.title !== '' && !template.title.trim()) {
     errors.push(`${label}.title must not be blank`);
+  }
+  // Placeholders are left out of the count since a value such as ${repo} may
+  // be shorter than its name; text that is over the limit even without them
+  // makes GitHub reject every issue created from this template
+  if (typeof template.title === 'string') {
+    const fixedLength = [...template.title.replace(/\$\{\w+\}/g, '')].length;
+    if (fixedLength > MAX_ISSUE_TITLE_LENGTH) {
+      errors.push(`${label}.title must be at most ${MAX_ISSUE_TITLE_LENGTH} characters, not counting placeholders (has ${fixedLength})`);
+    }
   }
   validateTemplateText(template.body, `${label}.body`, errors);
 }
@@ -398,10 +433,20 @@ class ConfigLoader {
           && !(typeof repo.branch === 'number' && Number.isFinite(repo.branch))
           && (typeof repo.branch !== 'string' || !repo.branch.trim())) {
           errors.push(`Repository ${idx}: branch must be a non-empty branch name`);
+        } else if (typeof repo.branch === 'number' && Number.isFinite(repo.branch)
+          && !(Number.isSafeInteger(repo.branch) && repo.branch >= 0)) {
+          // YAML has already changed any other number: `branch: 1.10` reads
+          // as 1.1 and `2.0` as 2, so every commit would target a branch
+          // other than the one written in the config
+          errors.push(`Repository ${idx}: branch must be quoted unless it is a whole number (YAML read it as ${repo.branch})`);
         }
         if (repo.testCommand !== undefined && repo.testCommand !== null
           && (typeof repo.testCommand !== 'string' || !repo.testCommand.trim())) {
           errors.push(`Repository ${idx}: testCommand must be a non-empty string`);
+        } else if (typeof repo.testCommand === 'string' && repo.testCommand.includes('\0')) {
+          // A YAML "\0" escape passes the check above, but no process can be
+          // started with it, so every test gate for the repository would fail
+          errors.push(`Repository ${idx}: testCommand must not contain a NUL character`);
         }
         if (repo.conflictFixer !== undefined && repo.conflictFixer !== null && typeof repo.conflictFixer !== 'boolean') {
           errors.push(`Repository ${idx}: conflictFixer must be true or false`);
@@ -485,20 +530,24 @@ class ConfigLoader {
     // Validate general settings
     const general = config.general || {};
 
-    // An unknown mode would otherwise silently fall back to commit mode
+    // An unknown mode, including false, 0 or "", must not silently enable commits.
+    // Only an omitted or null mode uses the default.
     const validModes = ['commit', 'issue'];
-    if (general.mode && !validModes.includes(general.mode)) {
+    if (general.mode !== undefined && general.mode !== null && !validModes.includes(general.mode)) {
       errors.push(`general.mode must be one of: ${validModes.join(', ')}`);
     }
 
     validateBooleanFlag(general.dryRun, 'general.dryRun', errors);
 
-    // An invalid timezone would otherwise make every run throw a RangeError
-    if (general.timezone && !isValidTimezone(general.timezone)) {
-      errors.push(`general.timezone is not a valid IANA timezone: ${general.timezone}`);
-    }
-    if (config.schedule?.timezone && !isValidTimezone(config.schedule.timezone)) {
-      errors.push(`schedule.timezone is not a valid IANA timezone: ${config.schedule.timezone}`);
+    // Only omitted/null values use the fallback. Other falsy values are invalid
+    // settings, not a request to silently run in UTC or the general timezone.
+    for (const [label, timezone] of [
+      ['general.timezone', general.timezone],
+      ['schedule.timezone', config.schedule?.timezone]
+    ]) {
+      if (timezone !== undefined && timezone !== null && !isValidTimezone(timezone)) {
+        errors.push(`${label} is not a valid IANA timezone: ${timezone}`);
+      }
     }
 
     // Validate dailyTarget (can be number or range object)
@@ -543,7 +592,10 @@ class ConfigLoader {
     // Validate repository selection
     if (config.repositorySelection) {
       const validStrategies = ['random', 'weighted', 'round-robin', 'sequential'];
-      if (config.repositorySelection.strategy && !validStrategies.includes(config.repositorySelection.strategy)) {
+      // Only an omitted or null strategy uses the sequential default. Explicit
+      // falsy values must not silently switch a configured selection to it.
+      const { strategy } = config.repositorySelection;
+      if (strategy !== undefined && strategy !== null && !validStrategies.includes(strategy)) {
         errors.push(`repositorySelection.strategy must be one of: ${validStrategies.join(', ')}`);
       }
       // A non-positive cap would otherwise drop repos (slice(0, -1)) or select none
@@ -561,6 +613,9 @@ class ConfigLoader {
     } else if (config.schedule?.enabled === true && !cron.validate(config.schedule.cron)) {
       // Otherwise `validate` passes and the scheduler only throws once `start` runs
       errors.push(`schedule.cron is not a valid cron expression: ${config.schedule.cron}`);
+    } else if (config.schedule?.enabled === true) {
+      const cronError = cronFieldError(config.schedule.cron);
+      if (cronError) errors.push(cronError);
     }
 
     if (errors.length > 0) {
@@ -621,7 +676,11 @@ class ConfigLoader {
           // every commit target a branch that does not exist
           branch: repo.branch === undefined || repo.branch === null ? null : String(repo.branch).trim(),
           dailyTarget: normalizeDailyTarget(repoTarget),
-          path: (typeof repo.path === 'string' ? repo.path.trim() : repo.path) || 'daily-updates',
+          // A numeric folder name is kept as its string form; `|| default`
+          // on the raw value would turn `path: 0` into daily-updates
+          path: repo.path === undefined || repo.path === null
+            ? 'daily-updates'
+            : repoPathText(repo.path) || 'daily-updates',
           commitMessage: repo.commitMessage || 'docs: daily update ${date}',
           labels: repo.labels || ['automated'],
           weight: repo.weight || 1,
