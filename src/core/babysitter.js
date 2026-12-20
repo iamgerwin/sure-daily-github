@@ -220,6 +220,14 @@ function giveUpReplyBody(comment, error) {
 // inline threads) cannot be replied to individually. Bots are only asked to
 // re-review when this run pushed a commit (`fix`), and only those not already
 // asked (`asked`) for that head.
+// Each summary entry is one markdown list item. A line break inside it (CRLF
+// or a bare CR from engine output, or the multi-line stderr of a rejected git
+// push in a failure) would end the item early: a following "- ", "#", "---"
+// or fence line renders as its own block and breaks the rest of the list.
+function oneLine(text) {
+  return String(text).replace(/\s*[\r\n]+\s*/g, ' ').trim();
+}
+
 export function summaryCommentBody(entries, fix, asked = new Set()) {
   const bots = new Set();
   const lines = entries.map(({ comment, decision, failed, error }) => {
@@ -228,10 +236,10 @@ export function summaryCommentBody(entries, fix, asked = new Set()) {
     const what = comment.kind === 'review' ? 'review' : 'comment';
     const ref = comment.url ? `[${what}](${comment.url})` : what;
     const prefix = `- ${ref} by \`${comment.author}\``;
-    if (failed) return `${prefix}: **failed**: ${giveUpText(error)}`;
+    if (failed) return `${prefix}: **failed**: ${oneLine(giveUpText(error))}`;
     const state = ACTION_STATES[decision.action];
     const detail = decision.action === 'fix' ? fixDetail(comment, decision, fix) : decision.reasoning;
-    return `${prefix}: **${STATE_LABELS[state]}**: ${detail.replace(/\n+/g, ' ')}`;
+    return `${prefix}: **${STATE_LABELS[state]}**: ${oneLine(detail)}`;
   });
 
   const parts = ['Babysit update for review feedback on this PR:', '', ...lines];
