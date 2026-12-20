@@ -3,8 +3,13 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { acquireRunLock, runLockFilePath } from '../src/utils/run-lock.js';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { acquireRunLock, resolveLockPath, runLockFilePath, staleMs } from '../src/utils/run-lock.js';
 import executor from '../src/core/executor.js';
+
+const execFileP = promisify(execFile);
 
 function useTmpLockFile(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-lock-'));
@@ -99,6 +104,45 @@ test('a stale release handle does not remove a later lock of the same process', 
   assert.equal(fs.existsSync(filePath), false);
 });
 
+test('a stale release handle cannot remove a lock reacquired at the same time', (t) => {
+  const filePath = useTmpLockFile(t);
+  const first = acquireRunLock({ now: 1000 });
+  const firstRaw = fs.readFileSync(filePath, 'utf8');
+  first.release();
+
+  const second = acquireRunLock({ now: 1000 });
+  t.after(() => second.release());
+  assert.equal(second.acquired, true);
+  const secondRaw = fs.readFileSync(filePath, 'utf8');
+  assert.notEqual(secondRaw, firstRaw, 'each acquisition has a distinct identity');
+
+  first.release();
+  assert.equal(fs.readFileSync(filePath, 'utf8'), secondRaw);
+  assert.equal(acquireRunLock({ now: 1000 }).acquired, false);
+
+  second.release();
+  assert.equal(fs.existsSync(filePath), false);
+});
+
+test('a replaced same-time lock is not removed by its previous owner', (t) => {
+  const filePath = useTmpLockFile(t);
+  const first = acquireRunLock({ now: 1000 });
+  t.after(() => first.release());
+  fs.rmSync(filePath);
+
+  const second = acquireRunLock({ now: 1000 });
+  t.after(() => second.release());
+  assert.equal(second.acquired, true);
+  const secondRaw = fs.readFileSync(filePath, 'utf8');
+
+  first.release();
+  assert.equal(fs.readFileSync(filePath, 'utf8'), secondRaw);
+  assert.equal(acquireRunLock({ now: 1000 }).acquired, false);
+
+  second.release();
+  assert.equal(fs.existsSync(filePath), false);
+});
+
 test('acquireRunLock reclaims unreadable or expired locks', (t) => {
   const filePath = useTmpLockFile(t);
 
@@ -141,6 +185,30 @@ test('acquireRunLock ages a lock dated ahead of the clock by its distance', (t) 
   result = acquireRunLock();
   assert.equal(result.acquired, true);
   result.release();
+});
+
+test('staleMs reads whole milliseconds and ignores surrounding whitespace', () => {
+  assert.equal(staleMs('1000'), 1000);
+  assert.equal(staleMs(' 7200000\n'), 7200000);
+});
+
+test('staleMs keeps the 2 hour default for values that are not whole milliseconds', () => {
+  const twoHours = 2 * 60 * 60 * 1000;
+  for (const value of [undefined, '', '   ', '0', '-5', '0.5', '1e-3', '1e3', '0x10', '2h', 'Infinity', '9'.repeat(20)]) {
+    assert.equal(staleMs(value), twoHours, `value ${JSON.stringify(value)}`);
+  }
+});
+
+test('a hex SDG_RUN_LOCK_STALE_MS does not let a second run take a live lock', (t) => {
+  const filePath = useTmpLockFile(t);
+  process.env.SDG_RUN_LOCK_STALE_MS = '0x10';
+
+  // Held by a live process for 5 seconds: well inside the 2 hour default,
+  // but far past the 16ms that Number('0x10') would have given
+  writeForeignLock(filePath, { startedAt: Date.now() - 5000 });
+  const result = acquireRunLock();
+  assert.equal(result.acquired, false);
+  assert.equal(result.holder.pid, process.ppid);
 });
 
 test('release does not remove a lock that now belongs to someone else', (t) => {
@@ -273,6 +341,85 @@ test('acquireRunLock does not delete a fresh lock taken while reclaiming a stale
   assert.deepEqual(lockDirEntries(filePath), ['run.lock']);
 });
 
+// Another caller reclaims the same stale lock and publishes its own first;
+// from then on every new file write fails as on a full disk
+function raceFreshLockThenFillDisk(t, filePath) {
+  const originalRename = fs.renameSync;
+  const originalWrite = fs.writeFileSync;
+  let diskFull = false;
+  t.mock.method(fs, 'renameSync', (src, dest) => {
+    fs.rmSync(filePath);
+    writeForeignLock(filePath);
+    diskFull = true;
+    return originalRename(src, dest);
+  });
+  t.mock.method(fs, 'writeFileSync', (...args) => {
+    if (diskFull) throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    return originalWrite(...args);
+  });
+}
+
+test('acquireRunLock puts a fresh lock back without writing when the disk is full', (t) => {
+  const filePath = useTmpLockFile(t);
+  writeForeignLock(filePath, { pid: 2 ** 30 });
+  raceFreshLockThenFillDisk(t, filePath);
+
+  // This caller cannot take a lock on a full disk either, but the live
+  // holder's lock must survive its attempt
+  assert.throws(() => acquireRunLock(), /no space left/);
+  assert.equal(JSON.parse(fs.readFileSync(filePath, 'utf8')).pid, process.ppid, 'fresh lock is put back');
+  assert.deepEqual(lockDirEntries(filePath), ['run.lock']);
+});
+
+test('acquireRunLock puts a fresh lock back on a filesystem without hard links', (t) => {
+  const filePath = useTmpLockFile(t);
+  writeForeignLock(filePath, { pid: 2 ** 30 });
+  t.mock.method(fs, 'linkSync', () => {
+    throw Object.assign(new Error('not supported'), { code: 'ENOTSUP' });
+  });
+  const originalRename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (src, dest) => {
+    fs.rmSync(filePath);
+    writeForeignLock(filePath);
+    return originalRename(src, dest);
+  });
+
+  const result = acquireRunLock();
+  assert.equal(result.acquired, false);
+  assert.equal(JSON.parse(fs.readFileSync(filePath, 'utf8')).pid, process.ppid, 'fresh lock is put back');
+  assert.deepEqual(lockDirEntries(filePath), ['run.lock']);
+});
+
+test('acquireRunLock surfaces a failure to put a fresh lock back', (t) => {
+  const filePath = useTmpLockFile(t);
+  writeForeignLock(filePath, { pid: 2 ** 30 });
+  const originalRename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (src, dest) => {
+    fs.rmSync(filePath);
+    writeForeignLock(filePath);
+    const result = originalRename(src, dest);
+    // Only the restore links; the first acquire attempt already ran
+    t.mock.method(fs, 'linkSync', () => {
+      throw Object.assign(new Error('disk gone'), { code: 'EIO' });
+    });
+    return result;
+  });
+
+  assert.throws(() => acquireRunLock(), /disk gone/);
+});
+
+test('acquireRunLock surfaces a failure to move a stale lock aside and keeps it', (t) => {
+  const filePath = useTmpLockFile(t);
+  writeForeignLock(filePath, { pid: 2 ** 30 });
+  t.mock.method(fs, 'renameSync', () => {
+    throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+  });
+
+  assert.throws(() => acquireRunLock(), /permission denied/);
+  assert.equal(JSON.parse(fs.readFileSync(filePath, 'utf8')).pid, 2 ** 30);
+  assert.deepEqual(lockDirEntries(filePath), ['run.lock']);
+});
+
 test('acquireRunLock takes the lock when a stale one was already reclaimed by someone else', (t) => {
   const filePath = useTmpLockFile(t);
   writeForeignLock(filePath, { pid: 2 ** 30 });
@@ -358,4 +505,97 @@ test('a relative SDG_RUN_LOCK_FILE is one lock no matter the working directory',
 
   first.release();
   assert.equal(fs.existsSync(lockFile), false);
+});
+
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+test('resolveLockPath anchors a relative override to the project root, not the working directory', () => {
+  const fallback = path.join(projectRoot, 'data', 'run.lock');
+  assert.equal(resolveLockPath('tmp/run.lock', fallback), path.join(projectRoot, 'tmp', 'run.lock'));
+  assert.equal(resolveLockPath('  tmp/run.lock\n', fallback), path.join(projectRoot, 'tmp', 'run.lock'));
+  assert.equal(resolveLockPath('/var/lib/sdg/run.lock', fallback), '/var/lib/sdg/run.lock');
+  assert.equal(resolveLockPath(undefined, fallback), fallback);
+  assert.equal(resolveLockPath('', fallback), fallback);
+  assert.equal(resolveLockPath('   ', fallback), fallback);
+});
+
+test('a relative SDG_RUN_LOCK_FILE excludes processes started from different directories', async (t) => {
+  const relative = `data/test-relative-${process.pid}-${Date.now()}.lock`;
+  const absolute = path.join(projectRoot, relative);
+  process.env.SDG_RUN_LOCK_FILE = relative;
+  t.after(() => {
+    delete process.env.SDG_RUN_LOCK_FILE;
+    fs.rmSync(absolute, { force: true });
+  });
+
+  const lock = acquireRunLock();
+  assert.equal(lock.acquired, true);
+  assert.ok(fs.existsSync(absolute), 'lock is created under the project root');
+  try {
+    // A second process with another working directory must see the same lock
+    const script = `import { acquireRunLock } from ${JSON.stringify(path.join(projectRoot, 'src/utils/run-lock.js'))};
+      const r = acquireRunLock(); console.log(JSON.stringify({ acquired: r.acquired, pid: r.holder?.pid }));
+      if (r.acquired) r.release();`;
+    const { stdout } = await execFileP(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: os.tmpdir(),
+      env: { ...process.env, SDG_RUN_LOCK_FILE: relative }
+    });
+    assert.deepEqual(JSON.parse(stdout), { acquired: false, pid: process.pid });
+  } finally {
+    lock.release();
+  }
+});
+
+const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+test('a held lock keeps refreshing its start time so a long run is not reclaimed', async (t) => {
+  const filePath = useTmpLockFile(t);
+  process.env.SDG_RUN_LOCK_STALE_MS = '200';
+
+  const lock = acquireRunLock({ now: Date.now() - 10 * 60 * 1000 });
+  assert.equal(lock.acquired, true);
+  t.after(() => lock.release());
+
+  // Several refresh intervals (a quarter of the stale age) pass while it is held
+  await wait(400);
+  const holder = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  assert.equal(holder.pid, process.pid);
+  // Another process measures the age from this start time: it stays fresh
+  assert.ok(Date.now() - holder.startedAt < 200, `lock age ${Date.now() - holder.startedAt}ms`);
+
+  // Still held against a second acquire, and released by the original handle
+  assert.equal(acquireRunLock().acquired, false);
+  lock.release();
+  assert.equal(fs.existsSync(filePath), false);
+  assert.deepEqual(fs.readdirSync(path.dirname(filePath)), []);
+});
+
+test('a released lock stops refreshing and never recreates the lock file', async (t) => {
+  const filePath = useTmpLockFile(t);
+  process.env.SDG_RUN_LOCK_STALE_MS = '100';
+
+  const lock = acquireRunLock();
+  lock.release();
+  await wait(150);
+  assert.equal(fs.existsSync(filePath), false);
+
+  // A lock taken by another process afterwards is left as written
+  writeForeignLock(filePath, { startedAt: 12345 });
+  await wait(150);
+  assert.deepEqual(JSON.parse(fs.readFileSync(filePath, 'utf8')), { pid: process.ppid, startedAt: 12345 });
+});
+
+test('a held lock replaced by another process is not overwritten by the refresh', async (t) => {
+  const filePath = useTmpLockFile(t);
+  process.env.SDG_RUN_LOCK_STALE_MS = '100';
+
+  const lock = acquireRunLock();
+  // Reclaimed by someone else (e.g. after this process was suspended past the limit)
+  fs.writeFileSync(filePath, JSON.stringify({ pid: process.ppid, startedAt: 12345 }));
+  await wait(150);
+  assert.deepEqual(JSON.parse(fs.readFileSync(filePath, 'utf8')), { pid: process.ppid, startedAt: 12345 });
+
+  // Releasing the old handle leaves the other process's lock in place
+  lock.release();
+  assert.equal(fs.existsSync(filePath), true);
 });
