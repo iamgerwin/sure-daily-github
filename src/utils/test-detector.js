@@ -99,9 +99,11 @@ function lockfileInstall(dir) {
 
 // Toolchains whose manifest at the repository root implies a standard test
 // command. Checked after npm and make, which a repo uses to wrap these.
+// Swift Package Manager reads Package.swift and resolves its own packages.
 const NATIVE_TEST_COMMANDS = [
   ['go.mod', 'go test ./...'],
-  ['Cargo.toml', 'cargo test']
+  ['Cargo.toml', 'cargo test'],
+  ['Package.swift', 'swift test']
 ];
 
 // Maven and Gradle builds resolve their own dependencies, like Go and Cargo.
@@ -185,8 +187,8 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
     return { install: installDeps ? COMPOSER_INSTALL : null, test: COMPOSER_TEST };
   }
 
-  // Go, Cargo, Maven, Gradle and Deno fetch dependencies themselves, so
-  // there is no install step
+  // Go, Cargo, SwiftPM, Maven, Gradle and Deno fetch dependencies
+  // themselves, so there is no install step
   const native = nativeTestCommand(dir) || denoTestCommand(dir);
   if (native) {
     return { install: null, test: native };

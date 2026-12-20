@@ -198,7 +198,8 @@ interpreter gap completely requires running the engine in a container.
    from the npm, pnpm, yarn or bun lockfile, `yarn test` for a yarn one, or with `npm install` when
    dependencies are declared but no lockfile is committed, a `Makefile`
    `test` target, a `composer.json` `test` script after `composer install`,
-   `go test ./...` for a `go.mod`, `cargo test` for a `Cargo.toml`, or
+   `go test ./...` for a `go.mod`, `cargo test` for a `Cargo.toml`,
+   `swift test` for a `Package.swift`, or
    `mvn -B test` / `gradle test` for a Maven or Gradle build, via its
    `mvnw` / `gradlew` wrapper when committed, or `deno task test` (when a
    `test` task is defined) or `deno test` for a `deno.json` or `deno.jsonc`). If no test

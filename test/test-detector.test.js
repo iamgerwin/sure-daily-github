@@ -218,6 +218,24 @@ test('detectTestCommand runs go test for a Go module and cargo test for a Cargo 
   assert.deepEqual(detectTestCommand(cargo), { install: null, test: 'cargo test' });
 });
 
+test('detectTestCommand runs swift test for a Swift package', (t) => {
+  const swift = repoDir(t, { 'Package.swift': '// swift-tools-version:5.9\nimport PackageDescription\n' });
+  assert.deepEqual(detectTestCommand(swift), { install: null, test: 'swift test' });
+  // No dependency install runs for it, even with installDeps on
+  assert.deepEqual(detectTestCommand(swift, {}, { installDeps: true }), { install: null, test: 'swift test' });
+
+  // testCommand, npm test and make test still win over the manifest
+  assert.deepEqual(detectTestCommand(swift, { testCommand: 'swift test --parallel' }), { install: null, test: 'swift test --parallel' });
+  const npm = repoDir(t, { 'Package.swift': '', 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+  const make = repoDir(t, { 'Package.swift': '', Makefile: 'test:\n\tswift test --enable-code-coverage\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: 'make test' });
+
+  // A lowercase package.swift is not the manifest SwiftPM reads
+  const lower = repoDir(t, { 'package.swift': '' });
+  if (!fs.existsSync(path.join(lower, 'Package.swift'))) assert.equal(detectTestCommand(lower), null);
+});
+
 test('detectTestCommand prefers testCommand, npm test and make test over Go and Cargo', (t) => {
   const configured = repoDir(t, { 'go.mod': 'module x\n' });
   assert.deepEqual(detectTestCommand(configured, { testCommand: 'go test -short ./...' }), { install: null, test: 'go test -short ./...' });
