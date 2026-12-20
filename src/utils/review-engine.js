@@ -69,14 +69,17 @@ export const CLAUDE_DISALLOWED_TOOLS = [
 // finds no git or gh credential under HOME: no global/system git config (no
 // credential helpers or insteadOf), local helpers reset, no ssh/ext transport,
 // and gh pointed at an empty config directory. Environment config beats the
-// clone's .git/config, so a hook, fsmonitor or gpg.program the engine writes
-// there (Write and Edit reach .git/) cannot run a command through the
-// allowlisted `git commit` and `git status`.
+// clone's .git/config, so a hook, fsmonitor, gpg.program or core.editor the
+// engine writes there (Write and Edit reach .git/) cannot run a command
+// through the allowlisted `git commit` and `git status`. A `git commit`
+// without -m fails on the `false` editor instead of opening a planted one.
+// Filter and diff drivers are named per attribute, so they cannot be
+// switched off here (see docs/BABYSIT.md, Residual risk).
 export const ENGINE_ENV_LOCKDOWN = {
   GIT_CONFIG_GLOBAL: os.devNull,
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_TERMINAL_PROMPT: '0',
-  GIT_CONFIG_COUNT: '7',
+  GIT_CONFIG_COUNT: '8',
   GIT_CONFIG_KEY_0: 'credential.helper',
   GIT_CONFIG_VALUE_0: '',
   GIT_CONFIG_KEY_1: 'protocol.ext.allow',
@@ -91,6 +94,8 @@ export const ENGINE_ENV_LOCKDOWN = {
   GIT_CONFIG_VALUE_5: 'false',
   GIT_CONFIG_KEY_6: 'commit.gpgSign',
   GIT_CONFIG_VALUE_6: 'false',
+  GIT_CONFIG_KEY_7: 'core.editor',
+  GIT_CONFIG_VALUE_7: 'false',
   GIT_SSH_COMMAND: 'false',
   GH_CONFIG_DIR: os.devNull
 };

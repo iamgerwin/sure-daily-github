@@ -115,10 +115,11 @@ system**, not by the prompt:
   - the `ssh`, `ext`, and `git` protocols set to `never`, plus
     `GIT_SSH_COMMAND=false`
   - `GH_CONFIG_DIR=/dev/null`
-  - `core.hooksPath=/dev/null`, `core.fsmonitor=false`, and
-    `commit.gpgSign=false`: a hook, fsmonitor command, or `gpg.program` the
-    engine writes into the clone's `.git/` never runs through its own
-    `git commit` or `git status`
+  - `core.hooksPath=/dev/null`, `core.fsmonitor=false`,
+    `commit.gpgSign=false`, and `core.editor=false`: a hook, fsmonitor
+    command, `gpg.program`, or editor the engine writes into the clone's
+    `.git/` never runs through its own `git commit` or `git status` (a
+    `git commit` without `-m` fails instead of opening an editor)
 
   So even a command the policy misses finds no git or `gh` credential under
   `HOME`.
@@ -130,8 +131,14 @@ read files under `HOME` (for example `~/.ssh` keys) directly. The environment
 lockdown removes the git and `gh` credentials those programs would normally
 pick up, and the engine never has the GitHub token. Full isolation of
 arbitrary PR code needs an OS sandbox (container or dedicated user), which is
-outside babysit. claude does not have this gap: Bash is limited to the
-allowlist. In short, the enforceable boundary covers git, `gh`, and network
+outside babysit. claude does not have the interpreter gap: Bash is limited to
+the allowlist. Its Edit and Write tools can still reach the clone's `.git/`,
+though, and a filter driver (`filter.<name>.clean`) or diff driver
+(`diff.<name>.textconv`, `diff.external`) defined there and selected through
+`.gitattributes` runs a command through the allowlisted `git add`, `git diff`,
+`git log`, or `git show`. Driver names are arbitrary, so the environment
+cannot switch them off; that needs the engine to refuse writes under `.git/`.
+In short, the enforceable boundary covers git, `gh`, and network
 (egress) commands plus directories outside the checkout; closing the
 interpreter gap completely requires running the engine in a container.
 
