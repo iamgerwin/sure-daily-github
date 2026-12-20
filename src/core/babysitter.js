@@ -63,6 +63,36 @@ export function getBabysitExitCode(result) {
   return result.summary?.failed > 0 ? 1 : 0;
 }
 
+// Engine reasoning and git stderr often span several lines; printed raw, the
+// second line starts at column 0 and reads as a new entry in the CLI list
+const terminalLine = (text) => String(text ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+
+// The terminal lines `babysit` prints for one per-PR result, each with the
+// stream it goes to (`error: true` for stderr). Every entry is one line.
+export function describeBabysitResult(r) {
+  const name = `${r.owner}/${r.repo}${r.number !== undefined ? `#${r.number}` : ''}`;
+  if (r.error) return [{ error: true, text: `❌ ${name}: ${terminalLine(r.error)}` }];
+  if (r.skipped) return [{ error: false, text: `⏭️  ${name}: ${terminalLine(r.reason)}` }];
+  if (r.planned) {
+    return [
+      { error: false, text: `📝 ${name}: ${r.planned.length} planned action(s)` },
+      ...r.planned.map(p => ({
+        error: false,
+        text: `   ${String(p.action).padEnd(7)} ${p.id} by ${p.author}: ${terminalLine(p.reasoning)}`
+      })),
+      ...(r.undecided || []).map(id => ({ error: false, text: `   ???     ${id}: no triage decision` }))
+    ];
+  }
+  const c = r.counts;
+  return [
+    {
+      error: false,
+      text: `🔧 ${name}: addressed ${c.addressed}, deferred ${c.deferred}, wontfix ${c.wontfix}, noted ${c.noted}, failed ${c.failed}${r.commitSha ? ` (pushed ${r.commitSha.slice(0, 12)})` : ''}`
+    },
+    ...(r.failures || []).map(f => ({ error: true, text: `   ❌ ${f.id}: ${terminalLine(f.error)}` }))
+  ];
+}
+
 // Drops Co-Authored-By trailers and "Generated with" footers from a commit message
 export function stripAttribution(message) {
   const cleaned = String(message)
