@@ -94,9 +94,11 @@ test('partial run that hits the limit counts as successful only', async () => {
 
   const results = await handler.processRepositories([repoConfig('partial')], {}, false, {});
 
+  // Only the two issues left under the target of 3 are attempted
   assert.equal(calls.length, 2);
+  assert.equal(results[0].count, 2);
   assert.equal(results[0].successful, 2);
-  assert.equal(results[0].skippedCount, 1);
+  assert.equal(results[0].skippedCount, 0);
   assert.equal(results[0].skipped, false);
   assert.deepEqual(summarize(results), { successful: 1, skipped: 0, failed: 0 });
 });
@@ -109,10 +111,22 @@ test('dry run previews only the issues the daily limit still allows', async () =
 
   assert.equal(calls.length, 0);
   assert.equal(results[0].successful, 2);
-  assert.equal(results[0].skippedCount, 1);
-  assert.equal(results[0].details[2].reason, 'limit_reached');
+  assert.equal(results[0].skippedCount, 0);
+  assert.equal(results[0].details.length, 2);
   // Nothing recorded: the real run still has the same headroom
   assert.equal(state.getCounts('me', 'dry-partial').daily, 1);
+});
+
+test('createMultipleIssues stops dry-run previews at the remaining headroom', async () => {
+  state.recordAction('me', 'dry-direct');
+  const { handler, calls } = createHandler();
+
+  const results = await handler.createMultipleIssues(repoConfig('dry-direct'), {}, 5, true, {});
+
+  assert.equal(calls.length, 0);
+  assert.equal(results.length, 3);
+  assert.equal(results.filter(r => r.dryRun).length, 2);
+  assert.equal(results[2].reason, 'limit_reached');
 });
 
 test('dry run stops previews at the hourly limit like a real run', async () => {
@@ -401,6 +415,43 @@ test('an issueCount range caps each day at one rolled target, not at its max', a
   const { allowed, limits } = handler.checkLimits(repo, config);
   assert.equal(allowed, false);
   assert.equal(limits.dailyMax, 2);
+});
+
+test('one run creates every issue today\'s rolled target allows, not a second lower roll', async () => {
+  const config = { randomization: { enabled: true, issueCount: { min: 2, max: 5 } } };
+  const day = state.getPeriodKeys('UTC', new Date()).daily;
+  // A per-run count rolled from the same range used to stop the run below the
+  // day's target, so a once-a-day schedule fell short on most days
+  for (let i = 0; i < 10; i++) {
+    const { handler, calls } = createHandler();
+    const name = `rand-one-run-${i}`;
+    state.getRepoState('me', name).dailyTarget = { day, min: 2, max: 5, value: 5 };
+
+    const results = await handler.processRepositories([fixedRepo(name)], {}, false, config);
+
+    assert.equal(calls.length, 5);
+    assert.equal(results[0].successful, 5);
+    assert.equal(results[0].skippedCount, 0);
+    assert.equal(handler.checkLimits(fixedRepo(name), config).allowed, false);
+  }
+});
+
+test('an hourly cap limits how many issues one run creates without a skipped attempt', async () => {
+  const { handler, calls } = createHandler();
+  const config = {
+    randomization: {
+      enabled: true,
+      issueCount: { min: 6, max: 6 },
+      timeVariations: { enabled: true, hourly: { min: 2, max: 2 }, daily: { min: 6, max: 6 } }
+    }
+  };
+
+  const results = await handler.processRepositories([fixedRepo('rand-hourly-run')], {}, false, config);
+
+  assert.equal(calls.length, 2);
+  assert.equal(results[0].count, 2);
+  assert.equal(results[0].successful, 2);
+  assert.equal(results[0].skippedCount, 0);
 });
 
 test('an issueCount range rolls a target within the range and keeps it for the day', () => {
