@@ -454,6 +454,23 @@ test('each cron tick runs a scheduled execution with the started config', async 
   assert.equal(seen[0], cfg);
 });
 
+// docs/SCHEDULER_SETUP.md promises nothing is created on start: a restart
+// (health check, deploy) must not add an execution outside the cron schedule
+test('start runs no execution before the first cron tick', async (t) => {
+  const scheduled = stubCronSchedule(t);
+  const originalExecute = executor.execute;
+  let calls = 0;
+  executor.execute = async () => { calls++; return { success: true }; };
+  t.after(() => { executor.execute = originalExecute; });
+
+  assert.equal(scheduler.start({ schedule: { enabled: true, cron: '*/30 * * * *' }, general: {} }), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 0);
+
+  await scheduled[0].callback();
+  assert.equal(calls, 1);
+});
+
 test('runScheduledTask returns a locked or failed execution result unchanged', async (t) => {
   const originalExecute = executor.execute;
   const originalBabysit = babysitter.execute;
