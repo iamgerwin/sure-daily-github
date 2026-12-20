@@ -104,6 +104,45 @@ test('a stale release handle does not remove a later lock of the same process', 
   assert.equal(fs.existsSync(filePath), false);
 });
 
+test('a stale release handle cannot remove a lock reacquired at the same time', (t) => {
+  const filePath = useTmpLockFile(t);
+  const first = acquireRunLock({ now: 1000 });
+  const firstRaw = fs.readFileSync(filePath, 'utf8');
+  first.release();
+
+  const second = acquireRunLock({ now: 1000 });
+  t.after(() => second.release());
+  assert.equal(second.acquired, true);
+  const secondRaw = fs.readFileSync(filePath, 'utf8');
+  assert.notEqual(secondRaw, firstRaw, 'each acquisition has a distinct identity');
+
+  first.release();
+  assert.equal(fs.readFileSync(filePath, 'utf8'), secondRaw);
+  assert.equal(acquireRunLock({ now: 1000 }).acquired, false);
+
+  second.release();
+  assert.equal(fs.existsSync(filePath), false);
+});
+
+test('a replaced same-time lock is not removed by its previous owner', (t) => {
+  const filePath = useTmpLockFile(t);
+  const first = acquireRunLock({ now: 1000 });
+  t.after(() => first.release());
+  fs.rmSync(filePath);
+
+  const second = acquireRunLock({ now: 1000 });
+  t.after(() => second.release());
+  assert.equal(second.acquired, true);
+  const secondRaw = fs.readFileSync(filePath, 'utf8');
+
+  first.release();
+  assert.equal(fs.readFileSync(filePath, 'utf8'), secondRaw);
+  assert.equal(acquireRunLock({ now: 1000 }).acquired, false);
+
+  second.release();
+  assert.equal(fs.existsSync(filePath), false);
+});
+
 test('acquireRunLock reclaims unreadable or expired locks', (t) => {
   const filePath = useTmpLockFile(t);
 
