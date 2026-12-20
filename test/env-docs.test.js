@@ -6,6 +6,17 @@ import { fileURLToPath } from 'url';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+test('state documentation explains both .env locations and their precedence', () => {
+  const docs = fs.readFileSync(path.join(root, 'docs/STATE.md'), 'utf8');
+  const overrides = docs.split('## Overriding State Path')[1]?.split('\n## ')[0];
+  assert.ok(overrides, 'expected a state-path override section');
+  assert.match(overrides, /working directory's `\.env` is read first/);
+  assert.match(overrides, /install directory's `\.env` then fills any variable still unset/);
+  assert.match(overrides, /already set in the environment takes precedence over both files/);
+  assert.match(overrides, /`SDG_STATE_FILE` and `SDG_ISSUE_STATE_FILE`/);
+  assert.match(overrides, /files are loaded before either state store reads its override/);
+});
+
 function listFiles(dir, ext) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
     const full = path.join(dir, entry.name);
