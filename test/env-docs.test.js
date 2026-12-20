@@ -6,6 +6,17 @@ import { fileURLToPath } from 'url';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+test('state documentation explains both .env locations and their precedence', () => {
+  const docs = fs.readFileSync(path.join(root, 'docs/STATE.md'), 'utf8');
+  const overrides = docs.split('## Overriding State Path')[1]?.split('\n## ')[0];
+  assert.ok(overrides, 'expected a state-path override section');
+  assert.match(overrides, /working directory's `\.env` is read first/);
+  assert.match(overrides, /install directory's `\.env` then fills any variable still unset/);
+  assert.match(overrides, /already set in the environment takes precedence over both files/);
+  assert.match(overrides, /`SDG_STATE_FILE` and `SDG_ISSUE_STATE_FILE`/);
+  assert.match(overrides, /files are loaded before either state store reads its override/);
+});
+
 function listFiles(dir, ext) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
     const full = path.join(dir, entry.name);
@@ -14,15 +25,41 @@ function listFiles(dir, ext) {
   });
 }
 
+// Variables are read directly (process.env.NAME) or by name through
+// ledgerFilePath('NAME', ...), which looks them up as process.env[envName]
+const ENV_READS = [
+  /process\.env\.([A-Z][A-Z0-9_]*)/g,
+  /ledgerFilePath\(\s*['"]([A-Z][A-Z0-9_]*)['"]/g
+];
+
 function envVarsReadBySource() {
   const names = new Set();
   for (const file of listFiles(path.join(root, 'src'), '.js')) {
-    for (const match of fs.readFileSync(file, 'utf8').matchAll(/process\.env\.([A-Z][A-Z0-9_]*)/g)) {
-      names.add(match[1]);
+    const source = fs.readFileSync(file, 'utf8');
+    for (const pattern of ENV_READS) {
+      for (const match of source.matchAll(pattern)) names.add(match[1]);
     }
   }
   return [...names].sort();
 }
+
+// A new indirect lookup would be invisible to the documentation check above,
+// so any process.env[...] outside ledgerFilePath fails here until ENV_READS
+// learns how to find the names it reads
+test('every dynamic environment lookup in src/ is one ENV_READS covers', () => {
+  const dynamic = listFiles(path.join(root, 'src'), '.js').flatMap(file =>
+    [...fs.readFileSync(file, 'utf8').matchAll(/process\.env\[([^\]]+)\]/g)]
+      .map(match => `${path.relative(root, file)}: process.env[${match[1]}]`)
+  );
+  assert.deepEqual(dynamic, ['src/utils/ledger-file.js: process.env[envName]']);
+});
+
+test('the documentation check sees the ledger overrides read through ledgerFilePath', () => {
+  const vars = envVarsReadBySource();
+  for (const name of ['SDG_BABYSITTER_STATE_FILE', 'SDG_CONFLICT_FIXER_STATE_FILE', 'SDG_PR_MAINT_STATE_FILE']) {
+    assert.ok(vars.includes(name), `expected ${name} among the variables src/ reads`);
+  }
+});
 
 // An override nobody can find is as good as none: every variable the code
 // reads must be named in the README, a doc, or .env.example
@@ -51,4 +88,24 @@ test('every variable in .env.example is read by src/', () => {
     .map(file => fs.readFileSync(file, 'utf8')).join('\n');
   const unused = offered.filter(name => !new RegExp(`\\b${name}\\b`).test(source));
   assert.deepEqual(unused, []);
+});
+
+// .env.example is the template an install copies into its .env: an override
+// documented only in docs/ is easy to miss there, e.g. SDG_MAX_EXECUTION_MINUTES,
+// without which a hung execution is never detected. Every variable src/ reads,
+// directly or through ledgerFilePath(), must be offered (commented out is fine).
+test('every environment variable read by src/ is offered in .env.example', () => {
+  const example = fs.readFileSync(path.join(root, '.env.example'), 'utf8');
+  const offered = new Set([...example.matchAll(/^#?\s*([A-Z][A-Z0-9_]*)=/gm)].map(match => match[1]));
+
+  const read = new Set(envVarsReadBySource());
+  for (const file of listFiles(path.join(root, 'src'), '.js')) {
+    for (const match of fs.readFileSync(file, 'utf8').matchAll(/ledgerFilePath\(\s*['"]([A-Z][A-Z0-9_]*)['"]/g)) {
+      read.add(match[1]);
+    }
+  }
+  assert.ok(read.has('SDG_BABYSITTER_STATE_FILE'), 'expected ledgerFilePath() overrides to be collected');
+
+  const missing = [...read].filter(name => !offered.has(name)).sort();
+  assert.deepEqual(missing, []);
 });
