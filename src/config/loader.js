@@ -129,6 +129,23 @@ function validateRepoPath(repoPath, label, errors) {
   }
 }
 
+// node-cron accepts expressions that do not run the way they read. A sixth
+// leading field is seconds, so `* * * * * *` or `*/10 * * * * *` start an
+// execution (and its GitHub API calls) several times a minute; fields past
+// the sixth are ignored, so a trailing year such as `0 0 9 * * * 2027` runs
+// every day. Returns the problem, or null for a 5-field expression or a
+// 6-field one whose seconds field is a single number.
+export function cronFieldError(expression) {
+  const fields = String(expression).trim().split(/\s+/);
+  if (fields.length > 6) {
+    return `schedule.cron has ${fields.length} fields; use 5 (minute hour day-of-month month day-of-week) or 6 with a leading seconds field: ${expression}`;
+  }
+  if (fields.length === 6 && !/^\d+$/.test(fields[0])) {
+    return `schedule.cron seconds field must be a single number so the scheduler runs at most once a minute, got "${fields[0]}": ${expression}`;
+  }
+  return null;
+}
+
 // A quoted " daily-updates " would otherwise commit into a folder whose name
 // starts and ends with a space, beside the intended one
 function repoPathText(repoPath) {
@@ -586,6 +603,9 @@ class ConfigLoader {
     } else if (config.schedule?.enabled === true && !cron.validate(config.schedule.cron)) {
       // Otherwise `validate` passes and the scheduler only throws once `start` runs
       errors.push(`schedule.cron is not a valid cron expression: ${config.schedule.cron}`);
+    } else if (config.schedule?.enabled === true) {
+      const cronError = cronFieldError(config.schedule.cron);
+      if (cronError) errors.push(cronError);
     }
 
     if (errors.length > 0) {
