@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { detectTestCommand, runTestCommand, tailLines } from '../src/utils/test-detector.js';
 import { scrubEnv } from '../src/utils/git.js';
+import { detectTestCommand, runTestCommand, tailLines, describeStepFailure } from '../src/utils/test-detector.js';
 
 function repoDir(t, files = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-detect-'));
@@ -263,10 +263,11 @@ test('detectTestCommand returns null without a runnable suite', (t) => {
 test('runTestCommand reports exit code and output', async (t) => {
   const dir = repoDir(t);
   const ok = await runTestCommand('echo hello', { cwd: dir, env: process.env, timeoutMs: 10000 });
-  assert.deepEqual(ok, { code: 0, timedOut: false, output: 'hello\n' });
+  assert.deepEqual(ok, { code: 0, signal: null, timedOut: false, output: 'hello\n' });
 
   const failed = await runTestCommand('echo boom >&2; exit 3', { cwd: dir, env: process.env, timeoutMs: 10000 });
   assert.equal(failed.code, 3);
+  assert.equal(failed.signal, null);
   assert.equal(failed.output, 'boom\n');
 });
 
@@ -296,6 +297,19 @@ for (const stream of ['stdout', 'stderr']) {
     }
   });
 }
+test('runTestCommand reports the signal that killed the command', async (t) => {
+  // The shell kills itself the way the OOM killer would end a test runner
+  const result = await runTestCommand('echo partial; kill -9 $$', { cwd: repoDir(t), env: process.env, timeoutMs: 10000 });
+  assert.deepEqual(result, { code: null, signal: 'SIGKILL', timedOut: false, output: 'partial\n' });
+});
+
+test('describeStepFailure names the killing signal only when there was one', () => {
+  assert.equal(describeStepFailure('tests', 'npm test', { code: 1, signal: null }), 'tests failed (npm test)');
+  assert.equal(describeStepFailure('tests', 'npm test', { code: null, signal: 'SIGKILL' }), 'tests failed (npm test): killed by SIGKILL');
+  assert.equal(describeStepFailure('dependency install', 'npm ci', { code: null, signal: 'SIGSEGV' }), 'dependency install failed (npm ci): killed by SIGSEGV');
+  // A stubbed runner without a signal field keeps the plain reason
+  assert.equal(describeStepFailure('tests', 'make test', { code: 2 }), 'tests failed (make test)');
+});
 
 test('runTestCommand kills a command that exceeds the timeout', async (t) => {
   const result = await runTestCommand('sleep 30', { cwd: repoDir(t), env: process.env, timeoutMs: 100 });
@@ -371,7 +385,7 @@ test('runTestCommand does not inherit credentials excluded from the supplied env
 test('runTestCommand does not kill a command when the timeout exceeds the timer limit', async (t) => {
   // 25 days in ms overflows a 32-bit timer delay, which Node turns into 1ms
   const result = await runTestCommand('sleep 0.3; echo done', { cwd: repoDir(t), env: process.env, timeoutMs: 25 * 24 * 60 * 60 * 1000 });
-  assert.deepEqual(result, { code: 0, timedOut: false, output: 'done\n' });
+  assert.deepEqual(result, { code: 0, signal: null, timedOut: false, output: 'done\n' });
 });
 
 test('runTestCommand keeps a multibyte character split across two writes intact', async (t) => {
@@ -385,7 +399,7 @@ test('runTestCommand keeps a multibyte character split across two writes intact'
 test('runTestCommand returns when the command exits even if a background child holds its output open', async (t) => {
   const started = Date.now();
   const result = await runTestCommand('sleep 30 & echo done', { cwd: repoDir(t), env: process.env, timeoutMs: 20000 });
-  assert.deepEqual(result, { code: 0, timedOut: false, output: 'done\n' });
+  assert.deepEqual(result, { code: 0, signal: null, timedOut: false, output: 'done\n' });
   assert.ok(Date.now() - started < 10000, 'resolved without waiting for the background child');
 });
 
@@ -393,7 +407,7 @@ test('runTestCommand kills processes the command left running after it exits', a
   const dir = repoDir(t);
   const marker = path.join(dir, 'leftover-ran');
   const result = await runTestCommand(`(sleep 1; touch "${marker}") >/dev/null 2>&1 & echo done`, { cwd: dir, env: process.env, timeoutMs: 10000 });
-  assert.deepEqual(result, { code: 0, timedOut: false, output: 'done\n' });
+  assert.deepEqual(result, { code: 0, signal: null, timedOut: false, output: 'done\n' });
   await new Promise(resolve => setTimeout(resolve, 1500));
   assert.equal(fs.existsSync(marker), false);
 });
