@@ -776,7 +776,7 @@ test('a blank or whitespace-only SDG_PR_MAINT_LOCK_FILE keeps the default lock',
 });
 
 test('a relative SDG_PR_MAINT_LOCK_FILE resolves against the project root, not the working directory', (t) => {
-  withLockEnv(t, 'tmp/pr-maint.lock');
+  withLockEnv(t, ' tmp/pr-maint.lock ');
   const cwd = process.cwd();
   const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-pr-maint-cwd-'));
   t.after(() => {
@@ -794,15 +794,6 @@ test('an absolute SDG_PR_MAINT_LOCK_FILE is used as is, ignoring surrounding whi
   const file = path.join(os.tmpdir(), 'sdg-pr-maint.lock');
   withLockEnv(t, `  ${file}\n`);
   assert.equal(prMaintLockFile(), file);
-});
-
-test('a relative SDG_PR_MAINT_LOCK_FILE resolves under the project root whatever the working directory', (t) => {
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  process.env.SDG_PR_MAINT_LOCK_FILE = ' locks/pr-maint.lock ';
-  t.after(() => { delete process.env.SDG_PR_MAINT_LOCK_FILE; });
-  assert.equal(prMaintLockFile(), path.join(root, 'locks', 'pr-maint.lock'));
-  process.env.SDG_PR_MAINT_LOCK_FILE = '  ';
-  assert.match(prMaintLockFile(), /data[\\/]pr-maint\.lock$/);
 });
 
 // ---- review regressions ----
