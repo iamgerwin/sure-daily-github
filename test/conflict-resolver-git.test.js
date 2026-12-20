@@ -123,6 +123,75 @@ test('resolveConflicts refuses delete/modify conflicts', async (t) => {
   assert.match(result.reason, /deleted on one side/);
 });
 
+// numbered() without the given 1-based line numbers
+function numberedWithout(...lines) {
+  return numbered().split('\n').filter((_, i) => !lines.includes(i + 1)).join('\n');
+}
+
+test('resolveConflicts keeps a newer edit over an older deletion of the same lines', async (t) => {
+  const dir = await conflictedRepo(t, {
+    base: { 'app.txt': numbered() },
+    master: [[{ 'app.txt': numberedWithout(5, 6) }, '2026-01-01T00:00:00Z']],
+    feature: [[{ 'app.txt': numbered({ 5: 'feature 5', 6: 'feature 6' }) }, '2026-02-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file: 'app.txt', hunks: ['ours'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, 'app.txt'), 'utf8'), numbered({ 5: 'feature 5', 6: 'feature 6' }));
+  assert.equal((await runGit(['ls-files', '-u'], { cwd: dir })).stdout, '');
+});
+
+test('resolveConflicts keeps a newer deletion over an older edit of the same lines', async (t) => {
+  const dir = await conflictedRepo(t, {
+    base: { 'app.txt': numbered() },
+    master: [[{ 'app.txt': numberedWithout(5, 6) }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'app.txt': numbered({ 5: 'feature 5', 6: 'feature 6' }) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file: 'app.txt', hunks: ['theirs'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, 'app.txt'), 'utf8'), numberedWithout(5, 6));
+  assert.equal((await runGit(['ls-files', '-u'], { cwd: dir })).stdout, '');
+});
+
+// The deleting side has no lines to blame, so its time is its newest commit to
+// the file since the merge base: a later edit elsewhere in the file counts
+test('resolveConflicts dates a deleted hunk by the deleting side\'s newest commit to the file', async (t) => {
+  const dir = await conflictedRepo(t, {
+    base: { 'app.txt': numbered() },
+    master: [
+      [{ 'app.txt': numberedWithout(5, 6) }, '2026-01-01T00:00:00Z'],
+      [{ 'app.txt': numberedWithout(5, 6).replace('line 12\n', 'master 12\n') }, '2026-03-01T00:00:00Z']
+    ],
+    feature: [[{ 'app.txt': numbered({ 5: 'feature 5', 6: 'feature 6' }) }, '2026-02-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file: 'app.txt', hunks: ['theirs'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, 'app.txt'), 'utf8'), numberedWithout(5, 6).replace('line 12\n', 'master 12\n'));
+});
+
+test('resolveConflicts leaves a deletion and an edit made at the same time for review', async (t) => {
+  const date = '2026-01-01T00:00:00Z';
+  const dir = await conflictedRepo(t, {
+    base: { 'app.txt': numbered() },
+    master: [[{ 'app.txt': numberedWithout(5, 6) }, date]],
+    feature: [[{ 'app.txt': numbered({ 5: 'feature 5', 6: 'feature 6' }) }, date]]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.match(result.reason, /app\.txt: conflict hunk 1 changed at the same time on both sides/);
+  assert.notEqual((await runGit(['ls-files', '-u'], { cwd: dir })).stdout, '');
+});
+
 test('resolveConflicts refuses binary conflicts', async (t) => {
   const dir = await conflictedRepo(t, {
     base: { 'blob.bin': 'a\0base\n' },
