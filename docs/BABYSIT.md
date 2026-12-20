@@ -17,6 +17,9 @@ sure-daily-github babysit --repo me/app --pr 42   # only this pull request
 sure-daily-github babysit --dry-run               # triage and print the plan; change nothing
 ```
 
+`general.dryRun: true` in the config has the same effect as `--dry-run`, for a
+manual scan and for the scan the scheduler runs after each execution.
+
 With `--pr`, a pull request the scan would not pick up is reported as skipped
 with the reason instead of an empty scan: `not an open pull request labeled
 <label>` when it is closed or lacks the babysit label, or `not authored by
@@ -62,7 +65,9 @@ them, and other repositories are never queried.
 Commands are spawned with an argument array and no shell. The prompt, which
 embeds untrusted review text, goes to the engine's **stdin**, never into argv,
 so it cannot be read as shell syntax or hit the OS argument-size limit
-(`E2BIG`). Comments are also **batched**: one engine call gets at most about
+(`E2BIG`). The PR title, which the PR author writes, appears in the prompt as
+a JSON string literal and is marked untrusted like the comment bodies, so its
+quotes or newlines cannot pass as prompt instructions. Comments are also **batched**: one engine call gets at most about
 100,000 characters of comment bodies (a comment is never split from its id),
 and large reviews take several calls whose results are merged.
 
@@ -88,7 +93,8 @@ system**, not by the prompt:
     `ncat`, `socat`, `telnet`, `ftp`
   - `sudo`
   - bypass forms: `git -c/-C/--git-dir/--work-tree/...`, `*/git …`, `env`,
-    `eval`, `exec`, `command`, `xargs`, `bash/sh/zsh -c`
+    `eval`, `exec`, `command`, `xargs`, `bash/sh/zsh -c`, and each non-git
+    command above by absolute path (`*/curl …`, `*/sh -c …`)
 
   `edit` is allowed, `external_directory` is denied (edits and reads stay in
   the checkout), and `webfetch` and `websearch` are denied.
@@ -111,6 +117,11 @@ system**, not by the prompt:
   - the `ssh`, `ext`, and `git` protocols set to `never`, plus
     `GIT_SSH_COMMAND=false`
   - `GH_CONFIG_DIR=/dev/null`
+  - `core.hooksPath=/dev/null`, `core.fsmonitor=false`,
+    `commit.gpgSign=false`, and `core.editor=false`: a hook, fsmonitor
+    command, `gpg.program`, or editor the engine writes into the clone's
+    `.git/` never runs through its own `git commit` or `git status` (a
+    `git commit` without `-m` fails instead of opening an editor)
 
   So even a command the policy misses finds no git or `gh` credential under
   `HOME`.
@@ -122,8 +133,14 @@ read files under `HOME` (for example `~/.ssh` keys) directly. The environment
 lockdown removes the git and `gh` credentials those programs would normally
 pick up, and the engine never has the GitHub token. Full isolation of
 arbitrary PR code needs an OS sandbox (container or dedicated user), which is
-outside babysit. claude does not have this gap: Bash is limited to the
-allowlist. In short, the enforceable boundary covers git, `gh`, and network
+outside babysit. claude does not have the interpreter gap: Bash is limited to
+the allowlist. Its Edit and Write tools can still reach the clone's `.git/`,
+though, and a filter driver (`filter.<name>.clean`) or diff driver
+(`diff.<name>.textconv`, `diff.external`) defined there and selected through
+`.gitattributes` runs a command through the allowlisted `git add`, `git diff`,
+`git log`, or `git show`. Driver names are arbitrary, so the environment
+cannot switch them off; that needs the engine to refuse writes under `.git/`.
+In short, the enforceable boundary covers git, `gh`, and network
 (egress) commands plus directories outside the checkout; closing the
 interpreter gap completely requires running the engine in a container.
 
@@ -151,9 +168,18 @@ interpreter gap completely requires running the engine in a container.
    including commits the engine makes.
 4. **Triage.** The engine gets the comments plus the PR diff and must write
    `{"comments":[{"id","action","reasoning","plan"}]}` to a JSON file. Its
-   stdout is never parsed. Each comment gets one action: `fix`, `defer`,
-   `wontfix`, or `note`. Anything the engine changed during triage is
-   discarded.
+   stdout is never parsed. A leading byte order mark, or one markdown code
+   fence around the whole file (```` ```json ... ``` ````), is removed before
+   the file is parsed and validated; this also applies to the implement
+   report. Text outside the fence still makes the file invalid. Each comment
+   gets one action: `fix`, `defer`, `wontfix`, or `note`. A comment listed
+   twice with the same action keeps its first entry; a comment listed with
+   different actions (say `wontfix` and `fix`) gets no decision, so neither
+   is acted on and it is charged an attempt like any other undecided
+   comment. An entry with an unknown action or empty reasoning is dropped:
+   that comment stays undecided and is charged an attempt with the reason,
+   while the other comments in the same engine call keep their decisions.
+   Anything the engine changed during triage is discarded.
 5. **Implement** (only if there are `fix` items). The engine applies the
    fixes, adds tests, and commits with conventional messages. If it leaves
    uncommitted edits, babysit commits them as
@@ -168,14 +194,23 @@ interpreter gap completely requires running the engine in a container.
    uncharged when it could not be started or wrote no report); the other
    calls' results are kept.
 6. **Verify.** The new commits must descend linearly from the PR head (no
-   rewritten history, no merges). `Co-Authored-By` and `Generated with` lines
-   are stripped from their messages, keeping authors and trees. The working
+   rewritten history, no merges). Attribution lines are stripped from their
+   messages, keeping authors and trees: `Co-Authored-By` trailers,
+   `Generated with` footers, lines carrying the robot emoji, and any other
+   `*-by:` trailer (`Assisted-by:`, `Signed-off-by:`...) naming Claude,
+   Anthropic or an `@anthropic.com` address. Trailers naming people, and
+   subject or body text that merely mentions Claude, are kept. The working
    tree must be clean. Then the **test gate** runs: `testCommand`, or a command
    detected the same way as `fix-conflicts` (`npm test` after installing
-   from the npm, pnpm, yarn or bun lockfile, or with `npm install` when
+   from the npm, pnpm, yarn or bun lockfile, `yarn test` for a yarn one, or with `npm install` when
    dependencies are declared but no lockfile is committed, a `Makefile`
-   `test` target, `go test ./...` for a `go.mod`, or `cargo test` for a
-   `Cargo.toml`). If no test
+   `test` target, a `composer.json` `test` script after `composer install`,
+   `go test ./...` for a `go.mod`, `cargo test` for a `Cargo.toml`,
+   `swift test` for a `Package.swift`, or
+   `mvn -B test` / `gradle test` for a Maven or Gradle build, via its
+   `mvnw` / `gradlew` wrapper when committed, or `deno task test` (when a
+   `test` task is defined) or `deno test` for a `deno.json` or `deno.jsonc`, or
+   `dotnet test` for a lone root solution or .NET project). If no test
    command can be found, nothing is pushed. Set `testCommand: "true"` to opt a
    repository out deliberately. Afterwards HEAD must still be the tested
    commit and tracked files unmodified.
@@ -201,6 +236,13 @@ interpreter gap completely requires running the engine in a container.
    removed). A bot is asked to re-review only when this run pushed a commit,
    and only once per pushed head, even if it opened several threads. Humans
    are never mentioned.
+
+   Every reply body, and the reasoning kept in the ledger, has credentials
+   replaced with `[redacted]` before it is queued: GitHub tokens (`ghp_`,
+   `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`) and Anthropic keys
+   (`sk-ant-`) of 20 or more characters after the prefix. The engine reads
+   PR code and command output, so its reasoning can quote a key; the reply is
+   still posted, without it.
 
 ## Reply delivery
 
@@ -258,8 +300,10 @@ change the work tree after the engine is done.
 relative value is resolved against the project root, not the working directory)
 records each comment, keyed by repository, PR, and comment id. Each entry
 holds its state, the PR head SHA at handling time, the action, the reply id,
-and the commit SHA. Writes are atomic (write, then rename). A corrupt file is
-backed up to `.bak` and the ledger starts fresh.
+and the commit SHA. Writes are atomic (write, then rename). A corrupt or
+unreadable file is copied to `.bak` and the ledger starts fresh; the error
+line says whether that copy was kept or failed (in which case the next save
+replaces the only copy, and already answered comments may be answered again).
 
 | State       | Meaning | Reprocessed? |
 |-------------|---------|--------------|
@@ -271,7 +315,12 @@ backed up to `.bak` and the ledger starts fresh.
 | `failed`    | triage, the engine (exit or timeout), tests, or a reported `failed` fix | retried once more; after 2 failures the thread gets a "leaving this for manual follow-up" reply and is left alone |
 
 Queued replies live under `deliveries`, unreconciled pushes under
-`pushIntents`, and the round-robin position under `cursor`. Some failures are not charged against a comment and leave it
+`pushIntents`, and the round-robin position under `cursor`. A queued reply
+without its list of comment `keys`, or a delivery or push intent that is not an
+object (a hand edit or a damaged file), is dropped when the ledger loads and
+reported on stderr, so it cannot abort every later scan; comment entries are
+never dropped this way, since losing one would answer its comment again.
+Some failures are not charged against a comment and leave it
 pending: an engine that cannot be spawned (`E2BIG`, `ENOENT`, `EACCES`), a
 missing or invalid implement report, an item the report left out, a push
 rejected because the branch moved, and an interrupt. A failure in the
@@ -283,7 +332,8 @@ current run (except a rescheduled push) makes the command exit `1`.
 - **Pinned-SHA, fast-forward-only push.** Only the exact SHA that passed the
   test gate is pushed, with a non-force push.
 - **Test gate.** Nothing is pushed unless the tests pass within
-  `testTimeoutMinutes`.
+  `testTimeoutMinutes`. A failed or timed-out gate logs the last lines of
+  the command's output as a warning.
 - **No attribution.** Commit messages are checked and cleaned before the push.
 - **Hooks disabled.** Every git call sets `core.hooksPath` to the null device
   on the command line, which beats anything written to the clone's config.

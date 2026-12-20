@@ -45,9 +45,12 @@ export function isCleanlyMergeable(pr) {
 const headMoved = (e, pr) => Boolean(e.headSha && pr?.headRefOid) && pr.headRefOid !== e.headSha;
 
 // The allowlist of clearing conditions the AI may act on, shared by the
-// planner and the needs-human rule; any other reason waits for a human
+// planner and the needs-human rule; any other reason waits for a human.
+// Each text is shown in the sticky comment and the dashboard as the promise a
+// human waits on, so it names only what `met` checks: an escalation records
+// the head SHA alone, so a base branch push never clears one.
 export const CLEAR_CONDITIONS = {
-  attempts: { text: 'the head or base moves', met: (e, pr) => headMoved(e, pr) },
+  attempts: { text: 'a new commit is pushed', met: (e, pr) => headMoved(e, pr) },
   uncertain: { text: 'a new commit is pushed', met: (e, pr) => headMoved(e, pr) },
   scorecard: { text: 'a new commit is pushed', met: (e, pr) => headMoved(e, pr) },
   'tests-red': { text: 'checks pass on a new head', met: (e, pr) => headMoved(e, pr) && pr.checks === 'SUCCESS' },
@@ -83,6 +86,16 @@ export function downgradeMode(mode) {
 export function actionText(action) {
   if (action.type === 'comment.upsert') return String(action.payload?.body ?? '');
   if (action.type === 'status.post') return String(action.payload?.description ?? '');
+  return null;
+}
+
+// Why the text-safety rule would refuse this text, or null when it passes.
+// Exported so renderers can leave out repository-derived text (an owner or
+// repository name such as "claude-tools") instead of writing a body the rule
+// denies as impossible, which trips the breaker on every tick.
+export function unsafeTextReason(text) {
+  if (ATTRIBUTION_PATTERN.test(text)) return 'text contains attribution';
+  if (SECRET_PATTERN.test(text)) return 'text contains a secret pattern';
   return null;
 }
 
@@ -152,10 +165,7 @@ export const RULES = [
     kind: 'impossible',
     check: (action) => {
       const text = actionText(action);
-      if (text === null) return null;
-      if (ATTRIBUTION_PATTERN.test(text)) return 'text contains attribution';
-      if (SECRET_PATTERN.test(text)) return 'text contains a secret pattern';
-      return null;
+      return text === null ? null : unsafeTextReason(text);
     }
   },
   {
