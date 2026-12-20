@@ -3,13 +3,14 @@ import { Command } from 'commander';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { readFileSync } from 'fs';
-import executor, { describeFailures, describeRunMode, getRunExitCode, randomizationCountsIgnoredReason } from './core/executor.js';
-import scheduler from './core/scheduler.js';
+import executor, { describeFailures, describeRunMode, getRunExitCode, randomizationCountsIgnoredReason, contentTemplateLabelsIgnored } from './core/executor.js';
+import scheduler, { scheduleTimezone } from './core/scheduler.js';
 import ConflictFixer, { distinctRepoCount, parseScanTimeout, unmatchedGateEntries } from './core/conflict-fixer.js';
-import babysitter, { getBabysitExitCode } from './core/babysitter.js';
+import babysitter, { describeBabysitResult, getBabysitExitCode } from './core/babysitter.js';
 import prMaint, { getPrMaintExitCode } from './core/pr-maint.js';
-import config, { PR_MAINT_MODES, defaultConfigPath } from './config/loader.js';
+import config, { PR_MAINT_MODES, defaultConfigPath, readGitHubToken } from './config/loader.js';
 import { getTemplateDateParts, formatNextIssueTime } from './utils/template-date.js';
+import logger from './utils/logger.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -114,19 +115,8 @@ program
 
       console.log(`\n✅ Babysit scan completed${result.dryRun ? ' (dry run)' : ''}\n`);
       for (const r of result.results) {
-        const name = `${r.owner}/${r.repo}${r.number !== undefined ? `#${r.number}` : ''}`;
-        if (r.error) {
-          console.error(`❌ ${name}: ${r.error}`);
-        } else if (r.skipped) {
-          console.log(`⏭️  ${name}: ${r.reason}`);
-        } else if (r.planned) {
-          console.log(`📝 ${name}: ${r.planned.length} planned action(s)`);
-          r.planned.forEach(p => console.log(`   ${p.action.padEnd(7)} ${p.id} by ${p.author}: ${p.reasoning}`));
-          (r.undecided || []).forEach(id => console.log(`   ???     ${id}: no triage decision`));
-        } else {
-          const c = r.counts;
-          console.log(`🔧 ${name}: addressed ${c.addressed}, deferred ${c.deferred}, wontfix ${c.wontfix}, noted ${c.noted}, failed ${c.failed}${r.commitSha ? ` (pushed ${r.commitSha.slice(0, 12)})` : ''}`);
-          (r.failures || []).forEach(f => console.error(`   ❌ ${f.id}: ${f.error}`));
+        for (const { error, text } of describeBabysitResult(r)) {
+          (error ? console.error : console.log)(text);
         }
       }
 
@@ -202,6 +192,7 @@ program
           continue;
         }
         console.log(`📋 ${name} (dashboard ${r.dashboard})`);
+        if (r.notOpen) console.log(`   #${r.notOpen} is not an open pull request; no pull request was acted on`);
         for (const p of r.prs) {
           const state = p.skip ? `skipped (${p.skip})` : (p.lifecycle || 'none');
           const notes = [p.priority, p.changed ? null : 'unchanged'].filter(Boolean).join(', ');
@@ -243,7 +234,9 @@ program
       console.log('\n🚀 Sure Daily GitHub - Scheduler Started\n');
       console.log(`Schedule:  ${cfg.schedule.cron}`);
       console.log(`Timezone:  ${cfg.schedule.timezone || cfg.general.timezone}`);
-      console.log(`Logs:      ./logs/\n`);
+      // The logger writes under the install directory, so "./logs/" was wrong
+      // whenever the scheduler was started from anywhere else
+      console.log(`Logs:      ${logger.describeDestination()}\n`);
       console.log('Press Ctrl+C to stop\n');
 
       // Keep process alive; SIGINT and SIGTERM stop it
@@ -390,6 +383,16 @@ program
     }
   });
 
+// The loader's validation errors already start with this heading; adding it
+// again printed "Configuration validation failed: Configuration validation
+// failed:" for every invalid config. Other load errors (a missing file, a
+// YAML syntax error) still get it.
+const VALIDATION_FAILED = 'Configuration validation failed:';
+function validationFailureMessage(error) {
+  const message = String(error?.message ?? error);
+  return message.startsWith(VALIDATION_FAILED) ? message : `${VALIDATION_FAILED} ${message}`;
+}
+
 // Validate command - validate configuration
 program
   .command('validate')
@@ -397,8 +400,13 @@ program
   .option('--config <path>', 'Path to configuration file')
   .action((options) => {
     try {
-      const cfg = config.load(options.config);
+      // Only the config file is checked and GitHub is never called, so a
+      // missing token is reported instead of failing; a malformed one still fails
+      const cfg = config.load(options.config, { requireToken: false });
       console.log('✅ Configuration is valid');
+      if (!readGitHubToken()) {
+        console.log('   ⚠️  GITHUB_TOKEN is not set: run, start, babysit, fix-conflicts and pr-maint need it');
+      }
       console.log(`   Repositories: ${cfg.repositories.length}`);
       console.log(`   Mode: ${describeRunMode(cfg)}`);
 
@@ -412,7 +420,11 @@ program
         console.log(`   Daily target: ${targetStr}`);
       }
 
-      console.log(`   Scheduler: ${cfg.schedule?.enabled ? 'enabled' : 'disabled'}`);
+      // The cron and the zone it fires in (schedule.timezone falls back to
+      // general.timezone), so a schedule running at the wrong hour shows here
+      console.log(`   Scheduler: ${cfg.schedule?.enabled
+        ? `enabled (cron "${cfg.schedule.cron}" in ${scheduleTimezone(cfg)})`
+        : 'disabled'}`);
       console.log(`   Babysit: ${cfg.babysit.enabled ? 'enabled' : 'disabled'} (label "${cfg.babysit.label}", ${cfg.babysit.engine} ${cfg.babysit.model})`);
       console.log(`   PR maintenance: ${cfg.prMaint.enabled ? 'enabled' : 'disabled'} (${cfg.prMaint.mode} mode, authors ${cfg.prMaint.authors.join(', ')})`);
 
@@ -429,13 +441,17 @@ program
         console.log(`   Strategy: ${cfg.repositorySelection.strategy}`);
       }
 
+      if (contentTemplateLabelsIgnored(cfg)) {
+        console.log('   ⚠️  contentTemplate.labels is not used: issues get each repository\'s labels (and contentTemplates[].labels in advanced issue mode)');
+      }
+
       // A mistyped entry validates but never matches, so fix-conflicts would
       // silently skip the intended repository (or fix a denylisted one)
       for (const { field, entry } of unmatchedGateEntries(cfg.repositories, cfg.conflictFixer)) {
         console.log(`   ⚠️  conflictFixer.${field} entry "${entry}" matches no configured repository`);
       }
     } catch (error) {
-      console.error('❌ Configuration validation failed:', error.message);
+      console.error(`❌ ${validationFailureMessage(error)}`);
       process.exit(1);
     }
   });
@@ -475,10 +491,10 @@ repositories:
     repo: "your-repo"
     enabled: true
     # branch: "main"  # Omit to use the repository's default branch
-    commitMessage: "docs: daily update \${date}"
+    commitMessage: "docs: daily update \${date}"  # Also \${time}, \${timestamp}, \${repo}
 
 contentTemplate:
-  # Variables: \${date}, \${time} (in general.timezone), \${timestamp} (UTC ISO)
+  # Variables: \${date}, \${time} (in general.timezone), \${timestamp} (UTC ISO), \${repo}
   title: "Daily Update"
   body: "Automated update for \${date} at \${timestamp}"
 `;
@@ -490,7 +506,9 @@ contentTemplate:
       console.log(`1. Edit ${configPath} with your settings`);
       console.log('2. Set GITHUB_TOKEN in .env file');
       console.log(`3. Try it: node src/cli.js run --dry-run${configFlag}`);
-      console.log('4. To run on a schedule, set schedule.enabled: true, then: npm start');
+      // `npm start` reads the default config path, not a file written elsewhere
+      const startCommand = options.config ? `node src/cli.js start${configFlag}` : 'npm start';
+      console.log(`4. To run on a schedule, set schedule.enabled: true, then: ${startCommand}`);
     } catch (error) {
       console.error('❌ Error:', error.message);
       process.exit(1);

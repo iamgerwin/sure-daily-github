@@ -1,28 +1,44 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { randomUUID } from 'crypto';
+import { clampTimerMs } from './process.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Anchored to the project root so the service and a manual `cli.js run` share it
-const PROJECT_ROOT = path.join(__dirname, '../..');
-const DEFAULT_LOCK_FILE = path.join(PROJECT_ROOT, 'data/run.lock');
-// Fallback for PID reuse: a lock older than this is reclaimed even if its PID is alive
+const DEFAULT_LOCK_FILE = path.join(__dirname, '../../data/run.lock');
+// Fallback for PID reuse: a lock older than this is reclaimed even if its PID is
+// alive. A live holder refreshes its start time (see startRefresh), so only a
+// lock nobody refreshes, one left behind under a reused PID, gets this old.
 const DEFAULT_STALE_MS = 2 * 60 * 60 * 1000;
 
-// A relative override is anchored to the project root like the default:
-// resolved against the working directory, the service (run from its
-// WorkingDirectory) and a manual `cli.js run` started elsewhere would take two
-// different locks and run at the same time on the same state files.
-// Surrounding whitespace (a systemd Environment= line) is ignored, and a blank
-// value keeps the default.
-export function lockFilePath() {
-  const text = String(process.env.SDG_RUN_LOCK_FILE ?? '').trim();
-  return text ? path.resolve(PROJECT_ROOT, text) : DEFAULT_LOCK_FILE;
+const PROJECT_ROOT = path.join(__dirname, '../..');
+
+// A lock only excludes processes that agree on its path. A relative override
+// would resolve against each process's working directory, so the service (run
+// from its WorkingDirectory) and a manual `cli.js run` started elsewhere would
+// take different locks and race on the state files. Relative values are
+// anchored to the project root like the default; surrounding whitespace (a
+// systemd Environment= line) is ignored, and a blank value keeps the default.
+export function resolveLockPath(value, defaultPath) {
+  const text = String(value ?? '').trim();
+  if (!text) return defaultPath;
+  return path.resolve(PROJECT_ROOT, text);
 }
 
-function staleMs() {
-  const value = Number(process.env.SDG_RUN_LOCK_STALE_MS);
-  return Number.isFinite(value) && value > 0 ? value : DEFAULT_STALE_MS;
+export function lockFilePath() {
+  return resolveLockPath(process.env.SDG_RUN_LOCK_FILE, DEFAULT_LOCK_FILE);
+}
+
+// Whole milliseconds only, ignoring surrounding whitespace (a systemd
+// Environment= or env-file line), as GITHUB_REQUEST_RETRIES is read. Number()
+// also accepts "0x10", "1e-3" or "0.5": each a stale age of a few milliseconds
+// or less, so any second run would reclaim a live holder's lock and race it on
+// the state files the lock protects. Anything else keeps the 2 hour default.
+export function staleMs(value = process.env.SDG_RUN_LOCK_STALE_MS) {
+  const text = String(value ?? '').trim();
+  const ms = Number(text);
+  return /^[0-9]+$/.test(text) && Number.isSafeInteger(ms) && ms > 0 ? ms : DEFAULT_STALE_MS;
 }
 
 // Contents of each lock this process currently holds, by path. A lock naming
@@ -96,6 +112,21 @@ function createLockFile(filePath, contents) {
 // both would run. Renaming is atomic, so exactly one caller moves the lock aside,
 // and a caller that moved a lock other than the stale one it read (a fresh lock
 // taken meanwhile) puts it back before giving up.
+// The fresh lock is put back by hard-linking the moved file, which writes no
+// data: rewriting it through a new temp file fails on a full disk or quota,
+// and the moved copy is then deleted, so the live holder would lose its lock
+// and the next caller would run alongside it. Like createLockFile, the link
+// fails with EEXIST if a lock was taken meanwhile; a filesystem without hard
+// links falls back to rewriting the contents.
+function restoreLock(moved, filePath, raw) {
+  try {
+    fs.linkSync(moved, filePath);
+  } catch (error) {
+    if (!NO_LINK_CODES.has(error.code)) throw error;
+    createLockFile(filePath, raw);
+  }
+}
+
 function reclaimStaleLock(filePath, staleRaw) {
   const moved = `${filePath}.${process.pid}.${Date.now()}.stale`;
   try {
@@ -109,7 +140,7 @@ function reclaimStaleLock(filePath, staleRaw) {
     const raw = readRaw(moved);
     if (raw !== null && raw !== staleRaw) {
       try {
-        createLockFile(filePath, raw);
+        restoreLock(moved, filePath, raw);
       } catch (error) {
         if (error.code !== 'EEXIST') throw error;
       }
@@ -128,10 +159,21 @@ export function acquireRunLock({ now = Date.now(), filePath = lockFilePath() } =
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const contents = JSON.stringify({ pid: process.pid, startedAt: now });
+      // PID and timestamp can repeat when a lock is released and reacquired
+      // within one millisecond. Give each acquisition its own identity so an
+      // earlier release handle cannot remove the new owner's lock.
+      const contents = JSON.stringify({ pid: process.pid, startedAt: now, token: randomUUID() });
       createLockFile(filePath, contents);
       heldLocks.set(filePath, contents);
-      return { acquired: true, release: () => releaseRunLock(filePath, contents) };
+      const held = { contents };
+      const stopRefresh = startRefresh(filePath, held);
+      return {
+        acquired: true,
+        release: () => {
+          stopRefresh();
+          releaseRunLock(filePath, held.contents);
+        }
+      };
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
     }
@@ -142,6 +184,48 @@ export function acquireRunLock({ now = Date.now(), filePath = lockFilePath() } =
       return { acquired: false, holder };
     }
     reclaimStaleLock(filePath, raw);
+  }
+}
+
+// A run that outlasts the stale age (a babysit scan of several PRs, a long
+// test gate) would otherwise have its live lock reclaimed by the next tick or
+// a manual run, and both would update the state files at once. While held,
+// the lock's start time is rewritten every quarter of the stale age, so its
+// age never reaches the limit. Only a lock still holding this acquisition's
+// contents is refreshed; one that was released or reclaimed stops the timer.
+// The timer is unref'd so it never keeps the process alive.
+function startRefresh(filePath, held) {
+  const timer = setInterval(() => {
+    const next = refreshLock(filePath, held.contents);
+    if (next === null) {
+      clearInterval(timer);
+      return;
+    }
+    if (heldLocks.get(filePath) === held.contents) heldLocks.set(filePath, next);
+    held.contents = next;
+  }, clampTimerMs(Math.max(10, Math.floor(staleMs() / 4))));
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
+// Replaces the lock with a fresh start time through a temp file and rename, so
+// a reader never sees it partly written. Returns the new contents, the current
+// ones when the rewrite failed (a full disk; the next tick tries again), or
+// null when the lock is no longer ours. Never throws: it runs from a timer,
+// where an exception would crash the process.
+function refreshLock(filePath, current) {
+  if (readRaw(filePath) !== current) return null;
+  // Keep this acquisition's token so the lock still identifies it
+  const token = parseLock(current)?.token ?? randomUUID();
+  const next = JSON.stringify({ pid: process.pid, startedAt: Date.now(), token });
+  const tmpFile = `${filePath}.${process.pid}.${Date.now()}.refresh.tmp`;
+  try {
+    fs.writeFileSync(tmpFile, next, { flag: 'wx' });
+    fs.renameSync(tmpFile, filePath);
+    return next;
+  } catch (_) {
+    try { fs.rmSync(tmpFile, { force: true }); } catch (_) {}
+    return current;
   }
 }
 
