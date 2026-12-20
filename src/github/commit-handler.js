@@ -178,14 +178,16 @@ class CommitHandler {
     return results;
   }
 
-  async getStatus(repositories, timezone = 'UTC') {
+  // One clock reading rolls the target and counts the day, so a status read
+  // across midnight cannot pair one day's target with the next day's count
+  async getStatus(repositories, timezone = 'UTC', now = new Date()) {
     const status = [];
 
     for (const repo of repositories) {
       const repoState = state.getRepoState(repo.owner, repo.repo);
-      const target = this.resolveDailyTarget(repo, timezone);
+      const target = this.resolveDailyTarget(repo, timezone, now);
       // Daily window counter covers both commits and issues (simple issue mode reuses this status)
-      const { allowed: needsCommit, counts } = state.isWithinLimits(repo.owner, repo.repo, { dailyMax: target }, timezone);
+      const { allowed: needsCommit, counts } = state.isWithinLimits(repo.owner, repo.repo, { dailyMax: target }, timezone, now);
 
       status.push({
         owner: repo.owner,
