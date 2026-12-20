@@ -1,7 +1,8 @@
 import { createOctokit } from './octokit.js';
+import { fitIssueTitle, fitIssueBody } from './issue-limits.js';
 import logger from '../utils/logger.js';
 import randomizer from '../utils/randomizer.js';
-import stateManager from '../utils/state.js';
+import stateManager, { stripBom } from '../utils/state.js';
 import { getTemplateDateParts } from '../utils/template-date.js';
 import { DEFAULT_CONTENT_TEMPLATE } from '../config/loader.js';
 import fs from 'fs/promises';
@@ -50,6 +51,22 @@ export function pendingIssueTime(nextIssueTime, intervalMinutes, now = Date.now(
   return nextIssueTime - now > maxMinutes * 60 * 1000 ? null : nextIssueTime;
 }
 
+// The nextIssueTime a run keeps at `now` given the longest wait the
+// repository's intervalMinutes allows (0 without intervalMinutes). A wait
+// within that bound is kept as is. One further ahead is not:
+// - if its gap from lastIssueTime fits the interval, it was rolled under the
+//   current setting and the clock has since been stepped back, so it counts as
+//   elapsed (null), as pendingIssueTime treats it;
+// - otherwise (written while the clock ran ahead, before intervalMinutes was
+//   shortened, or edited) it is capped to the longest wait from now;
+// - without intervalMinutes a leftover wait is cleared (null).
+export function boundedIssueTime(nextIssueTime, lastIssueTime, longestWaitMs, now = Date.now()) {
+  if (typeof nextIssueTime !== 'number' || !(nextIssueTime > now + longestWaitMs)) return nextIssueTime;
+  if (longestWaitMs <= 0) return null;
+  const rolled = Number.isFinite(lastIssueTime) && nextIssueTime - lastIssueTime <= longestWaitMs;
+  return rolled ? null : now + longestWaitMs;
+}
+
 // The loader normalizes dailyTarget to { min, max }; a bare number is one value
 const targetBounds = (dailyTarget) => (typeof dailyTarget === 'object'
   ? dailyTarget
@@ -96,7 +113,9 @@ class AdvancedIssueHandler {
   async loadState() {
     try {
       const data = await fs.readFile(this.stateFile, 'utf-8');
-      const parsed = JSON.parse(data);
+      // A hand-edited file saved with a byte order mark is still this state,
+      // not a corrupt one to reset (which would repeat today's issues)
+      const parsed = JSON.parse(stripBom(data));
       if (!isPlainObject(parsed)) throw new Error('issue state is not a JSON object');
       // An array would drop every repo entry on save (so the daily target is
       // never reached) and a string or number would crash the run
@@ -177,7 +196,9 @@ class AdvancedIssueHandler {
     const existing = Object.keys(state.repositories)
       .find(k => k.toLowerCase() === lower && isPlainObject(state.repositories[k]));
     if (existing) return existing;
-    return state.repositories[repo.repo] ? repo.repo : key;
+    // Legacy name-only entries must belong to the loaded state: names such as
+    // "__proto__" otherwise alias Object.prototype and receive counter updates.
+    return Object.hasOwn(state.repositories, repo.repo) ? repo.repo : key;
   }
 
   // Moves a differently keyed entry (other casing, or legacy name-only) to the configured key
@@ -255,6 +276,13 @@ class AdvancedIssueHandler {
     return Number.isInteger(target) && sameRange && target >= min && target <= max;
   }
 
+  // The longest wait between issues the repository's intervalMinutes allows,
+  // with the same default as the roll after each issue; 0 without an interval
+  longestIntervalMs(repo) {
+    if (!repo.intervalMinutes) return 0;
+    return (repo.intervalMinutes.max || DEFAULT_INTERVAL_MAX) * 60 * 1000;
+  }
+
   getRandomElement(array) {
     if (!array || array.length === 0) return null;
     return array[Math.floor(Math.random() * array.length)];
@@ -281,6 +309,7 @@ class AdvancedIssueHandler {
 
     // Replace placeholders
     const replacements = {
+      owner: repo.owner,
       repo: repo.repo,
       timestamp,
       randomBugTitle: pick(randomization.bugTitles, 'General bug'),
@@ -320,8 +349,10 @@ class AdvancedIssueHandler {
     // placeholders are left as written.
     const fill = text => text.replace(/\$\{(\w+)\}/g, (match, key) =>
       Object.hasOwn(replacements, key) ? String(replacements[key]) : match);
-    title = fill(title);
-    body = fill(body);
+    // Capped after filling: a long configured title or randomization title
+    // list entry would otherwise be rejected by GitHub on every run
+    title = fitIssueTitle(fill(title));
+    body = fitIssueBody(fill(body));
     
     return {
       title,
@@ -396,16 +427,33 @@ class AdvancedIssueHandler {
         continue;
       }
       
-      // Check if enough time has passed since last issue. A wait no interval
-      // could have rolled is dropped, so the next run does not see it again.
-      const pending = pendingIssueTime(repoState.nextIssueTime, repo.intervalMinutes, now);
-      if (repoState.nextIssueTime && pending === null && now < repoState.nextIssueTime) {
-        logger.warn(`Ignoring next issue time beyond intervalMinutes for ${repo.repo}`, {
-          nextIssueTime: toIsoOrNull(repoState.nextIssueTime),
-          maxMinutes: repo.intervalMinutes?.max || DEFAULT_INTERVAL_MAX
-        });
-        repoState.nextIssueTime = null;
+      // A stored wait longer than the configured interval allows from now is
+      // not honored as is: it would hold the repository back for that whole
+      // stale wait (possibly for good). boundedIssueTime drops one rolled under
+      // the current interval before the clock was stepped back, and caps any
+      // other (clock ran ahead, intervalMinutes shortened or removed). The
+      // result is saved with the rest of the state, so the cap does not move
+      // with each run.
+      const longestWaitMs = this.longestIntervalMs(repo);
+      const bounded = boundedIssueTime(repoState.nextIssueTime, repoState.lastIssueTime, longestWaitMs, now);
+      if (bounded !== repoState.nextIssueTime) {
+        if (bounded === null && longestWaitMs > 0) {
+          logger.warn(`Ignoring next issue time beyond intervalMinutes for ${repo.repo}`, {
+            nextIssueTime: toIsoOrNull(repoState.nextIssueTime),
+            maxMinutes: repo.intervalMinutes?.max || DEFAULT_INTERVAL_MAX
+          });
+        } else {
+          logger.warn('Next issue time is further ahead than intervalMinutes allows, capping it', {
+            repo: `${repo.owner}/${repo.repo}`,
+            stored: toIsoOrNull(repoState.nextIssueTime),
+            capped: toIsoOrNull(bounded)
+          });
+        }
+        repoState.nextIssueTime = bounded;
       }
+
+      // Check if enough time has passed since last issue
+      const pending = pendingIssueTime(repoState.nextIssueTime, repo.intervalMinutes, now);
       if (pending !== null) {
         // Rounded up: a wait under half a minute would otherwise read as
         // "0 minutes remaining" while the repository is still held back
@@ -579,7 +627,12 @@ class AdvancedIssueHandler {
       // An elapsed interval, or one further ahead than intervalMinutes allows,
       // no longer holds the repo back (processRepositories applies the same
       // pendingIssueTime check), so it must not read as a future time.
-      const pending = pendingIssueTime(repoState.nextIssueTime, repo.intervalMinutes, now);
+      // With intervalMinutes the next run bounds a stale wait first
+      // (boundedIssueTime), so a capped wait reads as the capped time.
+      const stored = repo.intervalMinutes
+        ? boundedIssueTime(repoState.nextIssueTime, repoState.lastIssueTime, this.longestIntervalMs(repo), now)
+        : repoState.nextIssueTime;
+      const pending = pendingIssueTime(stored, repo.intervalMinutes, now);
       const nextIssueAt = pending === null ? null : toIsoOrNull(pending);
       // A target rolled for a dailyTarget that has since been edited is
       // replaced by the next run, so it is not the target that run works to

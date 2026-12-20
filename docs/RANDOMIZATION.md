@@ -39,7 +39,7 @@ general:
     max: 50
 ```
 
-This will randomly generate between 12 and 50 issues per execution.
+Each repository rolls one target between 12 and 50 per day. A run creates at most one issue in each selected repository until that target is reached, so the schedule has to run at least `max` times a day (here 50) for the upper end to be reachable; a schedule that runs less often stops at its number of runs.
 
 In commit mode, a range picks one target per repository per day (for example, 3 to 8 commits) and the repository stops receiving commits once that day's target is reached.
 
@@ -74,7 +74,7 @@ randomization:
     max: 50
 ```
 
-When randomization is enabled in issue mode with fixed targets (the simple issue handler), it overrides each repository's `dailyTarget` and uses the global `issueCount` range instead. If `issueCount` is omitted, it defaults to `general.dailyTarget` (or 1 when that is unset). Each repository rolls one daily target from the range per day and stops once it is reached, so a schedule that runs several times a day still ends each day somewhere in the range instead of always at its `max`.
+When randomization is enabled in issue mode with fixed targets (the simple issue handler), it overrides each repository's `dailyTarget` and uses the global `issueCount` range instead. If `issueCount` is omitted, it defaults to `general.dailyTarget` (or 1 when that is unset). Each repository rolls one daily target from the range per day and stops once it is reached, so a schedule that runs several times a day still ends each day somewhere in the range instead of always at its `max`. Each run creates every issue that day's target still allows (within any `hourly` and `weekly` caps), so a schedule that runs once a day reaches the rolled target in that one run.
 
 > `issueCount` and `timeVariations` are only used by the simple issue handler. Commit mode, and issue mode with a `dailyTarget` range or `intervalMinutes` on any enabled repository (the advanced issue handler), follow each repository's `dailyTarget` and ignore them; the advanced issue handler still uses the `bugTitles`, `featureTitles`, `docTitles` and `perfTitles` lists. `validate` prints a warning when randomization is enabled but its counts will not be used.
 
@@ -109,7 +109,7 @@ The system automatically selects the appropriate time period based on your sched
 
 > When randomization is enabled, `issueCount` and each configured `timeVariations` period (when `timeVariations.enabled` is true) must have whole-number `min` and `max` values of at least 1, with `min` not greater than `max`. Invalid ranges are rejected when the configuration loads instead of failing partway through a run.
 
-> If `timeVariations.enabled` is true but no `daily` range is set, the per-run issue count and the daily cap both fall back to `issueCount`.
+> If `timeVariations.enabled` is true but no `daily` range is set, the daily target is rolled from `issueCount` instead.
 
 ## Issue Content Templates
 
@@ -134,7 +134,7 @@ randomization:
   perfTitles: ["Slow dashboard query"]
 ```
 
-- `title` and `body` are optional strings. Without a list, the `contentTemplate` block's `title` and `body` are used instead; its `labels`, if any, are ignored, as in simple issue mode. Without either (or for a missing field), the issue is titled `Automated Issue - <date> <time>` and gets a short default body naming the repository.
+- `title` and `body` are optional strings. Without a list, the `contentTemplate` block's `title` and `body` are used instead; its `labels`, if any, are ignored, as in simple issue mode (`validate` warns when they are set). Without either (or for a missing field), the issue is titled `Automated Issue - <date> <time>` and gets a short default body naming the repository.
 - A `contentTemplate` used this way gets every placeholder in the table below, not only the four the simple issue handler fills.
 - `labels` are added to the issue together with the repository's `labels` (default `["automated"]`). A label listed in both is sent once (names compare case-insensitively, as on GitHub; the first spelling wins).
 - `bugTitles`, `featureTitles`, `docTitles` and `perfTitles` feed the `${randomBug…}` style placeholders below. A missing or empty list falls back to `General bug`, `General feature`, `General documentation` and `General performance`.
@@ -146,6 +146,7 @@ Placeholders filled in `title` and `body`:
 | `${date}`, `${time}` | Creation date and time in `general.timezone` |
 | `${timestamp}` | Creation instant as a UTC ISO string |
 | `${repo}` | Repository name |
+| `${owner}` | Repository owner (user or organization) |
 | `${randomBugTitle}`, `${randomFeatureTitle}`, `${randomDocTitle}`, `${randomPerfTitle}` | A random entry from `bugTitles`, `featureTitles`, `docTitles`, `perfTitles` |
 | `${priority}` | `Low`, `Medium` or `High`, picked at random |
 | `${randomBugDescription}`, `${randomFeatureDescription}` | Fixed generic descriptions |
@@ -156,7 +157,9 @@ Placeholders filled in `title` and `body`:
 
 Values are inserted literally, and any other `${name}` is left as written.
 
-The simple issue handler (fixed targets) and commit mode always use `contentTemplate`, and there it supports only `${date}`, `${time}`, `${timestamp}` and `${repo}`.
+The simple issue handler (fixed targets) and commit mode always use `contentTemplate`, and there it supports only `${date}`, `${time}`, `${timestamp}`, `${repo}` and `${owner}`.
+
+GitHub rejects an issue whose title is over 256 characters or whose body is over 65,536. In both issue modes the filled-in title and body are therefore cut to fit: a title ends with `...` and a body with a truncation note. A long template or title-list entry then still creates its issue instead of failing on every run.
 
 ## Repository Selection Strategies
 
@@ -237,7 +240,7 @@ The rotation position is stored in the state file (`data/state.json`, key `round
 
 ### Example 1: Random Daily Activity
 
-Generate 10-30 issues per day across 3 repositories:
+Generate 10-30 issues per day in each of 3 repositories (30-90 in total):
 
 ```yaml
 general:
@@ -249,7 +252,7 @@ general:
 
 schedule:
   enabled: true
-  cron: "0 */6 * * *"  # Every 6 hours
+  cron: "*/30 * * * *"  # 48 runs a day: one issue per repository per run, enough to reach 30
 
 repositories:
   - owner: "yourusername"
@@ -267,7 +270,7 @@ repositories:
 
 ### Example 2: Weighted Multi-Repository
 
-Process 2 random repositories with weighted selection:
+Create one issue in each of 2 repositories per run, drawn by weight, until each reaches its 5-15 daily target. A `dailyTarget` range uses the advanced issue handler, so `randomization.issueCount` would be ignored here (`validate` warns), and `randomizeOrder` has no effect on the `weighted` strategy; neither is set:
 
 ```yaml
 general:
@@ -277,15 +280,12 @@ general:
     min: 5
     max: 15
 
-randomization:
+schedule:
   enabled: true
-  issueCount:
-    min: 10
-    max: 25
+  cron: "*/30 * * * *"  # 48 runs x 2 picks covers up to 45 issues a day
 
 repositorySelection:
   strategy: "weighted"
-  randomizeOrder: true
   maxPerExecution: 2
 
 repositories:
