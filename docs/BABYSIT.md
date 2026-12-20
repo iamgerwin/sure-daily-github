@@ -17,6 +17,9 @@ sure-daily-github babysit --repo me/app --pr 42   # only this pull request
 sure-daily-github babysit --dry-run               # triage and print the plan; change nothing
 ```
 
+`general.dryRun: true` in the config has the same effect as `--dry-run`, for a
+manual scan and for the scan the scheduler runs after each execution.
+
 With `--pr`, a pull request the scan would not pick up is reported as skipped
 with the reason instead of an empty scan: `not an open pull request labeled
 <label>` when it is closed or lacks the babysit label, or `not authored by

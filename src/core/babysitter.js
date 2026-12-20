@@ -355,6 +355,10 @@ export class Babysitter {
   async run(cfg, { repos = [], pr = null, dryRun = false } = {}) {
     const settings = cfg.babysit;
     const results = [];
+    // general.dryRun applies here as it does to run and fix-conflicts: the
+    // scheduler starts this scan without options, so a config left in dry
+    // run would otherwise preview commits but still push and reply here
+    dryRun = dryRun || cfg.general?.dryRun === true;
 
     try {
       const selected = selectRepositories(cfg.repositories, repos);
