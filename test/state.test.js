@@ -310,3 +310,58 @@ test('hourly cap applies to each real hour when clocks fall back', () => {
   assert.equal(later.allowed, true);
   assert.deepEqual(later.counts, { hourly: 0, daily: 1, weekly: 1 });
 });
+
+// The weekly cap is keyed by ISO 8601 week, whose year is the year of the
+// week's Thursday: the days around New Year belong to the neighboring year's
+// week, and a calendar-year key would reset the weekly count mid-week
+test('getPeriodKeys names ISO weeks that cross a calendar year boundary', () => {
+  const sm = new StateManager({ filePath: tmpStateFile() });
+  const week = (iso, tz = 'UTC') => sm.getPeriodKeys(tz, new Date(iso)).weekly;
+
+  // Monday Dec 30 2024 opens 2025's first week
+  assert.equal(week('2024-12-30T12:00:00Z'), '2025-W01');
+  assert.equal(week('2008-12-29T00:00:00Z'), '2009-W01');
+  // Sunday Jan 3 2021 still closes 2020's 53rd week
+  assert.equal(week('2020-12-31T12:00:00Z'), '2020-W53');
+  assert.equal(week('2021-01-03T12:00:00Z'), '2020-W53');
+  // 2026 has 53 weeks; the last ends Sunday Jan 3 2027, the next starts Monday
+  assert.equal(week('2026-12-31T12:00:00Z'), '2026-W53');
+  assert.equal(week('2027-01-03T23:59:59Z'), '2026-W53');
+  assert.equal(week('2027-01-04T00:00:00Z'), '2027-W01');
+});
+
+test('getPeriodKeys takes the week from the configured timezone, not UTC', () => {
+  const sm = new StateManager({ filePath: tmpStateFile() });
+
+  // Sunday 17:00 UTC is already Monday 01:00 in Manila: a new week there
+  const sundayEvening = new Date('2026-12-06T17:00:00Z');
+  assert.equal(sm.getPeriodKeys('UTC', sundayEvening).weekly, '2026-W49');
+  assert.equal(sm.getPeriodKeys('Asia/Manila', sundayEvening).weekly, '2026-W50');
+
+  // New Year's Day 05:00 UTC is still Dec 31 in Los Angeles
+  const newYearUtc = new Date('2027-01-01T05:00:00Z');
+  const la = sm.getPeriodKeys('America/Los_Angeles', newYearUtc);
+  assert.equal(la.daily, '2026-12-31');
+  assert.equal(la.weekly, '2026-W53');
+});
+
+test('the weekly cap carries over New Year and resets on the ISO week Monday', () => {
+  const sm = new StateManager({ filePath: tmpStateFile() });
+  const limits = { weeklyMax: 2 };
+  const record = iso => sm.recordAction('me', 'demo', { type: 'issue', timezone: 'UTC', now: new Date(iso) });
+  const check = iso => sm.isWithinLimits('me', 'demo', limits, 'UTC', new Date(iso));
+
+  record('2026-12-30T10:00:00Z');
+  record('2026-12-31T10:00:00Z');
+
+  // Jan 2 2027 is the same ISO week (2026-W53): the cap still holds
+  const sameWeek = check('2027-01-02T10:00:00Z');
+  assert.equal(sameWeek.allowed, false);
+  assert.equal(sameWeek.counts.weekly, 2);
+  assert.equal(sameWeek.counts.daily, 0);
+
+  // Monday Jan 4 2027 opens 2027-W01
+  const nextWeek = check('2027-01-04T00:00:00Z');
+  assert.equal(nextWeek.allowed, true);
+  assert.equal(nextWeek.counts.weekly, 0);
+});
