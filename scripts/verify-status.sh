@@ -67,8 +67,11 @@ if [ -f "$COUNTER_STATE_FILE" ]; then
   echo "   Last commit: ${LAST_COMMIT:-none recorded}"
 fi
 if [ -f "$ISSUE_STATE_FILE" ]; then
+  # A fresh state stores null until the first daily reset, so only a string
+  # value is a reset time; the first match is the top-level one
+  LAST_RESET=$(sed -n 's/.*"lastDailyReset"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ISSUE_STATE_FILE" | head -1)
   echo "   Issue state: $ISSUE_STATE_FILE"
-  echo "   Last reset: $(grep 'lastDailyReset' "$ISSUE_STATE_FILE" | sed 's/^[[:space:]]*//; s/[",]//g' | sed 's/lastDailyReset: //')"
+  echo "   Last reset: ${LAST_RESET:-never}"
 fi
 if [ ! -f "$COUNTER_STATE_FILE" ] && [ ! -f "$ISSUE_STATE_FILE" ]; then
   echo "   ❌ State file not found: $COUNTER_STATE_FILE or $ISSUE_STATE_FILE"
