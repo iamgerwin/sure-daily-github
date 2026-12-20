@@ -195,7 +195,7 @@ interpreter gap completely requires running the engine in a container.
    are stripped from their messages, keeping authors and trees. The working
    tree must be clean. Then the **test gate** runs: `testCommand`, or a command
    detected the same way as `fix-conflicts` (`npm test` after installing
-   from the npm, pnpm, yarn or bun lockfile, or with `npm install` when
+   from the npm, pnpm, yarn or bun lockfile, `yarn test` for a yarn one, or with `npm install` when
    dependencies are declared but no lockfile is committed, a `Makefile`
    `test` target, a `composer.json` `test` script after `composer install`,
    `go test ./...` for a `go.mod`, or `cargo test` for a `Cargo.toml`). If no test
