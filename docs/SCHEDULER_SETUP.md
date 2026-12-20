@@ -152,12 +152,12 @@ journalctl -u sure-daily-github -n 50
 
 ### Current Cron Jobs
 ```bash
-# Health check runs every 30 minutes
-*/30 * * * * /opt/sure-daily-github/scripts/health-check.sh
-
-# Also restart a hung scheduler (heartbeat older than 90 minutes)
+# Health check every 30 minutes: restarts a stopped service, and a hung
+# scheduler whose heartbeat is older than 90 minutes
 */30 * * * * HEARTBEAT_MAX_AGE_MINUTES=90 /opt/sure-daily-github/scripts/health-check.sh
 ```
+
+Keep a single health check entry. One run already restarts a stopped service before it looks at the heartbeat, so a second entry on the same schedule adds nothing: both runs fire in the same minute, log every check twice, and both restart a stopped service at once. Leave out `HEARTBEAT_MAX_AGE_MINUTES=90` to turn off only the hang check.
 
 To view/edit: `crontab -e`
 
