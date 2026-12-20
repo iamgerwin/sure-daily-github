@@ -10,7 +10,9 @@ import {
   getBabysitExitCode,
   stripAttribution,
   mentionFor,
-  normalizeComments
+  normalizeComments,
+  redactSecrets,
+  REDACTED
 } from '../src/core/babysitter.js';
 import { BABYSIT_DEFAULTS } from '../src/config/loader.js';
 import { MAX_ATTEMPTS } from '../src/utils/babysitter-ledger.js';
@@ -175,6 +177,23 @@ test('stripAttribution removes co-author trailers and generated-with footers', (
     'fix: x\n'
   );
   assert.equal(stripAttribution('Co-Authored-By: a <b>\n'), 'fix: address review feedback\n');
+});
+
+// Built at run time so the test file itself holds no credential-shaped string
+const FAKE_TOKENS = {
+  classic: 'ghp' + '_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8',
+  server: 'ghs' + '_' + 'Z'.repeat(36),
+  fineGrained: 'github' + '_pat_' + '11ABCDEFG0' + 'x'.repeat(30) + '_' + 'y'.repeat(40),
+  anthropic: 'sk' + '-ant-' + 'api03-' + 'Q'.repeat(40) + '-AA'
+};
+
+test('redactSecrets hides GitHub tokens and Anthropic keys but leaves prefixes and identifiers', () => {
+  for (const token of Object.values(FAKE_TOKENS)) {
+    assert.equal(redactSecrets(`key=${token}.`), `key=${REDACTED}.`);
+  }
+  const text = 'Tokens start with ghp_ or github_pat_; rename ghs_token and gho_cache_dir. Mail a@b.c';
+  assert.equal(redactSecrets(text), text);
+  assert.equal(redactSecrets(`${FAKE_TOKENS.classic}\n${FAKE_TOKENS.anthropic}`), `${REDACTED}\n${REDACTED}`);
 });
 
 test('mentionFor tags bots without the [bot] suffix and never humans', () => {
@@ -449,6 +468,44 @@ test('defer, wontfix, and note get precise replies, bots are tagged, and nothing
   assert.equal(engineCalls.triage.length, 1);
   assert.equal(calls.replies.length, 1);
   assert.equal(calls.issueComments.length, 1);
+});
+
+test('credentials in engine reasoning are redacted from replies and the queued ledger bodies', async (t) => {
+  const state = useTmpState(t);
+  const remote = setupRemote();
+  const { client, calls } = stubClient({
+    pulls: { 7: pull(remote.headSha) },
+    reviewComments: [inlineAlice],
+    issueComments: [bobComment]
+  });
+  const engine = {
+    triage: async ({ comments }) => ({
+      ok: true,
+      decisions: comments.map(c => ({
+        id: c.id,
+        action: c.id === 'review_comment:11' ? 'defer' : 'note',
+        reasoning: `the fixture loads ${FAKE_TOKENS.classic} from .env.test`,
+        plan: `rotate ${FAKE_TOKENS.anthropic}`
+      }))
+    }),
+    implement: async () => { throw new Error('not expected'); }
+  };
+
+  const result = await babysitter(remote, client, engine).execute(makeConfig());
+  assert.deepEqual(result.results[0].counts, { addressed: 0, deferred: 1, wontfix: 0, noted: 1, failed: 0 });
+
+  const posted = [...calls.replies, ...calls.issueComments].map(c => c.body);
+  assert.equal(posted.length, 2);
+  for (const body of posted) {
+    assert.ok(!body.includes(FAKE_TOKENS.classic) && !body.includes(FAKE_TOKENS.anthropic), body);
+    assert.ok(body.includes(REDACTED));
+    assert.ok(body.includes(REPLY_MARKER));
+  }
+  assert.match(calls.replies[0].body, /Deferring this: the fixture loads \[redacted\] from \.env\.test/);
+  assert.match(calls.replies[0].body, /Follow-up: rotate \[redacted\]/);
+
+  const raw = fs.readFileSync(state.ledgerFile, 'utf8');
+  assert.ok(!raw.includes(FAKE_TOKENS.classic) && !raw.includes(FAKE_TOKENS.anthropic));
 });
 
 test('a failing test gate pushes nothing, retries once, then replies that it gave up', async (t) => {
