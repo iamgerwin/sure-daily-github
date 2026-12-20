@@ -8,6 +8,7 @@ import { ledgerFilePath } from '../src/utils/ledger-file.js';
 import { PrMaintLedger, prMaintLedgerFilePath } from '../src/utils/pr-maint-ledger.js';
 import { FixerLedger, fixerLedgerFilePath } from '../src/utils/fixer-ledger.js';
 import { BabysitterLedger, babysitterLedgerFilePath } from '../src/utils/babysitter-ledger.js';
+import { ActionExecutor, decisionsFilePath } from '../src/core/executor.js';
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -36,7 +37,8 @@ function tmpDir(t, prefix) {
 const cases = [
   { name: 'SDG_PR_MAINT_STATE_FILE', resolve: prMaintLedgerFilePath, file: 'pr-maint-state.json', make: () => new PrMaintLedger() },
   { name: 'SDG_CONFLICT_FIXER_STATE_FILE', resolve: fixerLedgerFilePath, file: 'conflict-fixer-state.json', make: () => new FixerLedger() },
-  { name: 'SDG_BABYSITTER_STATE_FILE', resolve: babysitterLedgerFilePath, file: 'babysitter-state.json', make: () => new BabysitterLedger() }
+  { name: 'SDG_BABYSITTER_STATE_FILE', resolve: babysitterLedgerFilePath, file: 'babysitter-state.json', make: () => new BabysitterLedger() },
+  { name: 'SDG_PR_MAINT_DECISIONS_FILE', resolve: decisionsFilePath, file: 'pr-maint-decisions.jsonl', make: () => ({ filePath: new ActionExecutor({ mode: 'shadow', state: {} }).decisionsFile }) }
 ];
 
 for (const { name, resolve, file, make } of cases) {
@@ -97,4 +99,21 @@ test('a ledger written through a relative override is the one read from another 
 test('ledgerFilePath resolves its default against the project root', (t) => {
   withEnv(t, 'SDG_TEST_LEDGER_FILE', undefined);
   assert.equal(ledgerFilePath('SDG_TEST_LEDGER_FILE', 'data/x.json'), path.join(PROJECT_ROOT, 'data', 'x.json'));
+});
+
+test('pr-maint decisions logged through a relative override land in one file from any directory', (t) => {
+  const dir = tmpDir(t, 'sdg-decisions-shared-');
+  const decisionsFile = path.join(dir, 'pr-maint-decisions.jsonl');
+  withEnv(t, 'SDG_PR_MAINT_DECISIONS_FILE', path.relative(PROJECT_ROOT, decisionsFile));
+
+  inDirectory(t, PROJECT_ROOT);
+  new ActionExecutor({ mode: 'shadow', state: {}, repo: 'o/r' }).record({ verdict: 'deny', run: 1 });
+
+  const elsewhere = tmpDir(t, 'sdg-decisions-cwd-');
+  process.chdir(elsewhere);
+  new ActionExecutor({ mode: 'shadow', state: {}, repo: 'o/r' }).record({ verdict: 'deny', run: 2 });
+
+  const runs = fs.readFileSync(decisionsFile, 'utf8').trim().split('\n').map(line => JSON.parse(line).run);
+  assert.deepEqual(runs, [1, 2]);
+  assert.deepEqual(fs.readdirSync(elsewhere), []);
 });

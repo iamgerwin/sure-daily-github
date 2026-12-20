@@ -1,18 +1,16 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import CommitHandler from '../github/commit-handler.js';
 import IssueHandler from '../github/issue-handler.js';
 import AdvancedIssueHandler from '../github/advanced-issue-handler.js';
 import { authFailureMessage } from '../github/client.js';
 import logger from '../utils/logger.js';
 import { acquireRunLock } from '../utils/run-lock.js';
+import { ledgerFilePath } from '../utils/ledger-file.js';
 import config from '../config/loader.js';
 import { check as policyCheck, downgradeMode, MODES, DEFAULT_CAPS } from './policy.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_DECISIONS_FILE = path.join(__dirname, '../../data/pr-maint-decisions.jsonl');
 export const BREAKER_MS = 24 * 60 * 60 * 1000;
 // The decisions log gains lines on every tick and is never read back by the
 // tool, so it would grow without bound on a long-running install. Once it
@@ -221,8 +219,11 @@ class Executor {
   }
 }
 
+// Resolved like the pr-maint ledger beside it: a relative override is
+// anchored to the project root, not the working directory, so the scheduler
+// service and a manual run append to one decisions log instead of two
 export function decisionsFilePath() {
-  return process.env.SDG_PR_MAINT_DECISIONS_FILE || DEFAULT_DECISIONS_FILE;
+  return ledgerFilePath('SDG_PR_MAINT_DECISIONS_FILE', 'data/pr-maint-decisions.jsonl');
 }
 
 // The mode a tick runs in: a tripped breaker caps the configured mode

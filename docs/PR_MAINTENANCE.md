@@ -117,7 +117,7 @@ copied (for example it cannot be read at all), the report says so instead of nam
 | `data/pr-maint.lock` (tick lock) | `SDG_PR_MAINT_LOCK_FILE` |
 | `data/pr-maint-decisions.jsonl` (decisions log) | `SDG_PR_MAINT_DECISIONS_FILE` |
 
-A relative `SDG_PR_MAINT_LOCK_FILE` is resolved against the project root (like `SDG_RUN_LOCK_FILE`, see [STATE.md](STATE.md#concurrent-runs)), so ticks started from different working directories still exclude each other.
+A relative `SDG_PR_MAINT_LOCK_FILE` is resolved against the project root (like `SDG_RUN_LOCK_FILE`, see [STATE.md](STATE.md#concurrent-runs)), so ticks started from different working directories still exclude each other. A relative `SDG_PR_MAINT_STATE_FILE` or `SDG_PR_MAINT_DECISIONS_FILE` is resolved against the project root too (surrounding whitespace is ignored and a blank value keeps the default), so those ticks also share one ledger and one decisions log.
 
 ### Label state machine
 
