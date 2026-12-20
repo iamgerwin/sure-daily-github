@@ -10,6 +10,7 @@ import { detectTestCommand, runTestCommand, killActiveTests, tailLines } from '.
 import { BabysitterLedger, MAX_ATTEMPTS, PUSHED_STATE } from '../utils/babysitter-ledger.js';
 import { createReviewEngine } from '../utils/review-engine.js';
 import { killActiveEngines } from '../utils/process.js';
+import { tailChars } from '../utils/text-cut.js';
 import { isFreshPushConfig } from './conflict-fixer.js';
 
 // Threat model: the engine runs inside the PR checkout and may execute PR code
@@ -121,7 +122,7 @@ export function normalizeComments({ reviewComments = [], reviews = [], issueComm
       ...base('review_comment', raw),
       path: raw.path || null,
       line: raw.line ?? raw.original_line ?? null,
-      diffHunk: raw.diff_hunk ? raw.diff_hunk.slice(-MAX_HUNK_CHARS) : null,
+      diffHunk: raw.diff_hunk ? tailChars(raw.diff_hunk, MAX_HUNK_CHARS) : null,
       // Replies must target the top-level comment of the thread
       replyToId: raw.in_reply_to_id || raw.id
     })),
