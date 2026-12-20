@@ -263,7 +263,29 @@ test('validate rejects a repository path that is not a string or number', () => 
 test('validate keeps valid repository paths and defaults a missing path', () => {
   const repos = ['notes/daily', 'daily-updates/', '/', '.github/notes', 2024].map((repoPath, i) => ({ owner: 'me', repo: `r${i}`, path: repoPath }));
   const cfg = config.validate({ repositories: [...repos, baseRepo] });
-  assert.deepEqual(cfg.repositories.map(repo => repo.path), ['notes/daily', 'daily-updates/', '/', '.github/notes', 2024, 'daily-updates']);
+  assert.deepEqual(cfg.repositories.map(repo => repo.path), ['notes/daily', 'daily-updates/', '/', '.github/notes', '2024', 'daily-updates']);
+});
+
+test('validate keeps an unquoted path: 0 as folder "0" instead of the default folder', () => {
+  const cfg = config.validate({ repositories: [{ ...baseRepo, path: 0 }] });
+  assert.equal(cfg.repositories[0].path, '0');
+});
+
+test('validate keeps a numeric path that YAML parsed from an unquoted whole number', () => {
+  const raw = yaml.load('repositories:\n  - owner: me\n    repo: r\n    path: 2024\n');
+  const cfg = config.validate(raw);
+  assert.equal(cfg.repositories[0].path, '2024');
+});
+
+test('validate rejects a fractional, negative or non-finite numeric path that YAML would not keep as written', () => {
+  for (const text of ['1.10', '1.5', '-1', '.inf', '.nan']) {
+    const raw = yaml.load(`repositories:\n  - owner: me\n    repo: r\n    path: ${text}\n`);
+    assert.throws(
+      () => config.validate(raw),
+      /Repository 0: path must be quoted unless it is a whole number \(YAML read it as /,
+      `path ${text} should be rejected`
+    );
+  }
 });
 
 test('validate trims whitespace around a repository path so commits land in the intended folder', () => {
