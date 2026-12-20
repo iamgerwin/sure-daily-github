@@ -751,7 +751,7 @@ test('the default pr-maint lock file is data/pr-maint.lock', () => {
   assert.match(prMaintLockFile(), /data[\\/]pr-maint\.lock$/);
 });
 
-const PROJECT_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function withLockEnv(t, value) {
   const previous = process.env.SDG_PR_MAINT_LOCK_FILE;
