@@ -390,13 +390,22 @@ test('a caller abort during a stalled request still wins over the deadline and i
   }
 });
 
+// AbortSignal.timeout's timer does not keep the event loop alive, so waiting on
+// it alone lets the test runner exit before the deadline fires
+function aborted(signal) {
+  return new Promise(resolve => {
+    const keepAlive = setInterval(() => {}, 1000);
+    signal.addEventListener('abort', () => { clearInterval(keepAlive); resolve(); }, { once: true });
+  });
+}
+
 test('attemptSignal combines the caller signal with the deadline', { skip: typeof AbortSignal.any !== 'function' }, async () => {
   assert.equal(attemptSignal(undefined, 1000).aborted, false);
 
   const controller = new AbortController();
   const signal = attemptSignal(controller.signal, 20);
   assert.notEqual(signal, controller.signal);
-  await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+  await aborted(signal);
   assert.equal(signal.reason.name, 'TimeoutError');
   assert.equal(controller.signal.aborted, false);
 
