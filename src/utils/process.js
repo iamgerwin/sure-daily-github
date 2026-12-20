@@ -19,15 +19,19 @@ export function clampTimerMs(ms) {
 // so the set never holds more than the groups that are actually alive.
 const activeGroups = new Set();
 
-// A cut that lands inside a surrogate pair (an emoji or other astral character
-// in the output) would leave its low half as a lone surrogate at the start of
-// the tail, which reaches logs and error messages as U+FFFD; drop it instead
-export function appendTail(buffer, chunk, maxChars = MAX_OUTPUT_CHARS) {
-  const next = buffer + chunk;
-  if (next.length <= maxChars) return next;
-  const tail = next.slice(-maxChars);
+// Keeps the last `max` UTF-16 code units of text. A cut that lands inside a
+// surrogate pair (an emoji or other astral character) would leave a lone low
+// surrogate at the start, which renders as U+FFFD once posted to GitHub or
+// written to logs and error messages, so that half is dropped too.
+export function keepTail(text, max) {
+  if (text.length <= max) return text;
+  const tail = text.slice(-max);
   const first = tail.charCodeAt(0);
   return first >= 0xdc00 && first <= 0xdfff ? tail.slice(1) : tail;
+}
+
+export function appendTail(buffer, chunk, maxChars = MAX_OUTPUT_CHARS) {
+  return keepTail(buffer + chunk, maxChars);
 }
 
 function signalGroup(pid, signal) {
