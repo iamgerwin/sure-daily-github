@@ -119,10 +119,10 @@ test('getStatus in simple issue mode reports a repo at its weekly cap as done, a
   const handler = new (await import('../src/github/issue-handler.js')).default();
   assert.equal(handler.checkLimits(config.config.repositories[0], config.config).allowed, false);
 
-  // Today's daily cap (6) is far off, but the weekly cap (3) keeps run away
+  // Today's rolled daily target (3-6) is far off, but the weekly cap (3) keeps run away
   const [after] = (await executor.getStatus()).status;
   assert.equal(after.today, 1);
-  assert.equal(after.target, 6);
+  assert.ok(after.target >= 3 && after.target <= 6, `rolled ${after.target}`);
   assert.equal(after.needsCommit, false);
 });
 
