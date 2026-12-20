@@ -261,6 +261,25 @@ test('generateIssueContent cuts a title that placeholders push past the GitHub l
   assert.equal(content.body, '2026-10-14T23:30:05.000Z');
 });
 
+test('the dry-run preview and the create request both use the cut title', async () => {
+  const { handler, calls } = createHandler();
+  const now = new Date('2026-10-14T23:30:05Z');
+  const template = { title: `${'t'.repeat(240)} \${timestamp}`, body: '${timestamp}' };
+  const expected = `${'t'.repeat(240)} 2026-10-14T2...`;
+
+  const preview = await handler.createDailyIssue(repoConfig('long-title-preview'), template, true, null, {}, now);
+  assert.equal(preview.dryRun, true);
+  assert.equal(preview.preview.title, expected);
+  assert.equal(calls.length, 0);
+
+  const result = await handler.createDailyIssue(repoConfig('long-title-create'), template, false, null, {}, now);
+  assert.equal(result.success, true);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].title.length <= 256);
+  assert.equal(calls[0].title, expected);
+  assert.equal(calls[0].body, '2026-10-14T23:30:05.000Z');
+});
+
 test('createDailyIssue passes the configured timezone to issue templates', async () => {
   const { handler, calls } = createHandler();
   const timezone = 'Pacific/Kiritimati';
