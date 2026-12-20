@@ -193,6 +193,85 @@ test('a log directory removed after startup is recreated', () => {
   }
 });
 
+test('append failures keep console output, warn once, and allow later file writes', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-logger-'));
+  try {
+    const fileLogger = new Logger({ logDir: dir, color: false });
+    const append = fs.appendFileSync;
+    let attempts = 0;
+    t.mock.method(fs, 'appendFileSync', (...args) => {
+      attempts++;
+      if (attempts <= 2) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      return append(...args);
+    });
+    const lines = captureConsole(() => withRetention(undefined, () => withLogLevel('info', () => {
+      assert.doesNotThrow(() => fileLogger.error('first append failure'));
+      assert.doesNotThrow(() => fileLogger.warn('second append failure'));
+      assert.doesNotThrow(() => fileLogger.info('disk recovered'));
+    })));
+    assert.equal(attempts, 3, 'non-ENOENT failures are not retried');
+    assert.equal(lines.error.filter(line => /logging to console only/.test(line)).length, 1);
+    assert.match(lines.error[0], /\[ERROR\] first append failure$/);
+    assert.match(lines.error[1], /logging to console only: disk full$/);
+    assert.match(lines.error[2], /\[WARN\] second append failure$/);
+    assert.equal(lines.error.length, 3);
+    assert.match(lines.log[0], /\[INFO\] disk recovered$/);
+    const [file] = fs.readdirSync(dir);
+    const written = fs.readFileSync(path.join(dir, file), 'utf8');
+    assert.match(written, /disk recovered/);
+    assert.doesNotMatch(written, /append failure/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a failed append retry is contained and reports the retry error', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-logger-'));
+  try {
+    const fileLogger = new Logger({ logDir: dir, color: false });
+    let attempts = 0;
+    let recreations = 0;
+    t.mock.method(fileLogger, 'ensureLogDir', () => { recreations++; return true; });
+    t.mock.method(fs, 'appendFileSync', () => {
+      attempts++;
+      if (attempts === 1) throw Object.assign(new Error('directory removed'), { code: 'ENOENT' });
+      throw Object.assign(new Error('disk full on retry'), { code: 'ENOSPC' });
+    });
+    const lines = captureConsole(() => withRetention(undefined, () => withLogLevel('info', () => {
+      assert.doesNotThrow(() => fileLogger.error('still visible'));
+    })));
+    assert.equal(attempts, 2, 'the append is retried only once');
+    assert.equal(recreations, 1);
+    assert.equal(lines.error.length, 2);
+    assert.match(lines.error[0], /\[ERROR\] still visible$/);
+    assert.match(lines.error[1], /logging to console only: disk full on retry$/);
+    assert.deepEqual(fs.readdirSync(dir), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a log directory replaced by a file after startup keeps logging to console', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-logger-'));
+  const logDir = path.join(dir, 'logs');
+  try {
+    const fileLogger = new Logger({ logDir, color: false });
+    fs.rmdirSync(logDir);
+    fs.writeFileSync(logDir, 'replacement file');
+    const lines = captureConsole(() => withRetention(undefined, () => withLogLevel('info', () => {
+      assert.doesNotThrow(() => fileLogger.error('first blocked write'));
+      assert.doesNotThrow(() => fileLogger.error('second blocked write'));
+    })));
+    assert.equal(lines.error.filter(line => /logging to console only/.test(line)).length, 1);
+    assert.equal(lines.error.length, 3);
+    assert.match(lines.error[0], /\[ERROR\] first blocked write$/);
+    assert.match(lines.error[2], /\[ERROR\] second blocked write$/);
+    assert.equal(fs.readFileSync(logDir, 'utf8'), 'replacement file');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('unserializable meta is logged without throwing', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-logger-'));
   try {
