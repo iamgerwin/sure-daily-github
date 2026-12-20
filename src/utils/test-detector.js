@@ -6,15 +6,19 @@ import { clampTimerMs, keepTail } from './process.js';
 // Keep only the end of the output: that is where test runners print failures
 const MAX_OUTPUT_CHARS = 64 * 1024;
 
-function readJson(dir, file) {
+function readJson(dir, file, { stripBom = false } = {}) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+    const text = fs.readFileSync(path.join(dir, file), 'utf8');
+    return JSON.parse(stripBom ? text.replace(/^\uFEFF/, '') : text);
   } catch (_) {
     return null;
   }
 }
 
-const readPackageJson = (dir) => readJson(dir, 'package.json');
+// npm strips a leading UTF-8 byte order mark (common in files saved on
+// Windows) before parsing package.json; JSON.parse rejects it, which would
+// hide the repo's test script and dependencies from the gate
+const readPackageJson = (dir) => readJson(dir, 'package.json', { stripBom: true });
 
 // Composer allows a script to be one command or a list of them
 function hasComposerTestScript(dir) {
