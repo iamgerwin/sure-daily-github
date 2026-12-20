@@ -49,3 +49,11 @@ test('fitIssueTitle drops trailing whitespace before the ellipsis', () => {
   const title = fitIssueTitle(`${'a'.repeat(250)}${' '.repeat(10)}tail`);
   assert.equal(title, `${'a'.repeat(250)}...`);
 });
+
+test('fitIssueTitle never splits an emoji when the whole title is emoji', () => {
+  // 600 UTF-16 code units; the cut lands inside a surrogate pair
+  const title = fitIssueTitle('😀'.repeat(300));
+  assert.ok(title.length <= MAX_ISSUE_TITLE_CHARS);
+  assert.equal(title, `${'😀'.repeat(126)}...`);
+  assert.doesNotMatch(title, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+});
