@@ -33,8 +33,13 @@ export function opencodePolicy() {
   for (const command of [...DENIED_COMMANDS, ...DENIED_WRAPPERS]) {
     bash[command] = 'deny';
     bash[`${command} *`] = 'deny';
+    // Absolute paths sidestep the prefix match (/usr/bin/curl, /bin/sh -c);
+    // every git form is covered by the */git rule below
+    if (!command.startsWith('git ')) {
+      bash[`*/${command}`] = 'deny';
+      bash[`*/${command} *`] = 'deny';
+    }
   }
-  // Absolute paths sidestep the prefix match (/usr/bin/git push)
   bash['*/git *'] = 'deny';
   return {
     permission: {
