@@ -962,6 +962,33 @@ test('validate stringifies a branch that YAML read as a number', () => {
   assert.equal(cfg.repositories[0].branch, '2024');
 });
 
+test('validate keeps a whole-number branch of 0 as its string form', () => {
+  const cfg = config.validate(yaml.load('repositories:\n  - owner: me\n    repo: demo\n    branch: 0\n'));
+  assert.equal(cfg.repositories[0].branch, '0');
+});
+
+test('validate rejects an unquoted branch YAML did not keep as written', () => {
+  const cases = [
+    ['1.10', 'YAML read it as 1.1'],
+    ['1.5', 'YAML read it as 1.5'],
+    ['-1', 'YAML read it as -1'],
+    ['12345678901234567890', 'YAML read it as 12345678901234567000']
+  ];
+  for (const [text, read] of cases) {
+    const parsed = yaml.load(`repositories:\n  - owner: me\n    repo: demo\n    branch: ${text}\n`);
+    assert.throws(
+      () => config.validate(parsed),
+      (error) => error.message.includes(`Repository 0: branch must be quoted unless it is a whole number (${read})`),
+      `branch ${text} should be rejected`
+    );
+  }
+});
+
+test('validate accepts the same branch when it is quoted', () => {
+  const cfg = config.validate(yaml.load('repositories:\n  - owner: me\n    repo: demo\n    branch: "1.10"\n'));
+  assert.equal(cfg.repositories[0].branch, '1.10');
+});
+
 test('validate rejects contentTemplate title or body that is not a string', () => {
   assert.throws(
     () => config.validate({ repositories: [baseRepo], contentTemplate: { title: 2024, body: 'b' } }),
