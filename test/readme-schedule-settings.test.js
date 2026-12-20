@@ -32,6 +32,7 @@ test('the README schedule.cron row has no default, as the loader requires one', 
 // general.timezone (the scheduler and the `start` banner both fall back to it)
 test('the README schedule.timezone row defaults to general.timezone, as the scheduler does', () => {
   const source = fs.readFileSync(path.join(root, 'src/core/scheduler.js'), 'utf8');
-  assert.match(source, /timezone: config\.schedule\.timezone \|\| config\.general\.timezone \|\| 'UTC'/);
+  assert.match(source, /return cfg\?\.schedule\?\.timezone \|\| cfg\?\.general\?\.timezone \|\| 'UTC'/);
+  assert.match(source, /timezone: scheduleTimezone\(config\)/);
   assert.equal(scheduleDefault('timezone'), '`general.timezone`');
 });

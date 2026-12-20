@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import scheduler from '../src/core/scheduler.js';
+import scheduler, { scheduleTimezone } from '../src/core/scheduler.js';
 import executor from '../src/core/executor.js';
 import babysitter from '../src/core/babysitter.js';
 import logger from '../src/utils/logger.js';
@@ -523,4 +523,11 @@ test('runScheduledTask logs repositories that failed in a completed execution', 
   executor.execute = async () => ({ success: true, results: [], summary: { total: 0, failed: 0 } });
   await scheduler.runScheduledTask({});
   assert.deepEqual(errors, []);
+});
+
+test('scheduleTimezone prefers schedule.timezone, then general.timezone, then UTC', () => {
+  assert.equal(scheduleTimezone({ schedule: { timezone: 'Asia/Tokyo' }, general: { timezone: 'Europe/Berlin' } }), 'Asia/Tokyo');
+  assert.equal(scheduleTimezone({ schedule: {}, general: { timezone: 'Europe/Berlin' } }), 'Europe/Berlin');
+  assert.equal(scheduleTimezone({ schedule: {}, general: {} }), 'UTC');
+  assert.equal(scheduleTimezone(undefined), 'UTC');
 });
