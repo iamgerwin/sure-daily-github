@@ -536,6 +536,35 @@ test('commentIssueNumber reads the number from the issue_url', () => {
   assert.equal(commentIssueNumber(null), null);
 });
 
+test('upsertSticky falls back to listing when the cached comment was deleted, editing the sticky it finds', async () => {
+  const sticky = { id: 12, body: `${MARKERS.status}\nold`, user: { login: OWNER } };
+  const { github, calls } = await client({ listComments: () => ({ data: [sticky] }) });
+  const result = await github.upsertSticky(OWNER, 'demo', 1, `${MARKERS.status}\nnew`, { commentId: 4 });
+  assert.deepEqual(result, { written: 1, id: 12 });
+  assert.deepEqual(names(calls), ['getComment', 'listComments', 'updateComment']);
+  assert.equal(calls[2].params.comment_id, 12);
+});
+
+test('upsertSticky does not edit a cached comment that lost its marker or is not ours', async () => {
+  for (const cached of [
+    { id: 4, body: 'marker removed by hand', user: { login: OWNER } },
+    { id: 4, body: `${MARKERS.status}\npasted`, user: { login: 'mallory' } }
+  ]) {
+    const { github, calls } = await client({ getComment: () => ({ data: cached }) });
+    const result = await github.upsertSticky(OWNER, 'demo', 1, `${MARKERS.status}\nreal`, { commentId: 4 });
+    assert.deepEqual(result, { written: 1, id: 5 });
+    assert.deepEqual(names(calls), ['getComment', 'listComments', 'createComment']);
+  }
+});
+
+test('upsertSticky rethrows a failed cached comment lookup instead of posting a duplicate', async () => {
+  const { github, calls } = await client({
+    getComment: () => { throw Object.assign(new Error('Server Error'), { status: 502 }); }
+  });
+  await assert.rejects(github.upsertSticky(OWNER, 'demo', 1, `${MARKERS.status}\nx`, { commentId: 4 }), /Server Error/);
+  assert.deepEqual(names(calls), ['getComment']);
+});
+
 test('upsertDashboard creates and pins the issue once, then edits only on change', async () => {
   const issues = [];
   const { github, calls } = await client({
@@ -685,6 +714,23 @@ test('postStatus posts the sdg/merge-policy context on the given sha', async () 
 test('removeLabel treats a label that is already gone as no write', async () => {
   const { github } = await client({ removeLabel: () => { throw Object.assign(new Error('Not Found'), { status: 404 }); } });
   assert.deepEqual(await github.removeLabel(OWNER, 'demo', 1, 'sdg:waiting'), { written: 0 });
+});
+
+test('removeLabel rethrows any failure other than a missing label', async () => {
+  for (const status of [403, 500]) {
+    const { github } = await client({ removeLabel: () => { throw Object.assign(new Error(`HTTP ${status}`), { status }); } });
+    await assert.rejects(github.removeLabel(OWNER, 'demo', 1, 'sdg:waiting'), new RegExp(`HTTP ${status}`));
+  }
+});
+
+test('upsertDashboard finds its issue by marker when the known number is gone, without a duplicate', async () => {
+  const existing = { number: 81, state: 'open', body: `${MARKERS.dashboard}\nold`, user: { login: OWNER } };
+  const { github, calls } = await client({
+    listForRepo: () => ({ data: [{ number: 80, body: `${MARKERS.dashboard}\nx`, user: { login: OWNER }, pull_request: {} }, existing] })
+  });
+  assert.deepEqual(await github.upsertDashboard(OWNER, 'demo', `${MARKERS.dashboard}\nnew`, { number: 77 }), { written: 1, number: 81 });
+  assert.deepEqual(names(calls), ['get', 'listForRepo', 'update']);
+  assert.equal(calls[1].params.creator, OWNER);
 });
 
 test('fetchSnapshot normalizes every page and detects a paused dashboard', async () => {
