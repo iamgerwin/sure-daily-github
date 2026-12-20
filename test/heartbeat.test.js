@@ -44,6 +44,64 @@ test('writeHeartbeat reports a failure instead of throwing', (t) => {
   assert.equal(writeHeartbeat({ filePath: path.join(dir, 'blocker', 'heartbeat.json') }), false);
 });
 
+test('writeHeartbeat preserves the previous heartbeat and removes a partial temporary write', (t) => {
+  const file = path.join(tmpDir(t), 'heartbeat.json');
+  const original = '{"lastTickAt":"2026-10-30T01:02:03.000Z","pid":123}';
+  fs.writeFileSync(file, original);
+  const writeFileSync = fs.writeFileSync;
+  const warning = t.mock.method(logger, 'warn', () => {});
+  const write = t.mock.method(fs, 'writeFileSync', (target) => {
+    writeFileSync(target, '{"lastTickAt":');
+    throw new Error('disk full');
+  });
+
+  assert.equal(writeHeartbeat({ filePath: file }), false);
+  assert.equal(write.mock.callCount(), 1);
+  assert.equal(write.mock.calls[0].arguments[0], `${file}.${process.pid}.tmp`);
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ['heartbeat.json']);
+  assert.deepEqual(warning.mock.calls[0].arguments, [
+    'Failed to write scheduler heartbeat', { file, error: 'disk full' }
+  ]);
+});
+
+test('writeHeartbeat preserves the previous heartbeat when publishing the replacement fails', (t) => {
+  const file = path.join(tmpDir(t), 'heartbeat.json');
+  const original = '{"lastTickAt":"2026-10-30T01:02:03.000Z","pid":123}';
+  fs.writeFileSync(file, original);
+  const now = new Date('2026-10-30T02:03:04.000Z');
+  let replacement;
+  const rename = t.mock.method(fs, 'renameSync', (source) => {
+    replacement = JSON.parse(fs.readFileSync(source, 'utf8'));
+    throw new Error('read-only file system');
+  });
+
+  assert.equal(writeHeartbeat({ now, filePath: file }), false);
+  assert.equal(rename.mock.callCount(), 1);
+  assert.deepEqual(rename.mock.calls[0].arguments, [`${file}.${process.pid}.tmp`, file]);
+  assert.deepEqual(replacement, { lastTickAt: now.toISOString(), pid: process.pid });
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ['heartbeat.json']);
+});
+
+test('writeHeartbeat reports the publishing error even when temporary-file cleanup also fails', (t) => {
+  const file = path.join(tmpDir(t), 'heartbeat.json');
+  const warning = t.mock.method(logger, 'warn', () => {});
+  t.mock.method(fs, 'renameSync', () => { throw new Error('publish failed'); });
+  const remove = t.mock.method(fs, 'rmSync', () => { throw new Error('cleanup failed'); });
+  // Restore before tmpDir's cleanup hook, which also uses rmSync.
+  try {
+    assert.equal(writeHeartbeat({ filePath: file }), false);
+    assert.deepEqual(remove.mock.calls[0].arguments, [`${file}.${process.pid}.tmp`, { force: true }]);
+    assert.deepEqual(warning.mock.calls[0].arguments, [
+      'Failed to write scheduler heartbeat', { file, error: 'publish failed' }
+    ]);
+    assert.equal(fs.existsSync(file), false);
+  } finally {
+    remove.mock.restore();
+  }
+});
+
 test('heartbeatFilePath honors SDG_HEARTBEAT_FILE', (t) => {
   useHeartbeatFile(t, '/tmp/custom-heartbeat.json');
   assert.equal(heartbeatFilePath(), '/tmp/custom-heartbeat.json');
@@ -64,6 +122,25 @@ test('heartbeatFilePath resolves a relative SDG_HEARTBEAT_FILE against the proje
   assert.equal(heartbeatFilePath(), path.join(root, 'state', 'heartbeat.json'));
   useHeartbeatFile(t, './state/../hb.json');
   assert.equal(heartbeatFilePath(), path.join(root, 'hb.json'));
+});
+
+// health-check.sh resolves a relative SDG_HEARTBEAT_FILE against the app
+// directory, so the service must too, whatever its working directory
+test('heartbeatFilePath resolves a relative SDG_HEARTBEAT_FILE against the project root', (t) => {
+  useHeartbeatFile(t, 'run/tick.json');
+  const cwd = process.cwd();
+  process.chdir(os.tmpdir());
+  t.after(() => process.chdir(cwd));
+  assert.equal(heartbeatFilePath(), path.join(root, 'run', 'tick.json'));
+});
+
+test('heartbeatFilePath trims SDG_HEARTBEAT_FILE and keeps the default when it is blank', (t) => {
+  useHeartbeatFile(t, '  /tmp/custom-heartbeat.json\t');
+  assert.equal(heartbeatFilePath(), '/tmp/custom-heartbeat.json');
+  process.env.SDG_HEARTBEAT_FILE = '   ';
+  assert.equal(heartbeatFilePath(), path.join(root, 'data', 'scheduler-heartbeat.json'));
+  process.env.SDG_HEARTBEAT_FILE = '';
+  assert.equal(heartbeatFilePath(), path.join(root, 'data', 'scheduler-heartbeat.json'));
 });
 
 test('every scheduled tick writes a heartbeat, including one skipped for overlap', async (t) => {
@@ -196,12 +273,12 @@ test('start writes a heartbeat before the first tick', (t) => {
 // call and, unless `active` is false, reports the service as active.
 // `heartbeat` is where the stale/fresh heartbeat is written, `dotenv` the
 // app's .env contents and `env` extra variables for the script.
-function runHealthCheck(t, { heartbeatAgeMinutes, maxAge, active = true, dir = tmpDir(t), heartbeat = path.join(dir, 'data', 'scheduler-heartbeat.json'), dotenv, env: extraEnv = {} }) {
+function runHealthCheck(t, { heartbeatAgeMinutes, maxAge, active = true, restartExitCode = 0, dir = tmpDir(t), heartbeat = path.join(dir, 'data', 'scheduler-heartbeat.json'), dotenv, env: extraEnv = {} }) {
   const bin = path.join(dir, 'bin');
   const calls = path.join(dir, 'systemctl-calls');
   fs.mkdirSync(bin, { recursive: true });
   const isActive = active ? 'exit 0' : 'exit 3';
-  fs.writeFileSync(path.join(bin, 'systemctl'), `#!/bin/bash\necho "$*" >> "${calls}"\n[ "$1" = show ] && echo 4242\n[ "$1" = is-active ] && ${isActive}\nexit 0\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'systemctl'), `#!/bin/bash\necho "$*" >> "${calls}"\n[ "$1" = show ] && echo 4242\n[ "$1" = is-active ] && ${isActive}\n[ "$1" = restart ] && exit ${restartExitCode}\nexit 0\n`, { mode: 0o755 });
   // sleep after a restart is not worth waiting for in a test
   fs.writeFileSync(path.join(bin, 'sleep'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
 
@@ -307,9 +384,90 @@ test('health-check keeps the default heartbeat when .env does not set one', (t) 
   assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
 });
 
+// cron runs the health check without the service's .env, so a limit set only
+// there must still turn the hang check on
+test('health-check reads HEARTBEAT_MAX_AGE_MINUTES from the app .env', (t) => {
+  const { calls, log } = runHealthCheck(t, {
+    heartbeatAgeMinutes: 120,
+    dotenv: 'GITHUB_TOKEN=ghp_x\nexport HEARTBEAT_MAX_AGE_MINUTES="90"  \n'
+  });
+  assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
+  assert.match(log, /\(limit 90,/);
+});
+
+test('health-check leaves a fresh heartbeat alone under a limit from the app .env', (t) => {
+  const { calls } = runHealthCheck(t, {
+    heartbeatAgeMinutes: 10,
+    dotenv: 'HEARTBEAT_MAX_AGE_MINUTES=90 # three ticks of */30\n'
+  });
+  assert.ok(!calls.some(c => c.startsWith('restart')), calls.join('\n'));
+});
+
+test('health-check prefers HEARTBEAT_MAX_AGE_MINUTES from the environment over .env', (t) => {
+  const { calls, log } = runHealthCheck(t, {
+    heartbeatAgeMinutes: 120,
+    maxAge: 180,
+    dotenv: 'HEARTBEAT_MAX_AGE_MINUTES=90\n'
+  });
+  assert.ok(!calls.some(c => c.startsWith('restart')), calls.join('\n'));
+  assert.doesNotMatch(log, /minutes old/);
+});
+
+test('health-check keeps an empty HEARTBEAT_MAX_AGE_MINUTES in the environment over .env', (t) => {
+  const { calls } = runHealthCheck(t, {
+    heartbeatAgeMinutes: 600,
+    maxAge: '',
+    dotenv: 'HEARTBEAT_MAX_AGE_MINUTES=90\n'
+  });
+  assert.ok(!calls.some(c => c.startsWith('restart')), calls.join('\n'));
+});
+
+test('health-check logs and ignores a non-numeric limit from the app .env', (t) => {
+  const { calls, log, status } = runHealthCheck(t, {
+    heartbeatAgeMinutes: 600,
+    dotenv: 'HEARTBEAT_MAX_AGE_MINUTES=1h\n'
+  });
+  assert.equal(status, 0);
+  assert.ok(!calls.some(c => c.startsWith('restart')), calls.join('\n'));
+  assert.match(log, /Ignoring HEARTBEAT_MAX_AGE_MINUTES=1h/);
+});
+
 test('health-check reads a limit with a leading zero as decimal', (t) => {
   const { calls, log, status } = runHealthCheck(t, { heartbeatAgeMinutes: 120, maxAge: '090' });
   assert.equal(status, 0);
+  assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
+  assert.match(log, /\(limit 90,/);
+});
+
+test('health-check ignores whitespace around the limit', (t) => {
+  for (const maxAge of [' 90', '90 ', '\t90\n']) {
+    const { calls, log, status } = runHealthCheck(t, { heartbeatAgeMinutes: 120, maxAge });
+    assert.equal(status, 0);
+    assert.ok(calls.includes('restart sure-daily-github'), `${JSON.stringify(maxAge)}: ${calls.join('\n')}`);
+    assert.match(log, /\(limit 90,/);
+    assert.doesNotMatch(log, /Ignoring HEARTBEAT_MAX_AGE_MINUTES/);
+  }
+});
+
+test('health-check treats a whitespace-only limit as unset without a warning', (t) => {
+  const { calls, log, status } = runHealthCheck(t, { heartbeatAgeMinutes: 600, maxAge: '  ' });
+  assert.equal(status, 0);
+  assert.ok(!calls.some(c => c.startsWith('restart')), calls.join('\n'));
+  assert.doesNotMatch(log, /Ignoring HEARTBEAT_MAX_AGE_MINUTES/);
+});
+
+// Bash arithmetic wraps at 64 bits: 2^64 + 1 would read as a 1-minute limit,
+// and 153722867280912931 minutes overflows to a negative number of seconds
+for (const maxAge of ['18446744073709551617', '153722867280912931', '99999999999999999999']) {
+  test(`health-check does not restart a healthy service for a huge limit (${maxAge})`, (t) => {
+    const { calls, status } = runHealthCheck(t, { heartbeatAgeMinutes: 120, maxAge });
+    assert.equal(status, 0);
+    assert.ok(!calls.some(c => c.startsWith('restart')), calls.join('\n'));
+  });
+}
+
+test('health-check does not count leading zeros toward the huge-limit cap', (t) => {
+  const { calls, log } = runHealthCheck(t, { heartbeatAgeMinutes: 120, maxAge: '0000000000090' });
   assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
   assert.match(log, /\(limit 90,/);
 });
@@ -352,6 +510,35 @@ test('health-check exits 1 when the service does not come back after a restart',
   assert.equal(status, 1);
   assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
   assert.match(log, /Failed to restart service/);
+});
+
+test('health-check reports a failed restart even when the old service remains active', (t) => {
+  const { calls, log, status } = runHealthCheck(t, {
+    heartbeatAgeMinutes: 120, maxAge: 90, restartExitCode: 1
+  });
+  assert.equal(status, 1);
+  assert.equal(calls.filter(c => c === 'restart sure-daily-github').length, 1);
+  assert.equal(calls.filter(c => c === 'is-active --quiet sure-daily-github').length, 1);
+  assert.match(log, /Failed to restart service/);
+  assert.doesNotMatch(log, /Service restarted successfully/);
+});
+
+test('health-check reports a failed restart for a stopped service', (t) => {
+  const { calls, log, status } = runHealthCheck(t, { active: false, restartExitCode: 4 });
+  assert.equal(status, 1);
+  assert.equal(calls.filter(c => c === 'restart sure-daily-github').length, 1);
+  assert.equal(calls.filter(c => c === 'is-active --quiet sure-daily-github').length, 1);
+  assert.match(log, /Failed to restart service/);
+  assert.doesNotMatch(log, /Service restarted successfully/);
+});
+
+test('health-check confirms a successful restart of a hung service', (t) => {
+  const { calls, log, status } = runHealthCheck(t, { heartbeatAgeMinutes: 120, maxAge: 90 });
+  assert.equal(status, 0);
+  assert.equal(calls.filter(c => c === 'restart sure-daily-github').length, 1);
+  assert.equal(calls.filter(c => c === 'is-active --quiet sure-daily-github').length, 2);
+  assert.match(log, /Service restarted successfully/);
+  assert.doesNotMatch(log, /Failed to restart service/);
 });
 
 test('a tick still runs the execution when the heartbeat cannot be written', async (t) => {

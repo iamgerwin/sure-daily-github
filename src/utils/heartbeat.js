@@ -8,14 +8,14 @@ const PROJECT_ROOT = path.join(__dirname, '../..');
 // Anchored to the project root so scripts/health-check.sh finds it without config
 const DEFAULT_HEARTBEAT_FILE = path.join(PROJECT_ROOT, 'data/scheduler-heartbeat.json');
 
-// A relative SDG_HEARTBEAT_FILE is resolved against the project root, as
-// scripts/health-check.sh resolves it against the app directory. Resolving it
-// against the working directory would make a scheduler started from anywhere
-// else write a heartbeat the health check never reads, so every check would
-// see a stale file and restart a healthy service.
+// A relative override is anchored to the project root, as health-check.sh
+// anchors it to the app directory: resolved against the working directory, the
+// service would write one file while the health check watched another, and
+// restart a healthy scheduler as hung. Surrounding whitespace (a systemd
+// Environment= line) is ignored, and a blank value keeps the default.
 export function heartbeatFilePath() {
-  const configured = process.env.SDG_HEARTBEAT_FILE;
-  return configured ? path.resolve(PROJECT_ROOT, configured) : DEFAULT_HEARTBEAT_FILE;
+  const text = String(process.env.SDG_HEARTBEAT_FILE ?? '').trim();
+  return text ? path.resolve(PROJECT_ROOT, text) : DEFAULT_HEARTBEAT_FILE;
 }
 
 // Minutes an execution may stay in flight before skipped ticks stop refreshing
