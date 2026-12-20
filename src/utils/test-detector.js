@@ -160,6 +160,26 @@ function denoTestCommand(dir) {
   return defined ? 'deno task test' : 'deno test';
 }
 
+// MSBuild picks the project itself only when the folder holds exactly one
+// solution or project file (`*.sln`, `*.slnx`, any `*.*proj`); with more it
+// stops with MSB1011. Only that single-file case runs `dotnet test`, and only
+// for solution and .NET language project types: a lone `.vcxproj` or
+// `.sqlproj` is not a test suite dotnet can run. The file name never reaches
+// the shell command, since it comes from PR code.
+const DOTNET_ENTRY = /\.(?:sln|slnx|[^.]*proj)$/i;
+const DOTNET_RUNNABLE = /\.(?:sln|slnx|csproj|fsproj|vbproj)$/i;
+
+function hasDotnetEntry(dir) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (_) {
+    return false;
+  }
+  const candidates = entries.filter(entry => entry.isFile() && DOTNET_ENTRY.test(entry.name));
+  return candidates.length === 1 && DOTNET_RUNNABLE.test(candidates[0].name);
+}
+
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
@@ -192,6 +212,11 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
   const native = nativeTestCommand(dir) || denoTestCommand(dir);
   if (native) {
     return { install: null, test: native };
+  }
+
+  // dotnet test restores packages itself, so there is no install step either
+  if (hasDotnetEntry(dir)) {
+    return { install: null, test: 'dotnet test' };
   }
 
   return null;
