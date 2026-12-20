@@ -14,15 +14,41 @@ function listFiles(dir, ext) {
   });
 }
 
+// Variables are read directly (process.env.NAME) or by name through
+// ledgerFilePath('NAME', ...), which looks them up as process.env[envName]
+const ENV_READS = [
+  /process\.env\.([A-Z][A-Z0-9_]*)/g,
+  /ledgerFilePath\(\s*['"]([A-Z][A-Z0-9_]*)['"]/g
+];
+
 function envVarsReadBySource() {
   const names = new Set();
   for (const file of listFiles(path.join(root, 'src'), '.js')) {
-    for (const match of fs.readFileSync(file, 'utf8').matchAll(/process\.env\.([A-Z][A-Z0-9_]*)/g)) {
-      names.add(match[1]);
+    const source = fs.readFileSync(file, 'utf8');
+    for (const pattern of ENV_READS) {
+      for (const match of source.matchAll(pattern)) names.add(match[1]);
     }
   }
   return [...names].sort();
 }
+
+// A new indirect lookup would be invisible to the documentation check above,
+// so any process.env[...] outside ledgerFilePath fails here until ENV_READS
+// learns how to find the names it reads
+test('every dynamic environment lookup in src/ is one ENV_READS covers', () => {
+  const dynamic = listFiles(path.join(root, 'src'), '.js').flatMap(file =>
+    [...fs.readFileSync(file, 'utf8').matchAll(/process\.env\[([^\]]+)\]/g)]
+      .map(match => `${path.relative(root, file)}: process.env[${match[1]}]`)
+  );
+  assert.deepEqual(dynamic, ['src/utils/ledger-file.js: process.env[envName]']);
+});
+
+test('the documentation check sees the ledger overrides read through ledgerFilePath', () => {
+  const vars = envVarsReadBySource();
+  for (const name of ['SDG_BABYSITTER_STATE_FILE', 'SDG_CONFLICT_FIXER_STATE_FILE', 'SDG_PR_MAINT_STATE_FILE']) {
+    assert.ok(vars.includes(name), `expected ${name} among the variables src/ reads`);
+  }
+});
 
 // An override nobody can find is as good as none: every variable the code
 // reads must be named in the README, a doc, or .env.example
