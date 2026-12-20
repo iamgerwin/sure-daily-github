@@ -97,10 +97,12 @@ test('locateBlock tolerates a missing newline at end of file', () => {
 });
 
 test('isTestFile matches test directories and .test/.spec files', () => {
-  for (const file of ['test/a.js', 'test/unit/b.txt', '__tests__/c.js', 'src/x.test.js', 'lib/deep/y.spec.js', 'z.test.js']) {
+  for (const file of ['test/a.js', 'test/unit/b.txt', 'tests/a.js', 'tests/unit/test_b.py', '__tests__/c.js',
+    'src/x.test.js', 'lib/deep/y.spec.js', 'z.test.js']) {
     assert.equal(isTestFile(file), true, file);
   }
-  for (const file of ['src/test.js', 'src/test/a.js', 'tests/a.js', 'src/a.js', 'testing/a.js']) {
+  for (const file of ['src/test.js', 'src/test/a.js', 'src/tests/a.js', 'tests.js', 'testsuite/a.js', 'src/a.js',
+    'testing/a.js']) {
     assert.equal(isTestFile(file), false, file);
   }
 });
