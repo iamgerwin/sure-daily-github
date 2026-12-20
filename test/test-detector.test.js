@@ -198,6 +198,62 @@ test('detectTestCommand prefers testCommand, npm test and make test over Go and 
   assert.deepEqual(detectTestCommand(noRule), { install: null, test: 'go test ./...' });
 });
 
+const composer = (scripts, extra = {}) => JSON.stringify({ name: 'x/y', ...extra, ...(scripts === undefined ? {} : { scripts }) });
+const COMPOSER = { install: 'composer install --no-interaction --no-progress', test: 'composer run-script --timeout=0 test' };
+
+test('detectTestCommand runs a composer test script after installing Composer dependencies', (t) => {
+  const laravel = repoDir(t, {
+    'composer.json': composer({ test: ['@php artisan config:clear --ansi', '@php artisan test'] }),
+    'composer.lock': '{}'
+  });
+  assert.deepEqual(detectTestCommand(laravel), COMPOSER);
+  assert.deepEqual(detectTestCommand(laravel, {}, { installDeps: false }), { install: null, test: COMPOSER.test });
+
+  // A single-command script, and no lockfile: Composer still installs
+  const plain = repoDir(t, { 'composer.json': composer({ test: 'phpunit' }) });
+  assert.deepEqual(detectTestCommand(plain), COMPOSER);
+});
+
+test('detectTestCommand installs only Composer dependencies for a composer test, even beside an npm lockfile', (t) => {
+  // A Laravel app ships a package.json (Vite) without a test script
+  const dir = repoDir(t, {
+    'composer.json': composer({ test: '@php artisan test' }),
+    'package.json': pkg({ build: 'vite build' }),
+    'package-lock.json': '{}'
+  });
+  assert.deepEqual(detectTestCommand(dir), COMPOSER);
+});
+
+test('detectTestCommand ignores a composer.json without a usable test script', (t) => {
+  assert.equal(detectTestCommand(repoDir(t, { 'composer.json': composer(undefined, { require: { php: '^8.2' } }) })), null);
+  assert.equal(detectTestCommand(repoDir(t, { 'composer.json': composer({ test: '  ' }) })), null);
+  assert.equal(detectTestCommand(repoDir(t, { 'composer.json': composer({ test: [] }) })), null);
+  assert.equal(detectTestCommand(repoDir(t, { 'composer.json': composer({ test: 42 }) })), null);
+  assert.equal(detectTestCommand(repoDir(t, { 'composer.json': '{ not json' })), null);
+  // Falls through to the native manifests
+  assert.deepEqual(
+    detectTestCommand(repoDir(t, { 'composer.json': composer({ lint: 'pint' }), 'go.mod': 'module x\n' })),
+    { install: null, test: 'go test ./...' }
+  );
+});
+
+test('detectTestCommand prefers testCommand, npm test and make test over a composer test, and composer over Go and Cargo', (t) => {
+  const files = { 'composer.json': composer({ test: 'phpunit' }) };
+
+  // A configured command keeps the npm-only install it always had
+  const configured = repoDir(t, { ...files, 'package-lock.json': '{}' });
+  assert.deepEqual(detectTestCommand(configured, { testCommand: 'vendor/bin/pest' }), { install: 'npm ci', test: 'vendor/bin/pest' });
+
+  const npm = repoDir(t, { ...files, 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = repoDir(t, { ...files, Makefile: 'test:\n\tcomposer test\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: 'make test' });
+
+  const native = repoDir(t, { ...files, 'go.mod': 'module x\n', 'Cargo.toml': '[package]\n' });
+  assert.deepEqual(detectTestCommand(native), COMPOSER);
+});
+
 test('detectTestCommand returns null without a runnable suite', (t) => {
   assert.equal(detectTestCommand(repoDir(t, { Makefile: 'build:\n\tcc x.c\n' })), null);
   assert.equal(detectTestCommand(repoDir(t)), null);
