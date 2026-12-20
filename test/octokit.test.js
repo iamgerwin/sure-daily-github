@@ -446,6 +446,43 @@ test('POST requests are retried after a secondary rate limit with retry-after', 
   }
 });
 
+test('getRetryDelayMs waits the retry-after a 5xx asks for on a read', () => {
+  const error = { status: 503, response: { headers: { 'retry-after': '20' } } };
+  assert.equal(getRetryDelayMs(error, 'GET', 0), 20000);
+  const dated = { status: 503, response: { headers: { 'retry-after': new Date(Date.now() + 30000).toUTCString() } } };
+  const delay = getRetryDelayMs(dated, 'GET', 0);
+  assert.ok(delay > 25000 && delay <= 30000, `expected about 30s, got ${delay}`);
+  const passed = { status: 503, response: { headers: { 'retry-after': new Date(Date.now() - 5000).toUTCString() } } };
+  assert.equal(getRetryDelayMs(passed, 'GET', 0), 0);
+});
+
+test('getRetryDelayMs gives up on a 5xx retry-after beyond the maximum wait', () => {
+  const error = { status: 503, response: { headers: { 'retry-after': String(MAX_RETRY_DELAY_MS / 1000 + 1) } } };
+  assert.equal(getRetryDelayMs(error, 'GET', 0), null);
+});
+
+test('getRetryDelayMs keeps the backoff for a 5xx without a usable retry-after', () => {
+  assert.equal(getRetryDelayMs({ status: 502, response: { headers: {} } }, 'GET', 1, 1000), 2000);
+  assert.equal(getRetryDelayMs({ status: 503, response: { headers: { 'retry-after': 'soon' } } }, 'GET', 0, 1000), 1000);
+  assert.equal(getRetryDelayMs({ status: 503 }, 'GET', 0, 1000), 1000);
+});
+
+test('getRetryDelayMs still never retries a 5xx write, even with retry-after', () => {
+  const error = { status: 503, response: { headers: { 'retry-after': '1' } } };
+  assert.equal(getRetryDelayMs(error, 'POST', 0), null);
+});
+
+test('GET requests are retried after a 503 with retry-after', async () => {
+  const srv = await startServer([{ status: 503, headers: { 'retry-after': '0' } }, { status: 200 }]);
+  try {
+    const { data } = await srv.octokit.request('GET /user');
+    assert.equal(data.login, 'me');
+    assert.deepEqual(srv.requests, ['GET', 'GET']);
+  } finally {
+    srv.close();
+  }
+});
+
 test('getRetryDelayMs still treats a 403 permission error as permanent', () => {
   const error = { status: 403, message: 'Resource not accessible by integration', response: { headers: {} } };
   assert.equal(getRetryDelayMs(error, 'POST', 0), null);

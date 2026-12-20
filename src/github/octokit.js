@@ -116,7 +116,13 @@ export function getRetryDelayMs(error, request, attempt, baseDelayMs = DEFAULT_R
 
   const transient = error.status === undefined || error.status >= 500;
   if (transient && isIdempotentRequest(request)) {
-    return backoff;
+    // A 503 during maintenance or overload may say when to come back; retrying
+    // on the short backoff would spend every attempt before then. A wait past
+    // the cap fails the request, as a distant rate limit reset does.
+    const retryAfter = error.response?.headers?.['retry-after'];
+    const delay = retryAfter === undefined ? NaN : parseRetryAfterMs(retryAfter);
+    if (!Number.isFinite(delay)) return backoff;
+    return delay > MAX_RETRY_DELAY_MS ? null : Math.max(delay, 0);
   }
 
   return null;
