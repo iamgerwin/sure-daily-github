@@ -143,6 +143,7 @@ Long test suites hold the run lock for the whole run. Raise `SDG_RUN_LOCK_STALE_
 - The budget is checked before each repo, before each further page, and before each re-poll. A re-poll is skipped when the remaining budget is shorter than its 2 s sleep.
 - When the budget runs out, scanning stops. PRs already collected are still processed normally, including those from the pages already fetched for a repo cut off mid-pagination. Every repo that was not fully listed also gets one `scan-timeout` row with reason `scan budget exhausted`, after its PR rows.
 - `scan-timeout` does not cause a non-zero exit.
+- A re-poll that fails (network error, 5xx) ends the re-polls and keeps the last complete listing, with a warning logged; only a failed first listing reports the repo as `error`.
 
 ## Configuration
 
