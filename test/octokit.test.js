@@ -43,6 +43,64 @@ test('POST requests are not retried after a 5xx to avoid duplicate writes', asyn
   }
 });
 
+for (const method of ['PUT', 'PATCH', 'DELETE']) {
+  test(`${method} requests are not retried after a 5xx to avoid duplicate writes`, async () => {
+    const srv = await startServer([{ status: 500 }, { status: 200 }]);
+    try {
+      await assert.rejects(srv.octokit.request(`${method} /repos/me/r/contents/daily.md`),
+        error => error.status === 500);
+      assert.deepEqual(srv.requests, [method]);
+    } finally {
+      srv.close();
+    }
+  });
+
+  test(`${method} requests can still retry a rejected rate-limited write`, async () => {
+    const srv = await startServer([{ status: 429, headers: { 'retry-after': '0' } }, { status: 200 }]);
+    try {
+      await srv.octokit.request(`${method} /repos/me/r/contents/daily.md`);
+      assert.deepEqual(srv.requests, [method, method]);
+    } finally {
+      srv.close();
+    }
+  });
+}
+
+for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+  test(`${method} requests are not retried after a network failure`, async () => {
+    let calls = 0;
+    const octokit = createOctokit({
+      retry: { baseDelayMs: 1 },
+      request: { fetch: async () => {
+        calls++;
+        throw new Error('socket disconnected after sending request');
+      } }
+    });
+
+    await assert.rejects(octokit.request(`${method} /repos/me/r/issues/1`),
+      /socket disconnected after sending request/);
+    assert.equal(calls, 1);
+  });
+}
+
+for (const method of ['GET', 'HEAD']) {
+  test(`${method} requests recover from a network failure`, async () => {
+    let calls = 0;
+    const octokit = createOctokit({
+      retry: { baseDelayMs: 1 },
+      request: { fetch: async () => {
+        calls++;
+        if (calls === 1) throw new Error('socket disconnected');
+        return new Response(null, { status: 200 });
+      } }
+    });
+
+    const response = await octokit.request(`${method} /user`);
+    assert.equal(response.status, 200);
+    assert.equal(calls, 2);
+  });
+}
+
 test('POST requests are retried when rate limited with retry-after', async () => {
   const srv = await startServer([{ status: 403, headers: { 'retry-after': '0' } }, { status: 201 }]);
   try {
