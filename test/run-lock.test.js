@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { acquireRunLock, resolveLockPath } from '../src/utils/run-lock.js';
+import { acquireRunLock, resolveLockPath, staleMs } from '../src/utils/run-lock.js';
 import executor from '../src/core/executor.js';
 
 const execFileP = promisify(execFile);
@@ -185,6 +185,30 @@ test('acquireRunLock ages a lock dated ahead of the clock by its distance', (t) 
   result = acquireRunLock();
   assert.equal(result.acquired, true);
   result.release();
+});
+
+test('staleMs reads whole milliseconds and ignores surrounding whitespace', () => {
+  assert.equal(staleMs('1000'), 1000);
+  assert.equal(staleMs(' 7200000\n'), 7200000);
+});
+
+test('staleMs keeps the 2 hour default for values that are not whole milliseconds', () => {
+  const twoHours = 2 * 60 * 60 * 1000;
+  for (const value of [undefined, '', '   ', '0', '-5', '0.5', '1e-3', '1e3', '0x10', '2h', 'Infinity', '9'.repeat(20)]) {
+    assert.equal(staleMs(value), twoHours, `value ${JSON.stringify(value)}`);
+  }
+});
+
+test('a hex SDG_RUN_LOCK_STALE_MS does not let a second run take a live lock', (t) => {
+  const filePath = useTmpLockFile(t);
+  process.env.SDG_RUN_LOCK_STALE_MS = '0x10';
+
+  // Held by a live process for 5 seconds: well inside the 2 hour default,
+  // but far past the 16ms that Number('0x10') would have given
+  writeForeignLock(filePath, { startedAt: Date.now() - 5000 });
+  const result = acquireRunLock();
+  assert.equal(result.acquired, false);
+  assert.equal(result.holder.pid, process.ppid);
 });
 
 test('release does not remove a lock that now belongs to someone else', (t) => {

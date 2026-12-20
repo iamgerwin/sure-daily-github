@@ -74,6 +74,8 @@ export SDG_RUN_LOCK_FILE=/var/lib/sure-daily-github/run.lock   # lock location
 export SDG_RUN_LOCK_STALE_MS=7200000                           # age after which a lock is reclaimed
 ```
 
+`SDG_RUN_LOCK_STALE_MS` is a whole number of milliseconds and applies to the `pr-maint` lock as well. Surrounding whitespace is ignored; any other value (blank, zero, a fraction, `1e3`, `0x10`, `2h`) keeps the 2 hour default, so a typo cannot shrink the age to a few milliseconds and let a second run take a live holder's lock.
+
 A relative `SDG_RUN_LOCK_FILE` (or `SDG_PR_MAINT_LOCK_FILE`) is resolved against the project root, not the working directory, so the service and a manual run started from another directory still share one lock. Surrounding whitespace is ignored, and a blank value keeps the default.
 
 ## Testing
