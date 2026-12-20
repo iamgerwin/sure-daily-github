@@ -7,12 +7,12 @@ import config from '../config/loader.js';
 import logger from '../utils/logger.js';
 import { acquireRunLock, resolveLockPath } from '../utils/run-lock.js';
 import { PrMaintLedger, repoState } from '../utils/pr-maint-ledger.js';
-import { ActionExecutor, effectiveMode } from './executor.js';
+import { ActionExecutor, effectiveMode, boundBreaker } from './executor.js';
 import { isConflicted, selectRepositories, gateReason } from './conflict-fixer.js';
 import {
   LIFECYCLE_LABELS, MANAGED_LABELS, NEEDS_HUMAN, BABYSIT, PAUSED, MARKERS, MERGE_POLICY_CONTEXT,
   NEVER_AUTO_CLEAR, NEEDS_HUMAN_CLEAR_LIMIT, NEEDS_HUMAN_WINDOW_MS, DEFAULT_CAPS, MAX_TEXT_BYTES,
-  CLEAR_CONDITIONS, clearConditionMet, clearsNeedsHuman
+  CLEAR_CONDITIONS, clearConditionMet, clearsNeedsHuman, unsafeTextReason
 } from './policy.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -40,18 +40,31 @@ const shortSha = (sha) => String(sha || 'none').slice(0, 7);
 // (an issue comment, which is not part of the snapshot) are excluded. Managed
 // labels are reconciled separately against what we last wrote (managedLabels).
 export function fingerprint(pr) {
-  return sha1(JSON.stringify([
+  const parts = [
     pr.headRefOid,
     pr.mergeable,
     pr.mergeStateStatus ?? null,
     pr.checks,
     pr.reviewThreads.map(t => `${t.id}:${t.lastCommentId}:${t.isResolved}`).sort(),
     pr.reviews.map(r => r.id).sort(),
-    pr.labels.filter(l => !MANAGED_LABELS.includes(l)).sort(),
-    // Only when some threads were not read, so every other PR keeps the
-    // fingerprint it already has; a new thread past the read ones still wakes it
-    ...(pr.reviewThreadsUnread > 0 ? [pr.reviewThreadsUnread] : [])
-  ]));
+    pr.labels.filter(l => !MANAGED_LABELS.includes(l)).sort()
+  ];
+  // Threads past the ones read are only visible through their count. Added
+  // only when some went unread, so every other PR keeps its fingerprint.
+  const unread = unreadThreads(pr);
+  if (unread > 0) parts.push(unread);
+  return sha1(JSON.stringify(parts));
+}
+
+// Review threads GitHub reported beyond the ones the snapshot read
+export function unreadThreads(pr) {
+  const count = pr.reviewThreadCount;
+  const unread = pr.reviewThreadsUnread;
+  return Math.max(
+    Number.isInteger(count) ? count - pr.reviewThreads.length : 0,
+    Number.isInteger(unread) ? unread : 0,
+    0
+  );
 }
 
 // Our managed labels on a PR, in a stable order
@@ -98,9 +111,14 @@ function waitingNext(pr) {
   if (pr.checks === 'FAILURE') return 'checks are failing';
   if (pr.checks === 'PENDING') return 'waiting for checks';
   const open = pr.reviewThreads.filter(t => !t.isResolved).length;
+  // Unread threads may be unresolved: never report the threads as done
+  const unread = unreadThreads(pr);
+  // Keep the total-count snapshot's status wording; older unread-only
+  // snapshots still render their existing status text.
+  if (unread && Number.isInteger(pr.reviewThreadCount)) {
+    return `${open} unresolved of the first ${pr.reviewThreads.length} review threads, ${unread} more not read`;
+  }
   const threads = `${open} unresolved review thread${open === 1 ? '' : 's'}`;
-  // Unread threads may be unresolved, so the PR is not waiting on the merge policy alone
-  const unread = pr.reviewThreadsUnread || 0;
   if (unread > 0) return `${threads} in the first ${pr.reviewThreads.length}; ${unread} more could not be read`;
   if (open) return threads;
   return 'waiting for the merge policy (ships in a later release)';
@@ -119,7 +137,10 @@ export function targetLifecycle(pr) {
   if (isConflicted(pr)) {
     return {
       label: 'sdg:conflict',
-      why: `merge conflicts with \`${pr.baseRefName}\``,
+      // The base branch name is not ours to write: one like `claude/...` or
+      // `fix/@bob` fails the sticky's text policy, which escalates the PR for
+      // good and trips the breaker. GitHub already shows the base branch.
+      why: 'merge conflicts with the base branch',
       next: 'resolve the conflicts (the automatic resolver ships in a later release)'
     };
   }
@@ -194,6 +215,11 @@ function decidePr(pr, repoLedger, opts) {
   };
 
   if (pr.labels.includes(PAUSED)) return { ...row, skip: 'paused', blocker: `\`${PAUSED}\`` };
+  // Planning on a partial label list could miss the kill switch or an
+  // escalation, or add a second lifecycle label: leave the PR for a human
+  if (pr.labelsComplete === false) {
+    return { ...row, skip: 'labels', blocker: 'more labels than pr-maint reads (100)' };
+  }
   if (pr.isCrossRepository) return { ...row, skip: 'fork', blocker: 'head branch is on a fork' };
   if (!(opts.authors || []).some(author => sameLogin(author, pr.author))) {
     return { ...row, skip: 'author', blocker: 'author is not allowlisted' };
@@ -313,8 +339,12 @@ export function renderDashboard(rows, { mode, configuredMode, breaker = null, ca
   // act mode would do
   lines.push('| PR | State | Next step | Blocker | Pending |', '|---|---|---|---|---|');
   const sorted = [...rows].sort((a, b) => dashboardTier(a) - dashboardTier(b) || a.number - b.number);
-  const omittedLine = (n) => `${n} more pull request${n === 1 ? '' : 's'} not listed (the dashboard is capped)`
-    + (repo ? `: https://github.com/${repo}/pulls` : '.');
+  // The link is the only repository-derived text in the body: one the text
+  // policy would refuse (a repository named "claude-tools") is left out, or
+  // the whole dashboard would be denied and trip the breaker every tick
+  const link = repo ? `https://github.com/${repo}/pulls` : null;
+  const linkSuffix = link && !unsafeTextReason(link) ? `: ${link}` : '.';
+  const omittedLine = (n) => `${n} more pull request${n === 1 ? '' : 's'} not listed (the dashboard is capped)${linkSuffix}`;
   // Room for the footer and the longest possible omitted line
   let used = utf8Bytes([...lines, ...footer].join('\n')) + utf8Bytes(`\n\n${omittedLine(sorted.length)}`);
   let shown = 0;
@@ -419,12 +449,22 @@ export class PrMaint {
     if (!settings.enabled && !dryRun) {
       return { success: true, skipped: true, reason: 'prMaint.enabled is false', results: [], summary: summarize([]) };
     }
+    // general.dryRun applies as it does to run and fix-conflicts. Folded in
+    // after the enabled check, so it never starts a tick that is turned off.
+    dryRun = dryRun || cfg.general?.dryRun === true;
 
     const results = [];
     try {
       const selected = selectRepositories(cfg.repositories, repos);
       const ledger = this.options.ledger || new PrMaintLedger();
       const state = ledger.load();
+      const bounded = boundBreaker(state.breaker, this.now());
+      if (bounded !== state.breaker) {
+        logger.warn('pr-maint circuit breaker ends more than 24 hours ahead; capping it at 24 hours from now', {
+          until: new Date(state.breaker.until).toISOString(), cappedUntil: new Date(bounded.until).toISOString()
+        });
+        state.breaker = bounded;
+      }
       const configuredMode = mode || settings.mode;
       const token = this.options.token !== undefined ? this.options.token : null;
       const github = this.options.github || new PrMaintGitHub(new GitHubClient(token || config.getGitHubToken()).octokit);
@@ -557,11 +597,14 @@ export class PrMaint {
           ...repoLedger.prs[key], fingerprint: row.fingerprint, mode, escalationAt: row.escalationAt, managedLabels: managedLabels(labels)
         };
       }
+      // `--pr N` acts on PR N alone; the other rows (filtered or skipped)
+      // only feed the dashboard, so listing them (with pending changes this
+      // run never makes) and counting them would misreport what the tick did
+      if (pr !== null && pr !== undefined && row.number !== pr) continue;
       prResults.push({
         number: row.number,
         lifecycle: row.lifecycle,
         skip: row.skip,
-        filtered: row.filtered,
         priority: row.priority,
         changed: row.changed,
         pending: row.pending,
@@ -624,7 +667,9 @@ export class PrMaint {
     }
 
     const failed = prResults.some(p => p.outcomes.some(o => o.status === 'error')) || dashboardFailed(dashboard);
-    return { owner, repo, success: !failed, mode: executor.mode, dashboard, dashboardError, prs: prResults };
+    // The snapshot lists every open PR, so a --pr it lacks is closed, merged or missing
+    const notOpen = pr !== null && pr !== undefined && !byNumber.has(pr);
+    return { owner, repo, success: !failed, mode: executor.mode, dashboard, dashboardError, prs: prResults, ...(notOpen ? { notOpen: pr } : {}) };
   }
 }
 

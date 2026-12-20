@@ -274,18 +274,6 @@ test('selectRepositories weighted picks the last repo when rounding leaves a rem
   }
 });
 
-test('selectRoundRobinRepositories rotates from index', () => {
-  const repos = [
-    { id: 'a' },
-    { id: 'b' },
-    { id: 'c' },
-    { id: 'd' }
-  ];
-  const selected = randomizer.selectRoundRobinRepositories(repos, 2, 1);
-  assert.deepEqual(selected.map(r => r.id), ['b', 'c']);
-});
-
-
 function memoryCursorStore(index = 0) {
   return {
     index,
@@ -294,10 +282,20 @@ function memoryCursorStore(index = 0) {
   };
 }
 
-test('selectRoundRobinRepositories never selects a repository twice', () => {
-  const repos = [{ id: 'a' }, { id: 'b' }];
-  const selected = randomizer.selectRoundRobinRepositories(repos, 5, 1);
+test('selectRepositories round-robin starts from the stored cursor', () => {
+  const repos = ['a', 'b', 'c', 'd'].map(id => ({ id, enabled: true }));
+  const store = memoryCursorStore(1);
+  const selected = randomizer.selectRepositories(repos, { strategy: 'round-robin', maxPerExecution: 2 }, store);
+  assert.deepEqual(selected.map(r => r.id), ['b', 'c']);
+  assert.equal(store.index, 3);
+});
+
+test('selectRepositories round-robin never selects a repository twice when maxPerExecution exceeds the repositories', () => {
+  const repos = ['a', 'b'].map(id => ({ id, enabled: true }));
+  const store = memoryCursorStore(1);
+  const selected = randomizer.selectRepositories(repos, { strategy: 'round-robin', maxPerExecution: 5 }, store);
   assert.deepEqual(selected.map(r => r.id), ['b', 'a']);
+  assert.equal(store.index, 1);
 });
 
 test('selectRepositories round-robin advances the cursor across runs', () => {
@@ -369,6 +367,64 @@ test('selectRepositories round-robin ignores disabled repositories in the rotati
   const store = memoryCursorStore(1);
   const selected = randomizer.selectRepositories(rotation, { strategy: 'round-robin', maxPerExecution: 1 }, store, { rotation });
   assert.deepEqual(selected.map(r => r.id), ['b']);
+  assert.equal(store.index, 0);
+});
+
+test('round-robin falls back to candidate order when the rotation omits an eligible repository', () => {
+  const [a, b, c, waiting] = ['a', 'b', 'c', 'waiting'].map(id => ({ id, enabled: true }));
+  const candidates = [a, b, c];
+  // Neither an empty rotation nor a partial one may silently drop c.
+  for (const rotation of [[], [b, waiting, a]]) {
+    const store = memoryCursorStore(4);
+    const config = { strategy: 'round-robin', maxPerExecution: 2 };
+    const options = { rotation };
+    const before = [...rotation];
+
+    assert.deepEqual(randomizer.selectRepositories(candidates, config, store, options), [b, c]);
+    assert.equal(store.index, 0);
+    assert.deepEqual(randomizer.selectRepositories(candidates, config, store, options), [a, b]);
+    assert.equal(store.index, 2);
+    assert.deepEqual(candidates, [a, b, c]);
+    assert.deepEqual(rotation, before);
+  }
+});
+
+test('round-robin dry runs use fallback order without persisting the cursor', () => {
+  const [a, b, c] = ['a', 'b', 'c'].map(id => ({ id, enabled: true }));
+  const store = memoryCursorStore(2);
+  store.setRoundRobinIndex = () => { throw new Error('dry run must not save the cursor'); };
+  const config = { strategy: 'round-robin', maxPerExecution: 2 };
+  const options = { rotation: [b, a], dryRun: true };
+
+  assert.deepEqual(randomizer.selectRepositories([a, b, c], config, store, options), [c, a]);
+  assert.deepEqual(randomizer.selectRepositories([a, b, c], config, store, options), [c, a]);
+  assert.equal(store.index, 2);
+});
+
+test('round-robin with no eligible repositories leaves the cursor untouched', () => {
+  const store = {
+    getRoundRobinIndex() { throw new Error('empty selection must not read the cursor'); },
+    setRoundRobinIndex() { throw new Error('empty selection must not save the cursor'); }
+  };
+  const disabled = { id: 'disabled', enabled: false };
+  const config = { strategy: 'round-robin', maxPerExecution: 1 };
+
+  for (const repositories of [undefined, [], [disabled]]) {
+    assert.deepEqual(randomizer.selectRepositories(repositories, config, store, { rotation: [disabled] }), []);
+  }
+});
+
+test('round-robin resumes in an expanded rotation after using the candidate fallback', () => {
+  const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(id => ({ id, enabled: true }));
+  const store = memoryCursorStore(1);
+  const config = { strategy: 'round-robin', maxPerExecution: 1 };
+
+  assert.deepEqual(randomizer.selectRepositories([a, b, c], config, store, { rotation: [a, b] }), [b]);
+  assert.equal(store.index, 2);
+  // Once the rotation covers every candidate, its configured order wins again.
+  assert.deepEqual(randomizer.selectRepositories([a, b, c], config, store, { rotation: [c, d, a, b] }), [a]);
+  assert.equal(store.index, 3);
+  assert.deepEqual(randomizer.selectRepositories([a, b, c], config, store, { rotation: [c, d, a, b] }), [b]);
   assert.equal(store.index, 0);
 });
 
