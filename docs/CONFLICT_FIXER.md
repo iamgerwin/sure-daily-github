@@ -27,6 +27,7 @@ Other guarantees:
 
 - Each run uses throwaway clones in the OS temp directory, which are deleted afterwards.
 - Your global and system git config (hooks, signing, merge drivers) is ignored, as are any `GIT_*` variables inherited from the calling shell (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG_PARAMETERS`, ...), so a run started from a git hook or alias still works only in its own temporary clone, and every git command runs with `core.hooksPath` pointed at the null device on the command line, so hooks planted by the tested code never run.
+- Each git command is stopped after 10 minutes. A git step that hits that limit, or is killed by a signal (for example the OOM killer), fails the PR with an `error` naming the step and the cause, such as `git fetch timed out after 10 minutes` or `git push was killed by SIGKILL`, instead of a bare `Command failed`.
 - The GitHub token never appears in URLs, `.git/config`, the process list or logs. Tests run with only `PATH`, `HOME`, `TMPDIR`, `TZ`, `LANG`, `LC_*` and `CI=true` in their environment; every other variable (tokens, cloud credentials) is dropped.
 - After the tests have run, the clone's config is no longer trusted: the authenticated push is made from a fresh repository that receives only the pinned merge commit.
 
