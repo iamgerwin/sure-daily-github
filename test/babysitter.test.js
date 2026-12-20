@@ -1196,6 +1196,128 @@ test('a push that errors without landing is charged on the next run, which then 
   assert.equal(engineCalls.implement, 1);
 });
 
+// The ledger a crash right after the push leaves behind: a push intent for the
+// pushed commit and no recorded outcome. Returns the pushed SHA.
+async function crashAfterPush(state, remote, client, engine, pulls) {
+  const sitter = babysitter(remote, client, engine);
+  let snapshot;
+  onPush(sitter, () => { snapshot = fs.readFileSync(state.ledgerFile, 'utf8'); });
+  await sitter.execute(makeConfig());
+  fs.writeFileSync(state.ledgerFile, snapshot);
+  const pushed = remote.remote('rev-parse', 'refs/heads/feature');
+  pulls[7] = pull(pushed);
+  return pushed;
+}
+
+test('a failed head lookup keeps a push intent, and the PR untouched, until a later run reconciles it', async (t) => {
+  const state = useTmpState(t);
+  const remote = setupRemote();
+  const pulls = { 7: pull(remote.headSha) };
+  const { client, calls } = stubClient({ pulls, reviewComments: [inlineAlice] });
+  const { engine, calls: engineCalls } = stubEngine({ actions: { 'review_comment:11': 'fix' }, implement: simpleFix });
+  const pushed = await crashAfterPush(state, remote, client, engine, pulls);
+  calls.replies.length = 0;
+
+  const getPullRequest = client.getPullRequest;
+  client.getPullRequest = async () => ({ success: false, error: 'HTTP 503', status: 503 });
+  const second = await babysitter(remote, client, engine).execute(makeConfig());
+  assert.equal(getBabysitExitCode(second), 1);
+  const [lookup] = second.results.filter(r => r.delivery);
+  assert.equal(lookup.success, false);
+  assert.match(lookup.error, /Get pull request #7: HTTP 503/);
+  let ledger = state.ledger();
+  assert.equal(ledger.pushIntents['me/demo#7'].expectedSha, pushed, 'intent kept for the next run');
+  assert.deepEqual(ledger.comments, {}, 'nothing recorded or charged');
+  assert.equal(engineCalls.implement, 1, 'not re-implemented while the intent is pending');
+  assert.equal(calls.replies.length, 0);
+  assert.equal(remote.remote('rev-parse', 'refs/heads/feature'), pushed, 'nothing pushed');
+
+  client.getPullRequest = getPullRequest;
+  const third = await babysitter(remote, client, engine).execute(makeConfig());
+  assert.equal(getBabysitExitCode(third), 0);
+  assert.equal(third.results[0].reconciled, true);
+  assert.equal(engineCalls.implement, 1);
+  assert.equal(calls.replies.length, 1);
+  ledger = state.ledger();
+  assert.equal(ledger.comments['me/demo#7/review_comment:11'].state, 'addressed');
+  assert.deepEqual(ledger.pushIntents, {});
+});
+
+test('a reply that throws while reconciling a push is reported, then delivered by the retry pass', async (t) => {
+  const state = useTmpState(t);
+  const remote = setupRemote();
+  const pulls = { 7: pull(remote.headSha) };
+  const { client, calls } = stubClient({ pulls, reviewComments: [inlineAlice] });
+  const { engine, calls: engineCalls } = stubEngine({ actions: { 'review_comment:11': 'fix' }, implement: simpleFix });
+  const pushed = await crashAfterPush(state, remote, client, engine, pulls);
+  calls.replies.length = 0;
+
+  const reply = client.replyToReviewComment;
+  client.replyToReviewComment = async () => { throw new Error('socket hang up'); };
+  const second = await babysitter(remote, client, engine).execute(makeConfig());
+  assert.equal(getBabysitExitCode(second), 1);
+  // The reconcile pass reports the throw; the retry pass of the same run
+  // tries the queued reply once more and charges that attempt
+  const [reconcile, retry] = second.results.filter(r => r.delivery);
+  assert.equal(reconcile.success, false);
+  assert.equal(reconcile.error, 'socket hang up');
+  assert.equal(retry.success, false);
+  let ledger = state.ledger();
+  assert.deepEqual(ledger.pushIntents, {}, 'the outcomes were recorded before the reply');
+  assert.equal(ledger.comments['me/demo#7/review_comment:11'].state, 'addressed');
+  assert.equal(ledger.comments['me/demo#7/review_comment:11'].replyPending, true, 'reply still owed');
+  const [delivery] = Object.values(ledger.deliveries);
+  assert.equal(delivery.attempts, 1);
+  assert.equal(delivery.error, 'socket hang up');
+  assert.equal(engineCalls.implement, 1);
+
+  client.replyToReviewComment = reply;
+  const third = await babysitter(remote, client, engine).execute(makeConfig());
+  assert.equal(getBabysitExitCode(third), 0);
+  assert.equal(engineCalls.implement, 1, 'never re-implemented');
+  assert.equal(calls.replies.length, 1);
+  assert.ok(calls.replies[0].body.includes(`Fixed in ${pushed.slice(0, 12)}`));
+  ledger = state.ledger();
+  assert.equal(ledger.comments['me/demo#7/review_comment:11'].state, 'addressed');
+  assert.deepEqual(ledger.deliveries, {});
+});
+
+test('a retried reply that throws is charged one delivery attempt and stays pending', async (t) => {
+  const state = useTmpState(t);
+  const remote = setupRemote();
+  const pulls = { 7: pull(remote.headSha) };
+  // The first run's reply throws, leaving a pending delivery
+  const { client, calls } = stubClient({ pulls, reviewComments: [inlineAlice], throwReplies: true });
+  const { engine, calls: engineCalls } = stubEngine({ actions: { 'review_comment:11': 'fix' }, implement: simpleFix });
+  await babysitter(remote, client, engine).execute(makeConfig());
+  pulls[7] = pull(remote.remote('rev-parse', 'refs/heads/feature'));
+  const [pending] = Object.values(state.ledger().deliveries);
+  assert.equal(pending.attempts, 0);
+
+  const reply = client.replyToReviewComment;
+  client.replyToReviewComment = async () => { throw new Error('socket hang up'); };
+  const second = await babysitter(remote, client, engine).execute(makeConfig());
+  assert.equal(getBabysitExitCode(second), 1);
+  const [retry] = second.results.filter(r => r.delivery);
+  assert.equal(retry.success, false);
+  assert.equal(retry.counts.failed, 1);
+  let ledger = state.ledger();
+  const [delivery] = Object.values(ledger.deliveries);
+  assert.equal(delivery.attempts, 1);
+  assert.equal(delivery.error, 'socket hang up');
+  assert.equal(ledger.comments['me/demo#7/review_comment:11'].state, 'addressed', 'the fix outcome is settled');
+  assert.equal(ledger.comments['me/demo#7/review_comment:11'].replyPending, true);
+
+  client.replyToReviewComment = reply;
+  const third = await babysitter(remote, client, engine).execute(makeConfig());
+  assert.equal(getBabysitExitCode(third), 0);
+  assert.equal(engineCalls.implement, 1);
+  assert.equal(calls.replies.length, 1);
+  ledger = state.ledger();
+  assert.deepEqual(ledger.deliveries, {});
+  assert.equal(ledger.comments['me/demo#7/review_comment:11'].replyPending, undefined);
+});
+
 test('bots are asked to re-review once per pushed head', async (t) => {
   useTmpState(t);
   const remote = setupRemote();
