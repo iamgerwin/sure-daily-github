@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PrMaintGitHub, LABEL_DEFINITIONS, DASHBOARD_TITLE, rollupState, mergePolicyState, contextsState, contextsUnread, reviewThreadCount, unreadCount,
+  PrMaintGitHub, LABEL_DEFINITIONS, DASHBOARD_TITLE, rollupState, mergePolicyState, contextsState, contextsUnread, MAX_EXTRA_CONTEXT_PAGES, reviewThreadCount, unreadCount,
   canonicalLabel, normalizePullRequest, commentIssueNumber
 } from '../src/github/pr-labels.js';
 import { decide } from '../src/core/pr-maint.js';
+import logger from '../src/utils/logger.js';
 import { MARKERS, MERGE_POLICY_CONTEXT, PAUSED, NEEDS_HUMAN } from '../src/core/policy.js';
 
 const OWNER = 'iamgerwin';
@@ -1004,29 +1005,77 @@ test('contextsState never passes a check list that was not read in full', () => 
   assert.equal(contextsUnread({ nodes: [] }), false);
 });
 
-test('fetchSnapshot and freshPullRequest hold passing checks as pending when more contexts exist than were read', async () => {
-  const contexts = { totalCount: 150, nodes: Array.from({ length: 100 }, () => ({ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' })) };
+test('fetchSnapshot and freshPullRequest page check contexts past the first 100 by commit', async () => {
+  const run = (conclusion) => ({ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion });
+  const first = { totalCount: 150, pageInfo: { hasNextPage: true, endCursor: 'c1' }, nodes: Array.from({ length: 100 }, () => run('SUCCESS')) };
+  let rest = Array.from({ length: 50 }, () => run('SUCCESS'));
   const stub = stubOctokit({
-    graphql: ({ number }) => number
-      ? { repository: { pullRequest: { commits: { nodes: [{ commit: { oid: 'h1', statusCheckRollup: { contexts } } }] } } } }
-      : {
-          repository: {
-            pausedIssues: { nodes: [] },
-            pullRequests: {
-              nodes: [{ number: 3, author: { login: OWNER }, commits: { nodes: [{ commit: { statusCheckRollup: { contexts } } }] } }],
-              pageInfo: { hasNextPage: false, endCursor: null }
+    graphql: ({ number, oid, cursor }) => {
+      if (oid) {
+        assert.equal(oid, 'h1');
+        assert.equal(cursor, 'c1');
+        return { repository: { object: { statusCheckRollup: { contexts: { totalCount: 150, pageInfo: { hasNextPage: false, endCursor: 'c2' }, nodes: rest } } } } };
+      }
+      return number
+        ? { repository: { pullRequest: { commits: { nodes: [{ commit: { oid: 'h1', statusCheckRollup: { contexts: first } } }] } } } }
+        : {
+            repository: {
+              pausedIssues: { nodes: [] },
+              pullRequests: {
+                nodes: [{ number: 3, author: { login: OWNER }, commits: { nodes: [{ commit: { oid: 'h1', statusCheckRollup: { contexts: first } } }] } }],
+                pageInfo: { hasNextPage: false, endCursor: null }
+              }
             }
-          }
-        }
+          };
+    }
   });
   stub.octokit.rest.pulls = { get: async () => ({ data: { number: 3, state: 'open', head: { sha: 'h1' }, labels: [], mergeable: true, mergeable_state: 'clean' } }) };
   const github = new PrMaintGitHub(stub.octokit);
 
-  const snapshot = await github.fetchSnapshot(OWNER, 'demo');
-  assert.equal(snapshot.prs[0].checks, 'PENDING');
-  assert.equal((await github.freshPullRequest(OWNER, 'demo', 3, { checks: true })).checks, 'PENDING');
-  // Both queries ask GitHub how many contexts there are
+  // All 150 read: a healthy matrix build is not held back
+  assert.equal((await github.fetchSnapshot(OWNER, 'demo')).prs[0].checks, 'SUCCESS');
+  assert.equal((await github.freshPullRequest(OWNER, 'demo', 3, { checks: true })).checks, 'SUCCESS');
   const queries = stub.calls.filter(c => c.name === 'graphql').map(c => c.query);
-  assert.equal(queries.length, 2);
-  for (const query of queries) assert.match(query, /contexts\(first: 100\) \{\s+totalCount\s+nodes/);
+  assert.equal(queries.length, 4, 'one extra page per read');
+  for (const query of [queries[0], queries[2]]) assert.match(query, /contexts\(first: 100\) \{\s+totalCount\s+pageInfo \{ hasNextPage endCursor \}\s+nodes/);
+  for (const query of [queries[1], queries[3]]) assert.match(query, /contexts\(first: 100, after: \$cursor\)/);
+
+  // A failure on the second page is seen
+  rest = [...rest.slice(1), run('FAILURE')];
+  assert.equal((await github.fetchSnapshot(OWNER, 'demo')).prs[0].checks, 'FAILURE');
+  assert.equal((await github.freshPullRequest(OWNER, 'demo', 3, { checks: true })).checks, 'FAILURE');
+});
+
+test('readAllContexts stops at the page cap or a failure and warns when checks stay unread', async (t) => {
+  const warn = t.mock.method(logger, 'warn', () => {});
+  const run = (conclusion) => ({ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion });
+  const page = (n, conclusion = 'SUCCESS') => ({ totalCount: 5000, pageInfo: { hasNextPage: true, endCursor: `c${n}` }, nodes: Array.from({ length: 100 }, () => run(conclusion)) });
+  let n = 0;
+  const stub = stubOctokit({ graphql: () => ({ repository: { object: { statusCheckRollup: { contexts: page(++n) } } } }) });
+  const github = new PrMaintGitHub(stub.octokit);
+
+  // 5,000 contexts: capped, held PENDING, and the hold is logged
+  const capped = await github.readAllContexts(OWNER, 'demo', 3, 'h1', page(0));
+  assert.equal(stub.calls.length, MAX_EXTRA_CONTEXT_PAGES);
+  assert.equal(capped.nodes.length, 100 * (MAX_EXTRA_CONTEXT_PAGES + 1));
+  assert.equal(contextsState(capped), 'PENDING');
+  assert.equal(warn.mock.callCount(), 1);
+  assert.match(warn.mock.calls[0].arguments[0], /demo#3 has 5000 check contexts, 1000 read; checks held as PENDING/);
+
+  // A failure already read needs no more pages and no warning
+  stub.calls.length = 0;
+  const failed = page(0, 'FAILURE');
+  assert.equal(await github.readAllContexts(OWNER, 'demo', 3, 'h1', failed), failed);
+  assert.equal(stub.calls.length, 0);
+
+  // A complete connection is returned as is
+  const complete = { totalCount: 1, nodes: [run('SUCCESS')] };
+  assert.equal(await github.readAllContexts(OWNER, 'demo', 3, 'h1', complete), complete);
+
+  // More contexts but no cursor to page from (or no commit): held and logged
+  const noCursor = { totalCount: 150, nodes: page(0).nodes };
+  assert.equal(contextsState(await github.readAllContexts(OWNER, 'demo', 3, 'h1', noCursor)), 'PENDING');
+  assert.equal(contextsState(await github.readAllContexts(OWNER, 'demo', 3, null, page(0))), 'PENDING');
+  assert.equal(stub.calls.length, 0);
+  assert.equal(warn.mock.callCount(), 3);
 });

@@ -71,9 +71,11 @@ const SNAPSHOT_QUERY = `
           commits(last: 1) {
             nodes {
               commit {
+                oid
                 statusCheckRollup {
                   contexts(first: 100) {
                     totalCount
+                    pageInfo { hasNextPage endCursor }
                     nodes {
                       __typename
                       ... on CheckRun { name status conclusion }
@@ -119,6 +121,7 @@ const FRESH_CHECKS_QUERY = `
               statusCheckRollup {
                 contexts(first: 100) {
                   totalCount
+                  pageInfo { hasNextPage endCursor }
                   nodes {
                     __typename
                     ... on CheckRun { name status conclusion }
@@ -133,6 +136,35 @@ const FRESH_CHECKS_QUERY = `
     }
   }
 `;
+
+// The check contexts of one commit past the first page. A matrix build can
+// run well over 100 checks; reading only the first 100 would hold every such
+// PR at PENDING for good.
+const MORE_CONTEXTS_QUERY = `
+  query ($owner: String!, $repo: String!, $oid: GitObjectID!, $cursor: String) {
+    repository(owner: $owner, name: $repo) {
+      object(oid: $oid) {
+        ... on Commit {
+          statusCheckRollup {
+            contexts(first: 100, after: $cursor) {
+              totalCount
+              pageInfo { hasNextPage endCursor }
+              nodes {
+                __typename
+                ... on CheckRun { name status conclusion }
+                ... on StatusContext { context state }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+// Pages read past the first per commit (1,000 contexts in all). Past that the
+// rollup stays PENDING and a warning names the PR, so the hold is visible.
+export const MAX_EXTRA_CONTEXT_PAGES = 9;
 
 const PIN_ISSUE_MUTATION = `
   mutation ($issueId: ID!) {
@@ -238,8 +270,10 @@ export function labelsComplete(connection) {
   return !(Number.isInteger(total) && total > (connection?.nodes || []).length);
 }
 
-export function normalizePullRequest(node) {
-  const connection = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
+// `contexts` replaces the node's own check connection (fetchSnapshot passes
+// the one it read in full)
+export function normalizePullRequest(node, { contexts: completed } = {}) {
+  const connection = completed ?? node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
   const contexts = connection?.nodes || [];
   return {
     number: node.number,
@@ -294,7 +328,11 @@ export class PrMaintGitHub {
         paused = hasDashboardMarker(repository.pausedIssues) || await this.pausedPastFirstPage(owner, repo, repository.pausedIssues);
         first = false;
       }
-      prs.push(...repository.pullRequests.nodes.map(normalizePullRequest));
+      for (const node of repository.pullRequests.nodes) {
+        const commit = node.commits?.nodes?.[0]?.commit;
+        const contexts = await this.readAllContexts(owner, repo, node.number, commit?.oid, commit?.statusCheckRollup?.contexts);
+        prs.push(normalizePullRequest(node, { contexts }));
+      }
       cursor = repository.pullRequests.pageInfo.hasNextPage ? repository.pullRequests.pageInfo.endCursor : null;
     } while (cursor);
     return { owner, repo, paused, prs: prs.sort((a, b) => a.number - b.number) };
@@ -330,10 +368,40 @@ export class PrMaintGitHub {
       const result = await this.octokit.graphql(FRESH_CHECKS_QUERY, { owner, repo, number });
       const commit = result.repository?.pullRequest?.commits?.nodes?.[0]?.commit;
       fresh.checks = commit && commit.oid === fresh.headRefOid
-        ? contextsState(commit.statusCheckRollup?.contexts)
+        ? contextsState(await this.readAllContexts(owner, repo, number, commit.oid, commit.statusCheckRollup?.contexts))
         : null;
     }
     return fresh;
+  }
+
+  // The commit's check contexts read past the first page, at most
+  // MAX_EXTRA_CONTEXT_PAGES more. Returns the connection unchanged when it is
+  // complete or a read context already failed (FAILURE wins either way); when
+  // contexts are still unread after the cap, or GitHub gave no cursor to page
+  // from, logs a warning so the PENDING hold is not silent.
+  async readAllContexts(owner, repo, number, oid, connection) {
+    if (!contextsUnread(connection) || rollupState(connection.nodes || []) === 'FAILURE') return connection;
+    const nodes = [...(connection.nodes || [])];
+    let { totalCount } = connection;
+    let pageInfo = connection.pageInfo;
+    let pages = 0;
+    while (oid && pageInfo?.hasNextPage && pageInfo.endCursor && pages < MAX_EXTRA_CONTEXT_PAGES) {
+      const data = await this.octokit.graphql(MORE_CONTEXTS_QUERY, { owner, repo, oid, cursor: pageInfo.endCursor });
+      const page = data.repository?.object?.statusCheckRollup?.contexts;
+      pages++;
+      if (!page) { pageInfo = null; break; }
+      nodes.push(...(page.nodes || []));
+      if (Number.isInteger(page.totalCount)) totalCount = page.totalCount;
+      pageInfo = page.pageInfo;
+      if (rollupState(nodes) === 'FAILURE') break;
+    }
+    const read = { ...connection, nodes, pageInfo };
+    // No count given, but GitHub said the last page was read: the list is the count
+    read.totalCount = Number.isInteger(totalCount) ? totalCount : (pageInfo?.hasNextPage === false ? nodes.length : undefined);
+    if (contextsUnread(read) && rollupState(nodes) !== 'FAILURE') {
+      logger.warn(`pr-maint: ${owner}/${repo}#${number} has ${totalCount ?? 'an unknown number of'} check contexts, ${nodes.length} read; checks held as PENDING`);
+    }
+    return read;
   }
 
   // Creates missing labels and repairs drifted managed ones; zero writes once
