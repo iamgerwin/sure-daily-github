@@ -124,6 +124,35 @@ test('createDailyCommit fills ${repo} in the file content like the commit messag
   assert.equal(content, '# content-repo\ncontent-repo');
 });
 
+test('createDailyCommit fills ${owner} in the commit message and file content', async () => {
+  const handler = new CommitHandler('ghp_test');
+  const calls = [];
+  handler.client = {
+    createOrUpdateFile: async (...args) => {
+      calls.push(args);
+      return { success: true, data: { commit: { sha: 'sha' } } };
+    }
+  };
+
+  await handler.createDailyCommit(
+    { ...repoConfig, owner: 'acme-org', repo: 'owner-repo', commitMessage: 'docs: ${owner}/${repo} update' },
+    { body: 'Owner: ${owner}, ${owner}' },
+    false
+  );
+
+  const [, , , content, message] = calls[0];
+  assert.equal(message, 'docs: acme-org/owner-repo update');
+  assert.equal(content, 'Owner: acme-org, acme-org');
+});
+
+test('commit templates leave ${owner} as written when no owner is given', () => {
+  const handler = new CommitHandler('ghp_test');
+  const now = new Date('2026-10-14T23:30:05Z');
+
+  assert.equal(handler.generateCommitMessage('docs: ${owner}/${repo}', 'demo', 'UTC', now), 'docs: ${owner}/demo');
+  assert.equal(handler.generateContent({ body: '${owner}' }, 'UTC', now, 'demo'), '${owner}');
+});
+
 test('commit message renders ${time} and ${timestamp} like the content template', () => {
   const handler = new CommitHandler('ghp_test');
   const now = new Date('2026-10-14T23:30:05Z');
@@ -347,6 +376,71 @@ test('an unwritable state file fails the run before any commit is created', asyn
   assert.match(result.error, /Could not save state to .*: read-only file system/);
 });
 
+for (const operation of ['writeFileSync', 'renameSync']) {
+  test(`a post-commit ${operation} failure rolls back counters and allows recovery`, async (t) => {
+    const handler = new CommitHandler('ghp_test');
+    const now = new Date('2026-03-10T08:00:00Z');
+    const repo = { ...repoConfig, repo: `save-recovery-${operation}` };
+    const other = { ...repoConfig, repo: `save-other-${operation}` };
+    const calls = [];
+    let failSave = false;
+    const original = fs[operation];
+    t.mock.method(fs, operation, (...args) => {
+      if (failSave) {
+        failSave = false;
+        throw new Error('disk full after remote commit');
+      }
+      return original(...args);
+    });
+    handler.client = {
+      createOrUpdateFile: async (owner, name) => {
+        calls.push(name);
+        // The preflight save has passed; only the save after this remote
+        // success fails. A later repository must still be able to persist.
+        if (calls.length === 2) failSave = true;
+        return { success: true, data: { commit: { sha: `sha${calls.length}` } } };
+      }
+    };
+
+    const first = await handler.createDailyCommit(repo, {}, false, 'UTC', now);
+    assert.equal(first.success, true);
+    const before = structuredClone(state.getRepoState(repo.owner, repo.repo));
+    const diskBefore = fs.readFileSync(state.filePath, 'utf8');
+
+    const failed = await handler.createDailyCommit(repo, {}, false, 'UTC', now);
+    assert.equal(failed.success, false);
+    assert.match(failed.error, /Could not save state to .*: disk full after remote commit/);
+    assert.deepEqual(calls, [repo.repo, repo.repo]);
+    assert.deepEqual(state.getRepoState(repo.owner, repo.repo), before);
+    assert.equal(fs.readFileSync(state.filePath, 'utf8'), diskBefore);
+    assert.equal(fs.existsSync(`${state.filePath}.${process.pid}.tmp`), false);
+
+    const independent = await handler.createDailyCommit(other, {}, false, 'UTC', now);
+    assert.equal(independent.success, true);
+    const { StateManager } = await import('../src/utils/state.js');
+    const reloaded = new StateManager({ filePath: state.filePath });
+    assert.deepEqual(reloaded.getRepoState(repo.owner, repo.repo), before);
+    assert.equal(reloaded.getCounts(other.owner, other.repo, 'UTC', now).daily, 1);
+
+    const recovered = await handler.createDailyCommit(repo, {}, false, 'UTC', now);
+    assert.equal(recovered.success, true);
+    assert.deepEqual(state.getCounts(repo.owner, repo.repo, 'UTC', now), {
+      hourly: 2, daily: 2, weekly: 2
+    });
+    const saved = state.getRepoState(repo.owner, repo.repo);
+    assert.equal(saved.totalCommits, 2);
+    assert.equal(saved.commitsToday, 2);
+    assert.equal(saved.totals.commits, 2);
+    assert.equal(saved.lastCommitDate, '2026-03-10');
+    assert.deepEqual(new StateManager({ filePath: state.filePath }).getRepoState(repo.owner, repo.repo), saved);
+
+    const capped = await handler.createDailyCommit(repo, {}, false, 'UTC', now);
+    assert.equal(capped.skipped, true);
+    assert.equal(capped.reason, 'target_met');
+    assert.deepEqual(calls, [repo.repo, repo.repo, other.repo, repo.repo]);
+  });
+}
+
 test('a commit-mode dry run previews the file path and message a real run would use', async () => {
   const handler = new CommitHandler('ghp_test');
   const now = new Date('2026-03-10T08:00:00Z');
@@ -367,4 +461,57 @@ test('init reports why GitHub authentication failed', async () => {
   const handler = new CommitHandler('ghp_test');
   handler.client.validate = async () => ({ success: false, error: 'Bad credentials' });
   await assert.rejects(() => handler.init(), { message: 'GitHub authentication failed: Bad credentials' });
+});
+
+test('commit-mode status reports the target, today\'s count, totals and the last commit date without a token', async () => {
+  const handler = new CommitHandler();
+  const now = new Date('2026-05-20T10:00:00Z');
+  const repo = { ...repoConfig, repo: 'status-met', dailyTarget: { min: 2, max: 2 } };
+  state.recordCommit('me', 'status-met', 'UTC', new Date('2026-05-20T08:00:00Z'));
+  state.recordCommit('me', 'status-met', 'UTC', new Date('2026-05-20T09:00:00Z'));
+
+  const [status] = await handler.getStatus([repo], 'UTC', now);
+
+  assert.deepEqual(status, {
+    owner: 'me',
+    repo: 'status-met',
+    target: 2,
+    today: 2,
+    total: 2,
+    lastCommit: '2026-05-20',
+    needsCommit: false
+  });
+});
+
+test('commit-mode status starts a new day at midnight in the configured timezone', async () => {
+  const handler = new CommitHandler();
+  const repo = { ...repoConfig, repo: 'status-midnight', dailyTarget: { min: 1, max: 1 } };
+  state.recordCommit('me', 'status-midnight', 'Asia/Manila', new Date('2026-10-14T15:59:59Z')); // 23:59:59 local
+
+  const [sameDay] = await handler.getStatus([repo], 'Asia/Manila', new Date('2026-10-14T15:59:59Z'));
+  assert.equal(sameDay.today, 1);
+  assert.equal(sameDay.needsCommit, false);
+
+  const [nextDay] = await handler.getStatus([repo], 'Asia/Manila', new Date('2026-10-14T16:00:01Z'));
+  assert.equal(nextDay.today, 0);
+  assert.equal(nextDay.needsCommit, true);
+  assert.equal(nextDay.total, 1);
+  assert.equal(nextDay.lastCommit, '2026-10-14');
+});
+
+test('commit-mode status shows the daily target rolled for the day it is read at', async () => {
+  const handler = new CommitHandler();
+  const range = { min: 1, max: 1000 };
+  const repo = { ...repoConfig, repo: 'status-range', dailyTarget: range };
+  const now = new Date('2026-07-01T12:00:00Z');
+  const tomorrow = new Date('2026-07-02T12:00:00Z');
+
+  const [first] = await handler.getStatus([repo], 'UTC', now);
+  assert.equal(first.target, state.getDailyTarget('me', 'status-range', range, 'UTC', now));
+
+  // Reading at another instant rolls that day's target, not the target of the
+  // moment getStatus happens to run
+  const [later] = await handler.getStatus([repo], 'UTC', tomorrow);
+  assert.equal(later.target, state.getDailyTarget('me', 'status-range', range, 'UTC', tomorrow));
+  assert.equal(state.getRepoState('me', 'status-range').dailyTarget.day, '2026-07-02');
 });

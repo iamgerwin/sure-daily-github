@@ -15,16 +15,26 @@ export const SECONDARY_RATE_LIMIT_DELAY_MS = 60000;
 const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD']);
 
 // Capped at the timer limit: AbortSignal.timeout fires after 1ms beyond it, which
-// would abort every request at once
+// would abort every request at once. Whole milliseconds only, ignoring
+// surrounding whitespace, as GITHUB_REQUEST_RETRIES: Number() reads "0x10" as
+// 16 and "1.5" as 1.5, a deadline that aborts every request before GitHub
+// answers, so any other form keeps the default. This also keeps fractional
+// delays away from AbortSignal.timeout, which throws a RangeError for them and
+// would fail every GitHub request.
 export function getRequestTimeoutMs() {
-  const value = Number(process.env.GITHUB_REQUEST_TIMEOUT_MS);
-  return Number.isFinite(value) && value > 0 ? clampTimerMs(value) : DEFAULT_REQUEST_TIMEOUT_MS;
+  const text = String(process.env.GITHUB_REQUEST_TIMEOUT_MS ?? '').trim();
+  const value = Number(text);
+  return /^\d+$/.test(text) && value > 0 ? clampTimerMs(value) : DEFAULT_REQUEST_TIMEOUT_MS;
 }
 
+// Plain whole digits only, ignoring surrounding whitespace (a systemd
+// Environment= or env-file line). Number() reads a blank or whitespace-only
+// value as 0, which would silently turn retries off instead of keeping the
+// default, and accepts forms such as "0x10" or "1e3" nobody means as a count.
 export function getRequestRetries() {
-  const raw = process.env.GITHUB_REQUEST_RETRIES;
-  const value = Number(raw);
-  return raw !== undefined && raw !== '' && Number.isInteger(value) && value >= 0
+  const text = String(process.env.GITHUB_REQUEST_RETRIES ?? '').trim();
+  const value = Number(text);
+  return /^\d+$/.test(text) && Number.isSafeInteger(value)
     ? value
     : DEFAULT_REQUEST_RETRIES;
 }
@@ -86,7 +96,12 @@ export function getRetryDelayMs(error, request, attempt, baseDelayMs = DEFAULT_R
 
   if (isRateLimited(error)) {
     const headers = error.response?.headers || {};
-    const fallback = isSecondaryRateLimit(error) ? Math.max(backoff, SECONDARY_RATE_LIMIT_DELAY_MS) : backoff;
+    // GitHub asks for at least a minute whenever a rate-limited response gives
+    // no usable retry-after or x-ratelimit-reset, whatever its message says: a
+    // plain 429 or a GraphQL RATE_LIMITED retried after the 1-2s backoff is
+    // refused again, spending every retry, and repeated early retries can
+    // extend the limit or get the integration banned
+    const fallback = Math.max(backoff, SECONDARY_RATE_LIMIT_DELAY_MS);
     let delay = fallback;
     if (headers['retry-after'] !== undefined) {
       delay = parseRetryAfterMs(headers['retry-after']);
@@ -101,10 +116,26 @@ export function getRetryDelayMs(error, request, attempt, baseDelayMs = DEFAULT_R
 
   const transient = error.status === undefined || error.status >= 500;
   if (transient && isIdempotentRequest(request)) {
-    return backoff;
+    // A 503 during maintenance or overload may say when to come back; retrying
+    // on the short backoff would spend every attempt before then. A wait past
+    // the cap fails the request, as a distant rate limit reset does.
+    const retryAfter = error.response?.headers?.['retry-after'];
+    const delay = retryAfter === undefined ? NaN : parseRetryAfterMs(retryAfter);
+    if (!Number.isFinite(delay)) return backoff;
+    return delay > MAX_RETRY_DELAY_MS ? null : Math.max(delay, 0);
   }
 
   return null;
+}
+
+// The per-attempt deadline, combined with the caller's cancellation signal when
+// there is one. Using the caller's signal alone would drop the deadline, so a
+// stalled connection would hang until the caller gave up, if ever. Node before
+// 20.3 lacks AbortSignal.any and keeps that older behavior.
+export function attemptSignal(callerSignal, timeoutMs) {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  if (!callerSignal) return deadline;
+  return typeof AbortSignal.any === 'function' ? AbortSignal.any([callerSignal, deadline]) : callerSignal;
 }
 
 // Every GitHub API call gets an abort deadline (per attempt) so a stalled
@@ -125,7 +156,7 @@ export function createOctokit(options = {}) {
 
     for (let attempt = 0; ; attempt++) {
       callerSignal?.throwIfAborted();
-      requestOptions.request.signal = callerSignal || AbortSignal.timeout(timeoutMs);
+      requestOptions.request.signal = attemptSignal(callerSignal, timeoutMs);
 
       let response;
       let failure;
