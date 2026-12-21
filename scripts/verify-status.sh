@@ -4,9 +4,60 @@
 # root) and the same overrides the app itself honors, so a checkout outside
 # /opt or a moved config or state file is still reported correctly
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CONFIG_FILE="${CONFIG_PATH:-$APP_DIR/config/config.yaml}"
-STATE_FILE="${SDG_ISSUE_STATE_FILE:-$APP_DIR/data/issue-state.json}"
-HEARTBEAT_FILE="${SDG_HEARTBEAT_FILE:-$APP_DIR/data/scheduler-heartbeat.json}"
+
+# The value of $1 in the app's .env, read the way the service's dotenv reads it
+# (optional `export`, quotes stripped, unquoted `#` comments and surrounding
+# whitespace dropped, last line wins). Fails when the file or key is missing.
+# Kept in step with the copy in health-check.sh.
+dotenv_value() {
+  local key="$1" file="$APP_DIR/.env" line value="" found=1
+  local assign="^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=[[:space:]]*(.*)$"
+  local double_quoted='^"([^"]*)"' single_quoted="^'([^']*)'"
+  [ -r "$file" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ $assign ]] || continue
+    value="${BASH_REMATCH[2]}"
+    if [[ "$value" =~ $double_quoted ]] || [[ "$value" =~ $single_quoted ]]; then
+      value="${BASH_REMATCH[1]}"
+    else
+      value="${value%%#*}"
+      value="${value%"${value##*[![:space:]]}"}"
+    fi
+    found=0
+  done < "$file"
+  [ "$found" -eq 0 ] && printf '%s' "$value"
+  return "$found"
+}
+
+# The path the service uses for override $1 (default $2), resolved the way
+# the app resolves it (src/utils/state.js, src/github/advanced-issue-handler.js):
+# the environment wins, then the app's .env as dotenv loads it for the
+# service, then the default. Surrounding whitespace is ignored, a blank value
+# keeps the default, and a relative path is anchored to the app directory, the
+# service's working directory, not wherever this script is run from.
+app_path() {
+  local key="$1" default="$2" value
+  if [ -n "${!key+set}" ]; then
+    value="${!key}"
+  else
+    value="$(dotenv_value "$key")"
+  fi
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  value="${value:-$default}"
+  case "$value" in
+    /*) printf '%s' "$value" ;;
+    *) printf '%s' "$APP_DIR/${value#./}" ;;
+  esac
+}
+
+CONFIG_FILE="$(app_path CONFIG_PATH config/config.yaml)"
+# Commit and simple issue mode count in state.json; advanced issue mode
+# (range targets or intervalMinutes) keeps its own issue-state.json
+COUNTER_STATE_FILE="$(app_path SDG_STATE_FILE data/state.json)"
+ISSUE_STATE_FILE="$(app_path SDG_ISSUE_STATE_FILE data/issue-state.json)"
+HEARTBEAT_FILE="$(app_path SDG_HEARTBEAT_FILE data/scheduler-heartbeat.json)"
 LOG_DIR="$APP_DIR/logs"
 
 echo "=========================================="
@@ -43,22 +94,49 @@ else
 fi
 echo ""
 
-# Check configuration; anchored so commented-out keys are not reported
+# Prints the first `key:` line inside the top-level `block:` section of a YAML
+# file, without its indentation. Anchored so commented-out keys are skipped.
+yaml_block_key() {
+  awk -v block="$2" -v key="$3" '
+    /^[^[:space:]#]/ { in_block = ($0 ~ "^" block ":") }
+    in_block && $0 ~ "^[[:space:]]+" key ":" { sub(/^[[:space:]]*/, ""); print; exit }
+  ' "$1"
+}
+
+# Check configuration. The cron fires in schedule.timezone, falling back to
+# general.timezone and then UTC (as the scheduler does), so the first
+# timezone: in the file (usually general's) is not necessarily the cron's.
 echo "4️⃣  Configuration:"
 if [ -f "$CONFIG_FILE" ]; then
-  echo "   Cron Schedule: $(grep -E '^[[:space:]]*cron:' "$CONFIG_FILE" | head -1 | sed 's/^[[:space:]]*/   /')"
-  echo "   Timezone: $(grep -E '^[[:space:]]*timezone:' "$CONFIG_FILE" | head -1 | sed 's/^[[:space:]]*/   /')"
+  CRON_LINE=$(yaml_block_key "$CONFIG_FILE" schedule cron)
+  TZ_LINE=$(yaml_block_key "$CONFIG_FILE" schedule timezone)
+  [ -z "$TZ_LINE" ] && TZ_LINE=$(yaml_block_key "$CONFIG_FILE" general timezone)
+  echo "   Cron Schedule:    ${CRON_LINE:-not set}"
+  echo "   Timezone:    ${TZ_LINE:-not set (UTC)}"
 else
   echo "   ❌ Config file not found: $CONFIG_FILE"
 fi
 echo ""
 
 # Check current state
+# Only the file of the configured mode exists, so a missing one is not an
+# error unless neither does
 echo "5️⃣  Current State:"
-if [ -f "$STATE_FILE" ]; then
-  echo "   Last reset: $(grep 'lastDailyReset' "$STATE_FILE" | sed 's/^[[:space:]]*//; s/[",]//g' | sed 's/lastDailyReset: //')"
-else
-  echo "   ❌ State file not found: $STATE_FILE"
+if [ -f "$COUNTER_STATE_FILE" ]; then
+  # lastCommitDate is a YYYY-MM-DD day, so the newest sorts last
+  LAST_COMMIT=$(sed -n 's/.*"lastCommitDate"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$COUNTER_STATE_FILE" | sort | tail -1)
+  echo "   Counter state: $COUNTER_STATE_FILE"
+  echo "   Last commit: ${LAST_COMMIT:-none recorded}"
+fi
+if [ -f "$ISSUE_STATE_FILE" ]; then
+  # A fresh state stores null until the first daily reset, so only a string
+  # value is a reset time; the first match is the top-level one
+  LAST_RESET=$(sed -n 's/.*"lastDailyReset"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ISSUE_STATE_FILE" | head -1)
+  echo "   Issue state: $ISSUE_STATE_FILE"
+  echo "   Last reset: ${LAST_RESET:-never}"
+fi
+if [ ! -f "$COUNTER_STATE_FILE" ] && [ ! -f "$ISSUE_STATE_FILE" ]; then
+  echo "   ❌ State file not found: $COUNTER_STATE_FILE or $ISSUE_STATE_FILE"
 fi
 echo ""
 

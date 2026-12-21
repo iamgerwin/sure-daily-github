@@ -97,12 +97,62 @@ test('locateBlock tolerates a missing newline at end of file', () => {
 });
 
 test('isTestFile matches test directories and .test/.spec files', () => {
-  for (const file of ['test/a.js', 'test/unit/b.txt', '__tests__/c.js', 'src/x.test.js', 'lib/deep/y.spec.js', 'z.test.js']) {
+  for (const file of ['test/a.js', 'test/unit/b.txt', 'tests/a.js', 'tests/unit/test_b.py', '__tests__/c.js',
+    'src/x.test.js', 'lib/deep/y.spec.js', 'z.test.js']) {
     assert.equal(isTestFile(file), true, file);
   }
-  for (const file of ['src/test.js', 'src/test/a.js', 'tests/a.js', 'src/a.js', 'a.test.ts', 'testing/a.js']) {
+  // Jest's default testMatch finds __tests__ directories anywhere in the tree
+  for (const file of ['src/__tests__/c.js', 'packages/ui/src/components/__tests__/button.js']) {
+    assert.equal(isTestFile(file), true, file);
+  }
+  for (const file of ['src/test.js', 'src/test/a.js', 'src/tests/a.js', 'tests.js', 'testsuite/a.js', 'src/a.js',
+    'testing/a.js', 'src/__tests__.js', 'src/my__tests__/a.js', 'src/__tests__']) {
     assert.equal(isTestFile(file), false, file);
   }
+});
+
+test('isTestFile matches the .test/.spec extensions Jest and Vitest find by default', () => {
+  for (const ext of ['js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx']) {
+    for (const file of [`src/a.test.${ext}`, `lib/deep/b.spec.${ext}`, `c.test.${ext}`]) {
+      assert.equal(isTestFile(file), true, file);
+    }
+  }
+  for (const file of ['src/a.ts', 'src/test.ts', 'src/a.test.d.ts.map', 'src/a.test.json', 'src/a.test.tsx.snap',
+    'src/a.test.py', 'src/a.tests.ts', 'src/atest.ts', 'src/a.spec.md', 'src/a.test.ts.orig', 'src/a.test.d.mts.bak']) {
+    assert.equal(isTestFile(file), false, file);
+  }
+});
+
+test('isTestFile matches Go _test.go files at any depth', () => {
+  for (const file of ['a_test.go', 'pkg/server/handler_test.go', 'internal/deep/x/y_test.go']) {
+    assert.equal(isTestFile(file), true, file);
+  }
+  for (const file of ['main.go', 'pkg/test.go', 'pkg/testdata/a.go', 'pkg/a_test.go.orig', 'pkg/a_tests.go', 'pkg/atest.go']) {
+    assert.equal(isTestFile(file), false, file);
+  }
+});
+
+test('countTests counts Go test, benchmark, fuzz and example functions in a _test.go file', () => {
+  const text = [
+    'package server\n',
+    '\n',
+    'func TestHandler(t *testing.T) {\n',
+    '\tt.Run("sub", func(t *testing.T) {})\n',
+    '}\n',
+    'func BenchmarkHandler(b *testing.B) {}\n',
+    'func FuzzParse(f *testing.F) {}\n',
+    'func Example() {}\n',
+    'func ExampleHandler_ServeHTTP() {}\n',
+    'func (s *HandlerSuite) TestRoutes() {}\n',
+    'func helper(t *testing.T) {}\n',
+    '// func TestCommented(t *testing.T) {}\n',
+    '\tfunc TestIndented() {}\n',
+    'var test = func() {}\n'
+  ].join('');
+  assert.equal(countTests(text, 'pkg/server/handler_test.go'), 6);
+  // The JavaScript counter is still used for every other file
+  assert.equal(countTests("test('a', () => {});\n", 'app.test.js'), 1);
+  assert.equal(countTests("test('a', () => {});\n"), 1);
 });
 
 test('countTests counts test and it calls at line start, including modifiers', () => {
@@ -187,6 +237,30 @@ test('countTests does not let template literal text hide a real registration', (
     null
   );
   assert.equal(countTests("const msg = `${void test('a', () => {})}`;\n"), null);
+});
+
+// Issue #43: a quote, backtick or comment opener inside a regex literal must
+// not open a phantom template, string or comment that hides a real registration
+test('countTests does not let regex literal text hide a real registration', () => {
+  assert.equal(countTests("const open = /`/;\nvoid test('real', () => {});\nconst close = /`/;\n"), null);
+  assert.equal(countTests("const q = /'/;\nvoid test('a', () => {});\nconst r = /'/;\n"), null);
+  assert.equal(countTests("const c = /[/*]/;\nvoid test('a', () => {});\nconst d = /*/;\n"), null);
+  assert.equal(countTests("if (ok) x = /`/g.test(s);\nvoid it('a', () => {});\nconst y = /`/i;\n"), null);
+  assert.equal(countTests("function f() { return /`/; }\nvoid test('a', () => {});\nconst g = () => /`/;\n"), null);
+  assert.equal(countTests("const e = /\\/`/;\nvoid test('a', () => {});\nconst h = [/`/];\n"), null);
+});
+
+test('countTests ignores test( mentioned only inside a regex literal', () => {
+  assert.equal(countTests('export const pattern = /test\\(/;\n'), 0);
+  assert.equal(countTests('export const call = (s) => /\\bit\\(/.exec(s);\n'), 0);
+});
+
+test('countTests still reads a division as code, not as a regex', () => {
+  // Division operands on either side keep the code between the slashes visible
+  assert.equal(countTests("const half = total / 2; void test('a', () => {}); const q = n / 4;\n"), null);
+  assert.equal(countTests("const r = (a) / 2 + 'x'.length / 3; void it('a', () => {});\n"), null);
+  // An unterminated regex on its line stops the stripping and fails closed
+  assert.equal(countTests("const broken = /abc\n// test(x)\n"), null);
 });
 
 // A test( inside a template's literal text or a comment is inert, not code
@@ -291,4 +365,67 @@ test('unionHunk returns null when a side modified or removed a base line', () =>
   assert.equal(unionHunk({ base: ['b\n'], ours: ['b\n', 'o\n'], theirs: [] }), null);
   assert.equal(additionsBySlot(['b1\n', 'b2\n'], ['b2\n', 'b1\n']), null);
   assert.deepEqual(additionsBySlot(['b\n'], ['b\n', 'x\n']), [[], ['x\n']]);
+});
+
+test('isTestFile matches the Python test files pytest collects by default', () => {
+  for (const file of ['test_app.py', 'tests/test_app.py', 'pkg/deep/app_test.py', 'src/test_.py']) {
+    assert.equal(isTestFile(file), true, file);
+  }
+  for (const file of ['app.py', 'conftest.py', 'pkg/testing.py', 'pkg/test_app.pyc', 'pkg/test_dir/app.py',
+    'src/a.test.py', 'pkg/apptest.py', 'test_app.py.orig']) {
+    assert.equal(isTestFile(file), false, file);
+  }
+});
+
+test('countTests counts Python test functions and methods in a .py file', () => {
+  const text = [
+    'import pytest\n',
+    '\n',
+    'def test_one():\n',
+    "    assert helper('test(')\n",
+    '\n',
+    '@pytest.mark.parametrize("x", [1, 2])\n',
+    'def test_two(x):\n',
+    '    pass\n',
+    '\n',
+    'async def test_three():\n',
+    '    pass\n',
+    '\n',
+    'class TestThing:\n',
+    '    def test_method(self):\n',
+    '        pass\n',
+    '\n',
+    '    def helper(self):\n',
+    '        pass\n',
+    '\n',
+    'def testing_is_also_collected():\n',
+    '    pass\n',
+    '# def test_commented():\n'
+  ].join('');
+  assert.equal(countTests(text, 'tests/test_app.py'), 5);
+  // A Python file under test/ is counted the same way, not as JavaScript
+  assert.equal(countTests(text, 'test/helpers.py'), 5);
+  assert.equal(countTests('def helper():\n    pass\n', 'test_app.py'), 0);
+});
+
+test('unionHunk keeps a decorator both sides added with each decorated function', () => {
+  const union = unionHunk({
+    base: [],
+    ours: ['@pytest.mark.slow\n', 'def test_ours():\n', '    pass\n'],
+    theirs: ['@pytest.mark.slow\n', 'def test_theirs():\n', '    pass\n']
+  });
+  assert.deepEqual(union, [
+    '@pytest.mark.slow\n', 'def test_ours():\n', '    pass\n',
+    '@pytest.mark.slow\n', 'def test_theirs():\n', '    pass\n'
+  ]);
+});
+
+test('unionHunk keeps a multi-line decorator with its function', () => {
+  const decorated = (name) => [
+    '@pytest.mark.parametrize(\n', '    "x", [1, 2]\n', ')\n', `def test_${name}(x):\n`, '    pass\n'
+  ];
+  assert.deepEqual(
+    unionHunk({ base: [], ours: decorated('ours'), theirs: decorated('theirs') }),
+    [...decorated('ours'), ...decorated('theirs')]
+  );
 });

@@ -48,10 +48,7 @@ class GitHubClient {
     }
 
     // Rate limit and transient failure retries are handled by createOctokit
-    this.octokit = createOctokit({
-      auth: token,
-      userAgent: 'sure-daily-github/1.0.0'
-    });
+    this.octokit = createOctokit({ auth: token });
 
     this.authenticated = false;
   }
@@ -64,34 +61,6 @@ class GitHubClient {
       return { success: true, user: data.login, id: data.id };
     } catch (error) {
       logger.error('GitHub authentication failed', { error: error.message });
-      return { success: false, error: error.message };
-    }
-  }
-
-  async getRepository(owner, repo) {
-    try {
-      const { data } = await this.octokit.rest.repos.get({ owner, repo });
-      return { success: true, data };
-    } catch (error) {
-      logger.error('Failed to get repository', { owner, repo, error: error.message });
-      return { success: false, error: error.message };
-    }
-  }
-
-  async getDefaultBranch(owner, repo) {
-    const result = await this.getRepository(owner, repo);
-    if (result.success) {
-      return result.data.default_branch;
-    }
-    return 'main';
-  }
-
-  async getBranch(owner, repo, branch) {
-    try {
-      const { data } = await this.octokit.rest.repos.getBranch({ owner, repo, branch });
-      return { success: true, data };
-    } catch (error) {
-      logger.error('Failed to get branch', { owner, repo, branch, error: error.message });
       return { success: false, error: error.message };
     }
   }
@@ -260,21 +229,6 @@ class GitHubClient {
       const { data } = await this.octokit.rest.issues.createComment({ owner, repo, issue_number: number, body });
       return data;
     });
-  }
-
-  async getRateLimit() {
-    try {
-      const { data } = await this.octokit.rest.rateLimit.get();
-      return {
-        core: {
-          limit: data.resources.core.limit,
-          remaining: data.resources.core.remaining,
-          reset: new Date(data.resources.core.reset * 1000)
-        }
-      };
-    } catch (error) {
-      return { error: error.message };
-    }
   }
 }
 
