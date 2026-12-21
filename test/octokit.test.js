@@ -390,6 +390,26 @@ test('a caller abort during a stalled request still wins over the deadline and i
   }
 });
 
+test('a stalled POST with an active caller signal times out without a retry', { skip: typeof AbortSignal.any !== 'function' }, async () => {
+  const srv = await startStallingServer();
+  const controller = new AbortController();
+  process.env.GITHUB_REQUEST_TIMEOUT_MS = '200';
+  try {
+    const octokit = createOctokit({ baseUrl: srv.baseUrl, retry: { baseDelayMs: 5 } });
+    const started = Date.now();
+    await assert.rejects(octokit.request('POST /repos/{owner}/{repo}/issues', {
+      owner: 'me', repo: 'r', title: 't', request: { signal: controller.signal }
+    }));
+    // The write may have been applied, so the timed-out attempt is not repeated
+    assert.equal(srv.calls(), 1);
+    assert.ok(Date.now() - started < 5000, 'the stalled attempt should time out quickly');
+    assert.equal(controller.signal.aborted, false);
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+    srv.close();
+  }
+});
+
 // AbortSignal.timeout's timer does not keep the event loop alive, so waiting on
 // it alone lets the test runner exit before the deadline fires
 function aborted(signal) {
