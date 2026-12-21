@@ -38,17 +38,18 @@ The restarted scheduler writes a fresh heartbeat on start, so a heartbeat that i
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `HEARTBEAT_MAX_AGE_MINUTES` | `0` (off) | Heartbeat age, in whole minutes, after which a running service is restarted |
+| `HEARTBEAT_MAX_AGE_MINUTES` | `0` (off) | Heartbeat age, in whole minutes, after which a running service is restarted. When it is not in the health check's environment, the script reads it from the app's `.env`, as it does `SDG_HEARTBEAT_FILE`. Surrounding whitespace is ignored; any other non-numeric value is logged and turns the check off. A larger value than `999999999` (about 1900 years) is capped there, so it cannot wrap around in the script's 64-bit arithmetic |
 | `SDG_MAX_EXECUTION_MINUTES` | unset (off) | Set on the service: minutes an execution may stay in flight before skipped ticks stop refreshing the heartbeat |
-| `SDG_HEARTBEAT_FILE` | `data/scheduler-heartbeat.json` | Heartbeat location; set the same value for the service and the health check |
+| `SDG_HEARTBEAT_FILE` | `data/scheduler-heartbeat.json` | Heartbeat location; set the same value for the service and the health check. When it is not in the health check's environment, the script reads it from the app's `.env` as the service does, and a relative path is resolved against the app directory (the service resolves it against the same directory, whatever its working directory) |
 | `SDG_APP_DIR` | the script's parent directory | Install directory holding `logs/` and `data/` |
 
 ### 4. Daily Reset
 - **Automatic**: Yes, the scheduler handles daily resets at midnight (Asia/Manila timezone)
 - **Reset Logic**: 
-  - When a new day starts (Asia/Manila timezone), the issue counter resets
-  - Creates 1 issue per day for `manopo-web` repository (daily target: 5)
-  - Randomized content for variety
+  - Days follow `general.timezone` (Asia/Manila here), not `schedule.timezone`
+  - Commit and simple issue mode count each action in the day it is dated, so a new day starts with a zero count on its own
+  - Advanced issue mode (range targets or `intervalMinutes`) clears its daily counts and targets on the first run after midnight, and keeps a pending `intervalMinutes` wait
+  - Each repository works toward its own `dailyTarget` (or `general.dailyTarget`, default `1`); see [STATE.md](STATE.md)
 
 ## How to Check Status
 
@@ -57,7 +58,7 @@ The restarted scheduler writes a fresh heartbeat on start, so a heartbeat that i
 /opt/sure-daily-github/scripts/verify-status.sh
 ```
 
-The script reads the install it lives in (the directory above `scripts/`), so it works from any checkout. It shows the newest daily `logs/YYYY-MM-DD.log` (not `health-check.log`) and honors `CONFIG_PATH`, `SDG_ISSUE_STATE_FILE` and `SDG_HEARTBEAT_FILE` when the config, issue state or heartbeat file has been moved. It also shows the scheduler heartbeat's last tick and its age in minutes, so a service that is `active` but no longer ticking (see [Hung scheduler detection](#hung-scheduler-detection)) is visible without waiting for the health check.
+The script reads the install it lives in (the directory above `scripts/`), so it works from any checkout. It shows the newest daily `logs/YYYY-MM-DD.log` (not `health-check.log`) and honors `CONFIG_PATH`, `SDG_STATE_FILE`, `SDG_ISSUE_STATE_FILE` and `SDG_HEARTBEAT_FILE` when the config, state, issue state or heartbeat file has been moved. Like the health check, it reads each of them from the app's `.env` when it is not set in the environment (as the service's dotenv does). Surrounding whitespace is ignored, and a relative path is resolved against the app directory, as the app resolves it (see [STATE.md](STATE.md)), so the script reports the same files whichever directory it is run from. It also shows the scheduler heartbeat's last tick and its age in minutes, so a service that is `active` but no longer ticking (see [Hung scheduler detection](#hung-scheduler-detection)) is visible without waiting for the health check.
 
 ### Manual Service Commands
 ```bash
@@ -82,8 +83,8 @@ journalctl -u sure-daily-github -f
 # View scheduler logs
 tail -f /opt/sure-daily-github/logs/systemd.log
 
-# View today's issues
-tail -f /opt/sure-daily-github/logs/2025-12-24.log
+# View today's application log (daily files are named by the UTC date)
+tail -f /opt/sure-daily-github/logs/$(date -u +%F).log
 
 # View health check logs
 tail -f /opt/sure-daily-github/logs/health-check.log
@@ -92,20 +93,18 @@ tail -f /opt/sure-daily-github/logs/health-check.log
 ## What to Expect
 
 ### Daily Behavior
-1. **First Execution**: When the service starts, it runs immediately if needed
-2. **Every 30 Minutes**: Scheduler checks if an issue should be created
-3. **Once Per Day**: 
-   - For `manopo-web`: Creates 1 new issue at random time
-   - For other repos: Skipped (no daily target set)
-4. **Midnight Reset**: At midnight Asia/Manila time, the daily counter resets
+1. **Start**: Starting the service only schedules the cron and writes a heartbeat; nothing is created on start. The first execution runs at the first cron tick after start (up to 30 minutes later with `*/30 * * * *`). Use `npm run run` to execute once right away.
+2. **Every Cron Tick**: Each enabled repository that is below today's target (and, in advanced issue mode, past its `intervalMinutes` wait) gets an issue or commit; the others are logged as skipped. `repositorySelection` (`maxPerExecution`, strategy) can leave some ready repositories for a later tick. A tick that arrives while the previous execution is still running is skipped.
+3. **Daily Target**: Every enabled repository works toward its own `dailyTarget`, falling back to `general.dailyTarget` (default `1`); a repository without one is not skipped. In simple issue mode an enabled `randomization` range replaces it as the daily cap. A range target is rolled once per repository per day.
+4. **New Day**: At midnight in `general.timezone` the daily counts start over (see [Daily Reset](#4-daily-reset)).
 
 ### Log Entry Examples
 ```
 [2025-12-24T04:24:15.300Z] [INFO] Configuration loaded successfully {"repos":3,"schedule":true}
-[2025-12-24T04:24:17.766Z] [INFO] Scheduler started {"cron":"*/30 * * * *","timezone":"Asia/Manila"}
+[2025-12-24T04:24:17.766Z] [INFO] Scheduler started {"cron":"*/30 * * * *","timezone":"Asia/Manila","maxExecutionMinutes":"off"}
 [2025-12-24T04:30:01.500Z] [INFO] Scheduled task triggered
-[2025-12-24T04:30:02.250Z] [INFO] Issue created {"repo":"iamgerwin/manopo-web","number":490,"title":"Automated Issue - ..."}
-[2025-12-24T04:30:02.300Z] [INFO] Execution completed {"total":3,"successful":1,"skipped":2,"failed":0}
+[2025-12-24T04:30:02.250Z] [INFO] Issue created {"repo":"yourusername/your-repo","number":490,"title":"Automated Issue - ..."}
+[2025-12-24T04:30:02.300Z] [INFO] Execution completed {"total":3,"successful":1,"previewed":0,"skipped":2,"failed":0}
 ```
 
 ## Troubleshooting
@@ -143,7 +142,7 @@ journalctl -u sure-daily-github -n 50
 
 - **Main Scheduler**: `/opt/sure-daily-github/src/cli.js`
 - **Configuration**: `/opt/sure-daily-github/config/config.yaml`
-- **State File**: `/opt/sure-daily-github/data/issue-state.json`
+- **State Files**: `/opt/sure-daily-github/data/state.json` (commit and simple issue mode counters) and `/opt/sure-daily-github/data/issue-state.json` (advanced issue mode); `verify-status.sh` reports whichever exists
 - **Systemd Service**: `/etc/systemd/system/sure-daily-github.service`
 - **Health Check Script**: `/opt/sure-daily-github/scripts/health-check.sh`
 - **Status Script**: `/opt/sure-daily-github/scripts/verify-status.sh`
@@ -152,12 +151,12 @@ journalctl -u sure-daily-github -n 50
 
 ### Current Cron Jobs
 ```bash
-# Health check runs every 30 minutes
-*/30 * * * * /opt/sure-daily-github/scripts/health-check.sh
-
-# Also restart a hung scheduler (heartbeat older than 90 minutes)
+# Health check every 30 minutes: restarts a stopped service, and a hung
+# scheduler whose heartbeat is older than 90 minutes
 */30 * * * * HEARTBEAT_MAX_AGE_MINUTES=90 /opt/sure-daily-github/scripts/health-check.sh
 ```
+
+Keep a single health check entry. One run already restarts a stopped service before it looks at the heartbeat, so a second entry on the same schedule adds nothing: both runs fire in the same minute, log every check twice, and both restart a stopped service at once. Leave out `HEARTBEAT_MAX_AGE_MINUTES=90` to turn off only the hang check.
 
 To view/edit: `crontab -e`
 
