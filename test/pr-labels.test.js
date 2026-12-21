@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PrMaintGitHub, LABEL_DEFINITIONS, DASHBOARD_TITLE, rollupState, connectionRollupState, mergePolicyState, contextsState, reviewThreadCount, unreadCount,
+  PrMaintGitHub, LABEL_DEFINITIONS, DASHBOARD_TITLE, rollupState, mergePolicyState, contextsState, reviewThreadCount, unreadCount,
   canonicalLabel, normalizePullRequest, commentIssueNumber
 } from '../src/github/pr-labels.js';
 import { decide } from '../src/core/pr-maint.js';
@@ -982,20 +982,20 @@ test('rollupState counts only passing conclusions as success; stale and unknown 
   assert.equal(rollupState([run('COMPLETED', 'STALE'), ctx('ci', 'ERROR')]), 'FAILURE');
 });
 
-test('connectionRollupState never passes a check list that was not read in full', () => {
+test('contextsState never passes a check list that was not read in full', () => {
   const run = (conclusion) => ({ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion });
   const passing = Array.from({ length: 100 }, () => run('SUCCESS'));
   // Every context read: the rollup as usual
-  assert.equal(connectionRollupState({ totalCount: 100, nodes: passing }), 'SUCCESS');
+  assert.equal(contextsState({ totalCount: 100, nodes: passing }), 'SUCCESS');
   // A response without totalCount is taken as complete
-  assert.equal(connectionRollupState({ nodes: passing }), 'SUCCESS');
+  assert.equal(contextsState({ nodes: passing }), 'SUCCESS');
   // A 101st context was not read and may have failed
-  assert.equal(connectionRollupState({ totalCount: 101, nodes: passing }), 'PENDING');
+  assert.equal(contextsState({ totalCount: 101, nodes: passing }), 'PENDING');
   // A failure among the read contexts still wins
-  assert.equal(connectionRollupState({ totalCount: 101, nodes: [...passing.slice(1), run('FAILURE')] }), 'FAILURE');
+  assert.equal(contextsState({ totalCount: 101, nodes: [...passing.slice(1), run('FAILURE')] }), 'FAILURE');
   // Only our own status read, more unread: not "no checks"
-  assert.equal(connectionRollupState({ totalCount: 2, nodes: [{ __typename: 'StatusContext', context: MERGE_POLICY_CONTEXT, state: 'SUCCESS' }] }), 'PENDING');
-  assert.equal(connectionRollupState(undefined), null);
+  assert.equal(contextsState({ totalCount: 2, nodes: [{ __typename: 'StatusContext', context: MERGE_POLICY_CONTEXT, state: 'SUCCESS' }] }), 'PENDING');
+  assert.equal(contextsState(undefined), null);
 });
 
 test('fetchSnapshot and freshPullRequest hold passing checks as pending when more contexts exist than were read', async () => {

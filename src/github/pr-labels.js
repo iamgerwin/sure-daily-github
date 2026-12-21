@@ -194,9 +194,6 @@ export function contextsState(connection) {
   return unread && state !== 'FAILURE' ? 'PENDING' : state;
 }
 
-// Same rollup under its earlier name.
-export const connectionRollupState = contextsState;
-
 // Our own status on this head, so a re-run (or a lost ledger) never posts it twice
 export function mergePolicyState(contexts = []) {
   return contexts.find(c => c?.context === MERGE_POLICY_CONTEXT)?.state || null;
