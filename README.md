@@ -98,6 +98,8 @@ cp .env.example .env
 echo "GITHUB_TOKEN=ghp_your_token_here" > .env
 ```
 
+The `.env` in the current directory is read first; the `.env` in the install directory then fills any variable still unset, so `node /path/to/sure-daily-github/src/cli.js run` works from any directory. Variables already set in the environment (e.g. systemd `Environment=`) always take precedence.
+
 ### 4. Test
 
 ```bash
@@ -143,7 +145,7 @@ sure-daily-github pr-maint [--mode shadow|act|autonomous] [--dry-run] [--repo ow
 sure-daily-github --help            # Show all commands
 ```
 
-Every command accepts `--config <path>`; without it they read `CONFIG_PATH` or `config/config.yaml` in the project root, which is also where `init` writes. The scheduler (`start`) is covered in
+Every command accepts `--config <path>`; without it they read `CONFIG_PATH` (a relative value is resolved against the project root, not the working directory) or `config/config.yaml` in the project root, which is also where `init` writes. The scheduler (`start`) is covered in
 [docs/SCHEDULER.md](./docs/SCHEDULER.md) and [docs/SCHEDULER_SETUP.md](./docs/SCHEDULER_SETUP.md).
 
 ### Babysit
@@ -160,13 +162,24 @@ re-review. It never merges. Configure it in the `babysit:` block; set
 
 `fix-conflicts` merges the base branch into conflicted open PRs and pushes
 the result (never forced) only if the repository's own tests pass
-(`testCommand`, else `npm test`, else a `test` rule in the makefile, else
-`go test ./...` or `cargo test` for a `go.mod` or `Cargo.toml`). Source
+(`testCommand`, else `npm test` or `yarn test` for a yarn lockfile, else a `test` rule in the makefile, else a
+`composer.json` `test` script after `composer install`, else
+`go test ./...`, `cargo test` or `swift test` for a `go.mod`, `Cargo.toml` or
+`Package.swift`, else
+`mvn -B test` or `gradle test` for a Maven or Gradle build, through its
+committed `mvnw`/`gradlew` wrapper when present, else
+`deno task test` or `deno test` for a `deno.json` or `deno.jsonc`, else
+`dotnet test` for a lone root solution or .NET project). Source
 hunks keep the newer change; `conflictFixer.sourceHunks` (`push` | `claude` |
 `escalate`) can send them to manual review instead. Test files
-(`test/**`, `__tests__/**`, `*.test.js`, `*.spec.js`) are merged as a union of
+(`test/**`, `tests/**`, `**/__tests__/**`, `*.test.js`, `*.spec.js`) are merged as a union of
 both sides, and a test-count guard leaves the PR for review if a resolved test
-file has fewer tests than either parent. Nothing runs until a repository is
+file has fewer tests than either parent; `.test`/`.spec` files ending in
+`.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts` or `.tsx` are test files too,
+and so are Go `*_test.go` files, whose guard counts `Test`, `Benchmark`,
+`Fuzz` and `Example` functions, and so are Python `test_*.py` and `*_test.py`
+files, whose guard counts `def test...(` functions.
+Nothing runs until a repository is
 allowed in the `conflictFixer:` block (default: empty allowlist). Runs are
 idempotent via the run lock and a per-PR head-SHA ledger. See
 [docs/CONFLICT_FIXER.md](./docs/CONFLICT_FIXER.md).
@@ -275,8 +288,8 @@ repositorySelection:
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `enabled` | boolean | `false` | Enable automatic scheduling |
-| `cron` | string | `"0 */6 * * *"` | Cron expression |
-| `timezone` | string | `UTC` | Scheduler timezone |
+| `cron` | string | none | Cron expression; required when `enabled` is `true` (the example config and `init` set one) |
+| `timezone` | string | `general.timezone` | Timezone the cron expression fires in |
 
 ### Repository Settings
 
@@ -285,14 +298,14 @@ repositorySelection:
 | `owner` | string | ✅ | GitHub username/organization |
 | `repo` | string | ✅ | Repository name (each `owner/repo` may appear only once, case-insensitive) |
 | `enabled` | boolean | ❌ | Enable/disable repository (default: true) |
-| `branch` | string | ❌ | Target branch (default: the repository's default branch) |
+| `branch` | string | ❌ | Target branch (default: the repository's default branch). Quote a name such as `"1.10"`: unquoted, YAML reads it as a number and `validate` rejects it unless it is a whole number |
 | `dailyTarget` | number or range | ❌ | Override global target |
 | `path` | string | ❌ | Path for commits (default: daily-updates; surrounding whitespace and leading, trailing, and repeated slashes are ignored) |
-| `commitMessage` | string | ❌ | Commit message template (`${date}`, `${time}` in `general.timezone`, `${timestamp}` UTC ISO, `${repo}`) |
-| `labels` | array | ❌ | Labels to apply (issue mode); each name at most 50 characters, as GitHub requires |
+| `commitMessage` | string | ❌ | Commit message template (`${date}`, `${time}` in `general.timezone`, `${timestamp}` UTC ISO, `${repo}`, `${owner}`; default: `docs: daily update ${date}`) |
+| `labels` | array | ❌ | Labels to apply (issue mode; default: `["automated"]`, and `[]` applies none); each name at most 50 characters, as GitHub requires. A repeated name is sent once (case-insensitive, as on GitHub; the first spelling wins) |
 | `intervalMinutes` | range | ❌ | Issue mode: wait a random `{ min, max }` whole number of minutes between issues (default: no wait) |
 | `weight` | number | ❌ | Positive weight for weighted selection (default: 1) |
-| `testCommand` | string | ❌ | Test command for `fix-conflicts` (overrides detection) |
+| `testCommand` | string | ❌ | Test gate command for `fix-conflicts` and `babysit` (overrides detection) |
 | `conflictFixer` | boolean | ❌ | Per-repo `fix-conflicts` gate override |
 
 > See [docs/RANDOMIZATION.md](./docs/RANDOMIZATION.md) for detailed examples, [docs/BABYSIT.md](./docs/BABYSIT.md) for the `babysit:` block, and [docs/CONFLICT_FIXER.md](./docs/CONFLICT_FIXER.md) for the `conflictFixer:` block.
@@ -348,10 +361,10 @@ node src/cli.js run --dry-run
 
 Every GitHub API call goes through a shared retry layer (`src/github/octokit.js`):
 
-- Rate-limited requests (HTTP 429, a 403 with `retry-after` or `x-ratelimit-remaining: 0`, a secondary rate limit, or a GraphQL `RATE_LIMITED` error) are retried for any method, after the wait GitHub asks for (`retry-after`, or `x-ratelimit-reset` once the primary limit is spent). A secondary rate limit without either header waits at least 60 seconds.
+- Rate-limited requests (HTTP 429, a 403 with `retry-after` or `x-ratelimit-remaining: 0`, a secondary rate limit, or a GraphQL `RATE_LIMITED` error) are retried for any method, after the wait GitHub asks for (`retry-after`, or `x-ratelimit-reset` once the primary limit is spent). A rate-limited response without either header (a secondary rate limit, a bare 429, or a GraphQL `RATE_LIMITED` error) waits at least 60 seconds, as GitHub asks.
 - A required wait longer than 60 seconds is not slept through: the request fails and the run reports it, so a spent hourly quota cannot stall a scheduled execution.
-- Server errors (5xx), network failures and timeouts are retried with exponential backoff (1s, 2s, ...) only for reads (`GET`, `HEAD` and read-only GraphQL queries); a create that may already have been applied is never repeated.
-- `GITHUB_REQUEST_RETRIES` sets how many retries follow the first attempt (default `2`, `0` disables them) and `GITHUB_REQUEST_TIMEOUT_MS` aborts each attempt after that many milliseconds (default `30000`).
+- Server errors (5xx), network failures and timeouts are retried with exponential backoff (1s, 2s, ...) only for reads (`GET`, `HEAD` and read-only GraphQL queries); a 5xx that carries `retry-after` (such as a 503 during maintenance) waits that long instead, and fails at once when the wait is longer than 60 seconds. A create that may already have been applied is never repeated.
+- `GITHUB_REQUEST_RETRIES` sets how many retries follow the first attempt (a whole number, default `2`; `0` disables them, and a blank or non-numeric value keeps the default) and `GITHUB_REQUEST_TIMEOUT_MS` aborts each attempt after that many milliseconds (a whole number above zero, default `30000`; any other value, such as `1.5` or `0x10`, keeps the default).
 - Handlers also pause between write requests: 1 second between repositories, and 2 seconds between issues for the same repository in simple issue mode.
 
 Each retry is logged as a `GitHub request failed, retrying` warning with the method, URL, status, attempt and `delayMs`. The tool does not log the remaining quota; check it with `gh api rate_limit` (or `curl -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/rate_limit`). If runs keep failing on rate limits:
@@ -374,7 +387,7 @@ Typical resource usage on VPS:
 - **Disk**: <100 MB including node_modules
 - **Network**: Minimal (only GitHub API calls)
 
-The logger writes one `logs/YYYY-MM-DD.log` file per UTC day and keeps every file by default. Set `LOG_RETENTION_DAYS` (a whole number, e.g. `14`) to keep only that many days, today included; older daily files are deleted once a day when the next line is logged. Other files in `logs/` (`systemd.log`, `cron.log`, `health-check.log`) are left alone, so rotate those with logrotate (see [deployment/DEPLOYMENT.md](./deployment/DEPLOYMENT.md)).
+The logger writes one `logs/YYYY-MM-DD.log` file per UTC day and keeps every file by default. Set `LOG_RETENTION_DAYS` (a whole number, e.g. `14`) to keep only that many days, today included; older daily files are deleted once a day when the next line is logged. A value that is not a whole number (`7d`, `-3`, `1.5`) keeps every file and logs a warning naming it; `0` keeps every file without one. Other files in `logs/` (`systemd.log`, `cron.log`, `health-check.log`) are left alone, so rotate those with logrotate (see [deployment/DEPLOYMENT.md](./deployment/DEPLOYMENT.md)).
 
 On the console, `ERROR` and `WARN` lines go to stderr and `INFO` and `DEBUG` lines to stdout, so `2>errors.log` (or pm2's `error_file`) captures only the problems; the daily log file holds every level. Redirect both (`>> file 2>&1`) to keep one combined console log.
 
@@ -422,7 +435,7 @@ sure-daily-github/
 │       ├── state.js        # State management
 │       ├── run-lock.js     # Shared run lock
 │       ├── randomizer.js   # Range and selection randomization
-│       ├── test-detector.js     # Test command detection (npm / make / go / cargo)
+│       ├── test-detector.js     # Test command detection (npm / make / composer / go / cargo / swift / maven / gradle / deno / dotnet)
 │       └── *-ledger.js     # babysit and fix-conflicts ledgers
 ├── config/
 │   └── config.example.yaml
@@ -451,7 +464,7 @@ Contributions are welcome! Please ensure:
 
 For issues, questions, or contributions:
 - Open an issue on GitHub
-- Check logs in `./logs/` directory
+- Check logs in the `logs/` directory of the install (the path `start` prints), wherever the command was run from
 - Review configuration with `validate` command
 
 ## Release Notes

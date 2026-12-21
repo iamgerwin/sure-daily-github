@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import yaml from 'js-yaml';
-import config, { readGitHubToken, MAX_LABEL_NAME_LENGTH } from '../src/config/loader.js';
+import config, { readGitHubToken, MAX_LABEL_NAME_LENGTH, MAX_ISSUE_TITLE_LENGTH, MAX_COUNT_RANGE_VALUE } from '../src/config/loader.js';
 
 process.env.GITHUB_TOKEN = 'ghp_test';
 
@@ -70,6 +70,24 @@ test('validate rejects an unknown general.mode instead of falling back to commit
   );
 });
 
+test('validate rejects falsy explicit modes parsed from YAML instead of enabling commits', () => {
+  for (const value of ['false', '0', '""']) {
+    const raw = yaml.load(`repositories:\n  - owner: me\n    repo: demo\ngeneral:\n  mode: ${value}\n`);
+    assert.throws(
+      () => config.validate(raw),
+      /general\.mode must be one of: commit, issue/,
+      `mode: ${value}`
+    );
+  }
+});
+
+test('validate keeps the commit default for omitted and null YAML modes', () => {
+  for (const general of ['', 'general: {}', 'general:\n  mode:', 'general:\n  mode: null']) {
+    const raw = yaml.load(`repositories:\n  - owner: me\n    repo: demo\n${general}\n`);
+    assert.equal(config.validate(raw).general.mode, 'commit');
+  }
+});
+
 test('validate accepts commit and issue modes and defaults to commit', () => {
   assert.equal(config.validate({ repositories: [baseRepo], general: { mode: 'issue' } }).general.mode, 'issue');
   assert.equal(config.validate({ repositories: [baseRepo], general: { mode: 'commit' } }).general.mode, 'commit');
@@ -89,6 +107,44 @@ test('validate rejects invalid general and schedule timezones', () => {
     () => config.validate({ repositories: [baseRepo], general: { timezone: 8 } }),
     /general\.timezone is not a valid IANA timezone/
   );
+});
+
+test('validate rejects explicit falsy timezone values in both sections', () => {
+  for (const section of ['general', 'schedule']) {
+    for (const timezone of [false, 0, '']) {
+      const input = yaml.load(`
+repositories:
+  - owner: me
+    repo: demo
+${section}:
+  timezone: ${JSON.stringify(timezone)}
+`);
+      assert.throws(
+        () => config.validate(input),
+        new RegExp(`${section}\\.timezone is not a valid IANA timezone`),
+        `${section}.timezone: ${JSON.stringify(timezone)}`
+      );
+    }
+  }
+});
+
+test('validate preserves omitted and null timezone fallbacks', () => {
+  for (const timezone of [undefined, null]) {
+    const cfg = config.validate({
+      repositories: [baseRepo],
+      general: { timezone },
+      schedule: { enabled: true, cron: '0 9 * * *', timezone }
+    });
+    assert.equal(cfg.general.timezone, 'UTC');
+    assert.equal(cfg.schedule.timezone, timezone);
+  }
+  const cfg = config.validate({
+    repositories: [baseRepo],
+    general: { timezone: 'Asia/Manila' },
+    schedule: { enabled: true, cron: '0 9 * * *', timezone: null }
+  });
+  assert.equal(cfg.general.timezone, 'Asia/Manila');
+  assert.equal(cfg.schedule.timezone, null);
 });
 
 test('validate accepts valid timezones and defaults general.timezone to UTC', () => {
@@ -201,11 +257,61 @@ test('validate accepts valid cron expressions and ignores cron when the schedule
   assert.equal(cfg.schedule.enabled, false);
 });
 
+test('validate rejects a seconds field that fires more than once a minute', () => {
+  for (const expression of ['* * * * * *', '*/10 * * * * *', '0,30 * * * * *', '0-5 * * * * *']) {
+    assert.throws(
+      () => config.validate({ repositories: [baseRepo], schedule: { enabled: true, cron: expression } }),
+      /schedule\.cron seconds field must be a single number/,
+      `${JSON.stringify(expression)} should be rejected`
+    );
+  }
+});
+
+test('validate rejects cron fields past the sixth that node-cron would ignore', () => {
+  assert.throws(
+    () => config.validate({ repositories: [baseRepo], schedule: { enabled: true, cron: '0 0 9 * * * 2027' } }),
+    /schedule\.cron has 7 fields/
+  );
+});
+
+test('validate accepts a 6-field cron with a fixed second and ignores field shape when the schedule is disabled', () => {
+  for (const expression of ['30 */15 * * * *', ' 0 9 * * * ', '0  9 * * 1-5']) {
+    const cfg = config.validate({ repositories: [baseRepo], schedule: { enabled: true, cron: expression } });
+    assert.equal(cfg.schedule.cron, expression);
+  }
+  const cfg = config.validate({ repositories: [baseRepo], schedule: { enabled: false, cron: '* * * * * *' } });
+  assert.equal(cfg.schedule.enabled, false);
+});
+
 test('validate still reports a missing cron expression separately', () => {
   assert.throws(
     () => config.validate({ repositories: [baseRepo], schedule: { enabled: true } }),
     (error) => /Cron expression is required/.test(error.message) && !/not a valid cron/.test(error.message)
   );
+});
+
+test('validate rejects explicit invalid repository selection strategies', () => {
+  for (const strategy of [false, 0, '', true, 1, 'shuffle', [], {}]) {
+    assert.throws(
+      () => config.validate({ repositories: [baseRepo], repositorySelection: { strategy } }),
+      /repositorySelection.strategy must be one of: random, weighted, round-robin, sequential/,
+      `strategy ${JSON.stringify(strategy)} should be rejected`
+    );
+  }
+});
+
+test('validate preserves supported repository selection strategies', () => {
+  for (const strategy of ['random', 'weighted', 'round-robin', 'sequential']) {
+    const cfg = config.validate({ repositories: [baseRepo], repositorySelection: { strategy } });
+    assert.equal(cfg.repositorySelection.strategy, strategy);
+  }
+});
+
+test('validate keeps omitted and null repository selection strategy defaults compatible', () => {
+  for (const repositorySelection of [undefined, {}, { strategy: null }]) {
+    const cfg = config.validate({ repositories: [baseRepo], repositorySelection });
+    assert.equal(cfg.repositorySelection.strategy || 'sequential', 'sequential');
+  }
 });
 
 test('validate rejects a non-positive or fractional maxPerExecution', () => {
@@ -263,7 +369,29 @@ test('validate rejects a repository path that is not a string or number', () => 
 test('validate keeps valid repository paths and defaults a missing path', () => {
   const repos = ['notes/daily', 'daily-updates/', '/', '.github/notes', 2024].map((repoPath, i) => ({ owner: 'me', repo: `r${i}`, path: repoPath }));
   const cfg = config.validate({ repositories: [...repos, baseRepo] });
-  assert.deepEqual(cfg.repositories.map(repo => repo.path), ['notes/daily', 'daily-updates/', '/', '.github/notes', 2024, 'daily-updates']);
+  assert.deepEqual(cfg.repositories.map(repo => repo.path), ['notes/daily', 'daily-updates/', '/', '.github/notes', '2024', 'daily-updates']);
+});
+
+test('validate keeps an unquoted path: 0 as folder "0" instead of the default folder', () => {
+  const cfg = config.validate({ repositories: [{ ...baseRepo, path: 0 }] });
+  assert.equal(cfg.repositories[0].path, '0');
+});
+
+test('validate keeps a numeric path that YAML parsed from an unquoted whole number', () => {
+  const raw = yaml.load('repositories:\n  - owner: me\n    repo: r\n    path: 2024\n');
+  const cfg = config.validate(raw);
+  assert.equal(cfg.repositories[0].path, '2024');
+});
+
+test('validate rejects a fractional, negative or non-finite numeric path that YAML would not keep as written', () => {
+  for (const text of ['1.10', '1.5', '-1', '.inf', '.nan']) {
+    const raw = yaml.load(`repositories:\n  - owner: me\n    repo: r\n    path: ${text}\n`);
+    assert.throws(
+      () => config.validate(raw),
+      /Repository 0: path must be quoted unless it is a whole number \(YAML read it as /,
+      `path ${text} should be rejected`
+    );
+  }
 });
 
 test('validate trims whitespace around a repository path so commits land in the intended folder', () => {
@@ -341,6 +469,35 @@ test('validate rejects invalid randomization.timeVariations ranges when enabled'
     () => config.validate(withTimeVariations({ weekly: { min: 50 } })),
     /randomization\.timeVariations\.weekly must have min and max values/
   );
+});
+
+test('validate rejects randomization counts too large for randomInt instead of crashing at run time', async () => {
+  const randomizer = (await import('../src/utils/randomizer.js')).default;
+  const tooLarge = { min: 1, max: MAX_COUNT_RANGE_VALUE + 1 };
+  // The value the validator now rejects is one the run would crash on
+  assert.throws(() => randomizer.getRandomCount(tooLarge), RangeError);
+
+  assert.throws(
+    () => config.validate({ repositories: [baseRepo], randomization: { enabled: true, issueCount: tooLarge } }),
+    /randomization\.issueCount values must be at most 281474976710655/
+  );
+  assert.throws(
+    () => config.validate({ repositories: [baseRepo], randomization: { enabled: true, issueCount: { min: 1e20, max: 1e20 } } }),
+    /randomization\.issueCount values must be at most/
+  );
+  assert.throws(
+    () => config.validate({
+      repositories: [baseRepo],
+      randomization: { enabled: true, timeVariations: { enabled: true, weekly: { min: 5, max: Number.MAX_SAFE_INTEGER } } }
+    }),
+    /randomization\.timeVariations\.weekly values must be at most/
+  );
+
+  // The largest accepted range still draws a count
+  const largest = { min: 1, max: MAX_COUNT_RANGE_VALUE };
+  assert.doesNotThrow(() => config.validate({ repositories: [baseRepo], randomization: { enabled: true, issueCount: largest } }));
+  const count = randomizer.getRandomCount(largest);
+  assert.ok(count >= 1 && count <= MAX_COUNT_RANGE_VALUE);
 });
 
 test('validate accepts valid randomization ranges and ignores disabled sections', () => {
@@ -519,6 +676,16 @@ test('validate rejects an empty or non-string repository testCommand', () => {
   }
 });
 
+test('validate rejects a repository testCommand containing a NUL character', () => {
+  // A double-quoted YAML "\0" escape yields one
+  for (const testCommand of ['npm test\0', 'npm\0test']) {
+    assert.throws(
+      () => config.validate({ repositories: [{ ...baseRepo, testCommand }] }),
+      /Repository 0: testCommand must not contain a NUL character/
+    );
+  }
+});
+
 test('validate accepts the same repo name under different owners', () => {
   const cfg = config.validate({ repositories: [baseRepo, { owner: 'other', repo: 'demo' }] });
   assert.equal(cfg.repositories.length, 2);
@@ -647,6 +814,25 @@ test('validate accepts label lists and defaults repository labels', () => {
   assert.deepEqual(cfg.repositories[0].labels, ['bug', 'help wanted']);
   assert.deepEqual(cfg.repositories[1].labels, ['automated']);
   assert.deepEqual(cfg.contentTemplates[0].labels, ['feature']);
+});
+
+test('validate accepts every GitHub token prefix, including GitHub App tokens', (t) => {
+  t.after(() => { process.env.GITHUB_TOKEN = 'ghp_test'; });
+  for (const token of ['ghp_x', 'github_pat_x', 'gho_x', 'ghs_x', 'ghu_x']) {
+    process.env.GITHUB_TOKEN = token;
+    assert.doesNotThrow(() => config.validate({ repositories: [baseRepo] }), token);
+  }
+});
+
+test('validate rejects a GITHUB_TOKEN with an unknown prefix', (t) => {
+  t.after(() => { process.env.GITHUB_TOKEN = 'ghp_test'; });
+  for (const token of ['ghr_x', 'token123', 'xghp_x']) {
+    process.env.GITHUB_TOKEN = token;
+    assert.throws(
+      () => config.validate({ repositories: [baseRepo] }),
+      /GITHUB_TOKEN appears to be invalid format \(must start with ghp_, github_pat_, gho_, ghs_, ghu_\)/
+    );
+  }
 });
 
 test('validate rejects on/off flags that YAML parsed as strings instead of booleans', () => {
@@ -815,6 +1001,33 @@ test('validate stringifies a branch that YAML read as a number', () => {
   assert.equal(cfg.repositories[0].branch, '2024');
 });
 
+test('validate keeps a whole-number branch of 0 as its string form', () => {
+  const cfg = config.validate(yaml.load('repositories:\n  - owner: me\n    repo: demo\n    branch: 0\n'));
+  assert.equal(cfg.repositories[0].branch, '0');
+});
+
+test('validate rejects an unquoted branch YAML did not keep as written', () => {
+  const cases = [
+    ['1.10', 'YAML read it as 1.1'],
+    ['1.5', 'YAML read it as 1.5'],
+    ['-1', 'YAML read it as -1'],
+    ['12345678901234567890', 'YAML read it as 12345678901234567000']
+  ];
+  for (const [text, read] of cases) {
+    const parsed = yaml.load(`repositories:\n  - owner: me\n    repo: demo\n    branch: ${text}\n`);
+    assert.throws(
+      () => config.validate(parsed),
+      (error) => error.message.includes(`Repository 0: branch must be quoted unless it is a whole number (${read})`),
+      `branch ${text} should be rejected`
+    );
+  }
+});
+
+test('validate accepts the same branch when it is quoted', () => {
+  const cfg = config.validate(yaml.load('repositories:\n  - owner: me\n    repo: demo\n    branch: "1.10"\n'));
+  assert.equal(cfg.repositories[0].branch, '1.10');
+});
+
 test('validate rejects contentTemplate title or body that is not a string', () => {
   assert.throws(
     () => config.validate({ repositories: [baseRepo], contentTemplate: { title: 2024, body: 'b' } }),
@@ -850,6 +1063,33 @@ test('validate rejects a whitespace-only template title that GitHub would refuse
     () => config.validate({ repositories: [baseRepo], contentTemplates: [{ title: 'a' }, { title: '\n\t' }] }),
     /contentTemplates\[1\]\.title must not be blank/
   );
+});
+
+test('validate rejects a template title longer than GitHub allows', () => {
+  const long = 'x'.repeat(MAX_ISSUE_TITLE_LENGTH + 1);
+  assert.throws(
+    () => config.validate({ repositories: [baseRepo], contentTemplate: { title: long, body: 'b' } }),
+    /contentTemplate\.title must be at most 256 characters, not counting placeholders \(has 257\)/
+  );
+  assert.throws(
+    () => config.validate({ repositories: [baseRepo], contentTemplates: [{ title: 'a' }, { title: `${long} \${date}` }] }),
+    /contentTemplates\[1\]\.title must be at most 256 characters/
+  );
+});
+
+test('validate accepts a template title at the limit, counting characters and not placeholders', () => {
+  const atLimit = 'x'.repeat(MAX_ISSUE_TITLE_LENGTH);
+  const emoji = '🚀'.repeat(MAX_ISSUE_TITLE_LENGTH);
+  // Placeholders may render shorter than their names (${repo} as "a"), so
+  // only the fixed text is held to the limit
+  const withPlaceholders = `${'x'.repeat(MAX_ISSUE_TITLE_LENGTH - 1)} \${repo}\${date}`;
+  const cfg = config.validate({
+    repositories: [baseRepo],
+    contentTemplate: { title: atLimit, body: 'b' },
+    contentTemplates: [{ title: emoji }, { title: withPlaceholders }]
+  });
+  assert.equal(cfg.contentTemplate.title, atLimit);
+  assert.equal(cfg.contentTemplates[1].title, withPlaceholders);
 });
 
 test('validate still accepts an empty template title, which falls back to the default', () => {
