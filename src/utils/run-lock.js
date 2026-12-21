@@ -3,6 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { randomUUID } from 'crypto';
 import { clampTimerMs } from './process.js';
+import logger from './logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Anchored to the project root so the service and a manual `cli.js run` share it
@@ -35,10 +36,25 @@ function lockFilePath() {
 // also accepts "0x10", "1e-3" or "0.5": each a stale age of a few milliseconds
 // or less, so any second run would reclaim a live holder's lock and race it on
 // the state files the lock protects. Anything else keeps the 2 hour default.
-export function staleMs(value = process.env.SDG_RUN_LOCK_STALE_MS) {
-  const text = String(value ?? '').trim();
+// When read from SDG_RUN_LOCK_STALE_MS (no argument), a non-blank invalid value
+// is reported once (again only after the setting changes), so a typo meant to
+// lengthen the limit for a long run is not silently left at 2 hours, and the
+// lock refresh re-reading it does not repeat the warning.
+let warnedStaleValue;
+
+export function staleMs(...args) {
+  const fromEnv = args.length === 0;
+  const raw = fromEnv ? process.env.SDG_RUN_LOCK_STALE_MS : args[0];
+  const text = String(raw ?? '').trim();
   const ms = Number(text);
-  return /^[0-9]+$/.test(text) && Number.isSafeInteger(ms) && ms > 0 ? ms : DEFAULT_STALE_MS;
+  const valid = /^[0-9]+$/.test(text) && Number.isSafeInteger(ms) && ms > 0;
+  if (fromEnv && (valid || text === '')) warnedStaleValue = undefined;
+  if (valid) return ms;
+  if (fromEnv && text !== '' && warnedStaleValue !== raw) {
+    warnedStaleValue = raw;
+    logger.warn('Ignoring SDG_RUN_LOCK_STALE_MS (expected a positive whole number of milliseconds); using the 2-hour default', { value: raw });
+  }
+  return DEFAULT_STALE_MS;
 }
 
 // Contents of each lock this process currently holds, by path. A lock naming
@@ -78,13 +94,15 @@ function parseLock(raw) {
 // being sane: a missing or non-numeric value has no age (stale), and a value
 // further ahead than the limit (the clock was stepped back, e.g. a reboot
 // before NTP sync) is measured as distance, otherwise the lock would block
-// every run until the clock caught up with it
-function isStale(holder, raw, filePath, now) {
-  if (!holder || !Number.isInteger(holder.pid)) return true;
+// every run until the clock caught up with it. A pid of 0 or below names no
+// single process: kill(0) and kill(-n) signal a process group (or every
+// process), so a corrupt lock holding one would look alive until the age limit.
+function isStale(holder, raw, filePath, now, limitMs) {
+  if (!holder || !Number.isInteger(holder.pid) || holder.pid <= 0) return true;
   if (holder.pid === process.pid) return heldLocks.get(filePath) !== raw;
   if (!isProcessAlive(holder.pid)) return true;
   if (!Number.isFinite(holder.startedAt)) return true;
-  return Math.abs(now - holder.startedAt) > staleMs();
+  return Math.abs(now - holder.startedAt) > limitMs;
 }
 
 // Filesystems without hard links; fall back to a plain exclusive create there
@@ -156,6 +174,9 @@ function reclaimStaleLock(filePath, staleRaw) {
 // `filePath` selects a separate lock (pr-maint ticks must not wait on `run`).
 export function acquireRunLock({ now = Date.now(), filePath = lockFilePath() } = {}) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  // Read up front, not only when a live holder is found, so an invalid value
+  // is reported on the first run rather than the first contended one
+  const limitMs = staleMs();
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -180,7 +201,7 @@ export function acquireRunLock({ now = Date.now(), filePath = lockFilePath() } =
 
     const raw = readRaw(filePath);
     const holder = parseLock(raw);
-    if (attempt > 0 || !isStale(holder, raw, filePath, now)) {
+    if (attempt > 0 || !isStale(holder, raw, filePath, now, limitMs)) {
       return { acquired: false, holder };
     }
     reclaimStaleLock(filePath, raw);

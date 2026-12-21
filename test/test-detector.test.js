@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { scrubEnv } from '../src/utils/git.js';
-import { detectTestCommand, runTestCommand, tailLines, describeStepFailure } from '../src/utils/test-detector.js';
+import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure } from '../src/utils/test-detector.js';
 
 function repoDir(t, files = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-detect-'));
@@ -482,6 +483,34 @@ test('detectTestCommand returns null without a runnable suite', (t) => {
   assert.equal(detectTestCommand(repoDir(t)), null);
 });
 
+test('detectTestCommand skips a makefile or package.json that is not a regular file', (t) => {
+  const dirs = repoDir(t, { 'go.mod': 'module x\n' });
+  fs.mkdirSync(path.join(dirs, 'Makefile'));
+  fs.mkdirSync(path.join(dirs, 'package.json'));
+  assert.deepEqual(detectTestCommand(dirs), { install: null, test: 'go test ./...' });
+
+  // A symlink to a regular file is still read
+  const linked = repoDir(t, { 'real.mk': 'test:\n\techo ok\n' });
+  fs.symlinkSync('real.mk', path.join(linked, 'Makefile'));
+  assert.deepEqual(detectTestCommand(linked), { install: null, test: 'make test' });
+});
+
+test('detectTestCommand does not block on a FIFO or device planted as a makefile or package.json', (t) => {
+  if (process.platform === 'win32') return t.skip('no FIFOs or /dev/zero on Windows');
+  const dir = repoDir(t, { 'Cargo.toml': '[package]\n' });
+  fs.symlinkSync('/dev/zero', path.join(dir, 'Makefile'));
+  const fifo = path.join(dir, 'package.json');
+  const made = spawnSync('mkfifo', [fifo]);
+  if (made.status !== 0) return t.skip('mkfifo unavailable');
+  // Opening the FIFO or reading /dev/zero would hang (or exhaust memory) here
+  assert.deepEqual(detectTestCommand(dir), { install: null, test: 'cargo test' });
+
+  // The Deno config is read for its tasks the same way
+  const deno = repoDir(t);
+  fs.symlinkSync('/dev/zero', path.join(deno, 'deno.json'));
+  assert.deepEqual(detectTestCommand(deno), { install: null, test: 'deno test' });
+});
+
 test('runTestCommand reports exit code and output', async (t) => {
   const dir = repoDir(t);
   const ok = await runTestCommand('echo hello', { cwd: dir, env: process.env, timeoutMs: 10000 });
@@ -626,6 +655,15 @@ test('runTestCommand does not kill a command when the timeout exceeds the timer 
   assert.deepEqual(result, { code: 0, signal: null, timedOut: false, output: 'done\n' });
 });
 
+test('runTestCommand runs without a time limit when the timeout is missing, zero or invalid', async (t) => {
+  // setTimeout turns a NaN, zero or negative delay into 1ms, which would kill
+  // the command before it finished and report a timeout
+  for (const timeoutMs of [undefined, 0, -1, NaN, 'abc']) {
+    const result = await runTestCommand('sleep 0.2; echo done', { cwd: repoDir(t), env: process.env, timeoutMs });
+    assert.deepEqual(result, { code: 0, signal: null, timedOut: false, output: 'done\n' }, `timeoutMs: ${String(timeoutMs)}`);
+  }
+});
+
 test('runTestCommand keeps a multibyte character split across two writes intact', async (t) => {
   // "✓" is e2 9c 93; the pause makes the two halves arrive as separate chunks
   const script = 'process.stdout.write(Buffer.from([0xe2, 0x9c])); setTimeout(() => process.stdout.write(Buffer.from([0x93, 0x0a])), 100)';
@@ -648,6 +686,56 @@ test('runTestCommand kills processes the command left running after it exits', a
   assert.deepEqual(result, { code: 0, signal: null, timedOut: false, output: 'done\n' });
   await new Promise(resolve => setTimeout(resolve, 1500));
   assert.equal(fs.existsSync(marker), false);
+});
+
+// The conflict fixer and babysitter call killActiveTests from their signal
+// handlers; a test gate it missed would outlive the interrupted run
+test('killActiveTests stops a running test command and everything in its process group', async (t) => {
+  const dir = repoDir(t);
+  const marker = path.join(dir, 'grandchild-ran');
+  const started = Date.now();
+  const running = runTestCommand(`(sleep 1; touch "${marker}") >/dev/null 2>&1 & sleep 30`, { cwd: dir, env: process.env, timeoutMs: 60000 });
+  await new Promise(resolve => setTimeout(resolve, 200));
+
+  killActiveTests();
+  const result = await running;
+
+  assert.equal(result.code, null, 'killed by a signal, not a normal exit');
+  assert.equal(result.timedOut, false, 'an interrupt is not reported as a timeout');
+  assert.ok(Date.now() - started < 10000, 'resolved without waiting for the command or its timeout');
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  assert.equal(fs.existsSync(marker), false, 'the backgrounded grandchild was killed with the group');
+});
+
+test('killActiveTests leaves no finished command registered, so later commands run normally', async (t) => {
+  const dir = repoDir(t);
+  const first = await runTestCommand('echo first', { cwd: dir, env: process.env, timeoutMs: 10000 });
+  assert.deepEqual(first, { code: 0, signal: null, timedOut: false, output: 'first\n' });
+
+  // Nothing is running: a no-op that must not throw or affect what follows
+  killActiveTests();
+
+  const second = await runTestCommand('echo second', { cwd: dir, env: process.env, timeoutMs: 10000 });
+  assert.deepEqual(second, { code: 0, signal: null, timedOut: false, output: 'second\n' });
+});
+
+test('killActiveTests stops every command running at once', async (t) => {
+  const dir = repoDir(t);
+  const started = Date.now();
+  const runs = [
+    runTestCommand('sleep 30', { cwd: dir, env: process.env, timeoutMs: 60000 }),
+    runTestCommand('sleep 30', { cwd: dir, env: process.env, timeoutMs: 60000 })
+  ];
+  await new Promise(resolve => setTimeout(resolve, 200));
+
+  killActiveTests();
+  const results = await Promise.all(runs);
+
+  for (const result of results) {
+    assert.equal(result.code, null);
+    assert.equal(result.timedOut, false);
+  }
+  assert.ok(Date.now() - started < 10000, 'both resolved without waiting for their timeout');
 });
 
 test('tailLines keeps the last lines of output', () => {
