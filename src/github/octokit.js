@@ -1,4 +1,5 @@
 import { Octokit } from '@octokit/rest';
+import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import logger from '../utils/logger.js';
 import { clampTimerMs } from '../utils/process.js';
@@ -12,6 +13,14 @@ export const MAX_RETRY_DELAY_MS = 60000;
 // GitHub asks clients to wait at least a minute after a secondary rate limit
 // response that carries neither retry-after nor x-ratelimit-* headers
 export const SECONDARY_RATE_LIMIT_DELAY_MS = 60000;
+
+// Identifies this tool, at its released version, to GitHub on every request.
+// A hardcoded "1.0.0" in one client went stale with every release, and clients
+// built elsewhere sent only Octokit's generic agent.
+const { version: PACKAGE_VERSION } = JSON.parse(
+  readFileSync(new URL('../../package.json', import.meta.url), 'utf8')
+);
+export const USER_AGENT = `sure-daily-github/${PACKAGE_VERSION}`;
 
 const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD']);
 
@@ -163,15 +172,18 @@ export function attemptSignal(callerSignal, timeoutMs) {
 // guard) stuck, and transient failures are retried with bounded backoff
 export function createOctokit(options = {}) {
   const { retry = {}, ...octokitOptions } = options;
-  const octokit = new Octokit(octokitOptions);
+  const octokit = new Octokit({ userAgent: USER_AGENT, ...octokitOptions });
   const timeoutMs = getRequestTimeoutMs();
   const retries = retry.retries ?? getRequestRetries();
   const baseDelayMs = retry.baseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
 
   octokit.hook.wrap('request', async (request, requestOptions) => {
-    // Inner hooks are bound to this same options object, so the per-attempt
-    // signal must be set on it in place rather than on a copy
-    requestOptions.request = requestOptions.request || {};
+    // Without request options of its own, a call shares the client's default
+    // request object with every other call. A deadline set on that object
+    // would be read back as the next call's caller signal, so every request
+    // made after the first one's deadline would abort at once. Each call gets
+    // its own copy; inner hooks read the signal from it on every attempt.
+    requestOptions.request = { ...requestOptions.request };
     const callerSignal = requestOptions.request.signal;
 
     for (let attempt = 0; ; attempt++) {

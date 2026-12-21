@@ -145,7 +145,7 @@ sure-daily-github pr-maint [--mode shadow|act|autonomous] [--dry-run] [--repo ow
 sure-daily-github --help            # Show all commands
 ```
 
-Every command accepts `--config <path>`; without it they read `CONFIG_PATH` or `config/config.yaml` in the project root, which is also where `init` writes. The scheduler (`start`) is covered in
+Every command accepts `--config <path>`; without it they read `CONFIG_PATH` (a relative value is resolved against the project root, not the working directory) or `config/config.yaml` in the project root, which is also where `init` writes. The scheduler (`start`) is covered in
 [docs/SCHEDULER.md](./docs/SCHEDULER.md) and [docs/SCHEDULER_SETUP.md](./docs/SCHEDULER_SETUP.md).
 
 ### Babysit
@@ -172,7 +172,7 @@ committed `mvnw`/`gradlew` wrapper when present, else
 `dotnet test` for a lone root solution or .NET project). Source
 hunks keep the newer change; `conflictFixer.sourceHunks` (`push` | `claude` |
 `escalate`) can send them to manual review instead. Test files
-(`test/**`, `tests/**`, `__tests__/**`, `*.test.js`, `*.spec.js`) are merged as a union of
+(`test/**`, `tests/**`, `**/__tests__/**`, `*.test.js`, `*.spec.js`) are merged as a union of
 both sides, and a test-count guard leaves the PR for review if a resolved test
 file has fewer tests than either parent; `.test`/`.spec` files ending in
 `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts` or `.tsx` are test files too,
@@ -387,7 +387,7 @@ Typical resource usage on VPS:
 - **Disk**: <100 MB including node_modules
 - **Network**: Minimal (only GitHub API calls)
 
-The logger writes one `logs/YYYY-MM-DD.log` file per UTC day and keeps every file by default. Set `LOG_RETENTION_DAYS` (a whole number, e.g. `14`) to keep only that many days, today included; older daily files are deleted once a day when the next line is logged. Other files in `logs/` (`systemd.log`, `cron.log`, `health-check.log`) are left alone, so rotate those with logrotate (see [deployment/DEPLOYMENT.md](./deployment/DEPLOYMENT.md)).
+The logger writes one `logs/YYYY-MM-DD.log` file per UTC day and keeps every file by default. Set `LOG_RETENTION_DAYS` (a whole number, e.g. `14`) to keep only that many days, today included; older daily files are deleted once a day when the next line is logged. A value that is not a whole number (`7d`, `-3`, `1.5`) keeps every file and logs a warning naming it; `0` keeps every file without one. Other files in `logs/` (`systemd.log`, `cron.log`, `health-check.log`) are left alone, so rotate those with logrotate (see [deployment/DEPLOYMENT.md](./deployment/DEPLOYMENT.md)).
 
 On the console, `ERROR` and `WARN` lines go to stderr and `INFO` and `DEBUG` lines to stdout, so `2>errors.log` (or pm2's `error_file`) captures only the problems; the daily log file holds every level. Redirect both (`>> file 2>&1`) to keep one combined console log.
 
