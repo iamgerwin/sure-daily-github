@@ -631,7 +631,7 @@ test('runTestCommand runs without a time limit when the timeout is missing, zero
   // the command before it finished and report a timeout
   for (const timeoutMs of [undefined, 0, -1, NaN, 'abc']) {
     const result = await runTestCommand('sleep 0.2; echo done', { cwd: repoDir(t), env: process.env, timeoutMs });
-    assert.deepEqual(result, { code: 0, timedOut: false, output: 'done\n' }, `timeoutMs: ${String(timeoutMs)}`);
+    assert.deepEqual(result, { code: 0, signal: null, timedOut: false, output: 'done\n' }, `timeoutMs: ${String(timeoutMs)}`);
   }
 });
 
