@@ -146,17 +146,69 @@ function nativeTestCommand(dir) {
   return isFile(dir, build.wrapper) ? `sh ./${build.wrapper} ${build.args}` : `${build.tool} ${build.args}`;
 }
 
+// JSON with comments, as Deno reads both deno.json and deno.jsonc: `//` and
+// `/* */` comments and trailing commas are dropped outside strings before
+// parsing. An unterminated block comment or any other syntax error reads as
+// null, like malformed JSON.
+export function parseJsonc(text) {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '"') {
+      // Copy the string as is, honouring backslash escapes
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j + 1;
+    } else if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+    } else if (ch === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      if (end === -1) return null;
+      out += ' ';
+      i = end + 2;
+    } else if (ch === ',') {
+      // A comma followed only by whitespace and comments before } or ] is trailing
+      let j = i + 1;
+      for (;;) {
+        while (j < text.length && /\s/.test(text[j])) j++;
+        if (text[j] === '/' && text[j + 1] === '/') {
+          while (j < text.length && text[j] !== '\n') j++;
+        } else if (text[j] === '/' && text[j + 1] === '*') {
+          const end = text.indexOf('*/', j + 2);
+          if (end === -1) return null;
+          j = end + 2;
+        } else {
+          break;
+        }
+      }
+      if (text[j] !== '}' && text[j] !== ']') out += ch;
+      i++;
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+  try {
+    return JSON.parse(out);
+  } catch (_) {
+    return null;
+  }
+}
+
 // Deno reads deno.json or, failing that, deno.jsonc. A `test` task is the
 // repository's own way to run its suite (often with the permissions its tests
 // need), as an npm test script is; otherwise `deno test` runs the standard
-// test files. A config with comments (allowed in both files) is not plain
-// JSON, so its tasks cannot be read here and it falls back to `deno test`.
+// test files. Both files may hold comments and trailing commas, so they are
+// read as JSONC; a config that still does not parse falls back to `deno test`.
 const DENO_CONFIG_FILES = ['deno.json', 'deno.jsonc'];
 
 function denoTestCommand(dir) {
   const name = DENO_CONFIG_FILES.find(file => fs.existsSync(path.join(dir, file)));
   if (!name) return null;
-  const task = readJson(dir, name)?.tasks?.test;
+  const text = readRegularFile(path.join(dir, name));
+  const task = text === null ? undefined : parseJsonc(text)?.tasks?.test;
   // A task is a command string, or (Deno 2) an object with a command and/or
   // the tasks it depends on
   const defined = typeof task === 'string'
