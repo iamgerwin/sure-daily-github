@@ -4,8 +4,8 @@ import { fileURLToPath } from 'url';
 import logger from './logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PROJECT_ROOT = path.join(__dirname, '../..');
 // Anchored to the project root so scripts/health-check.sh finds it without config
+const PROJECT_ROOT = path.join(__dirname, '../..');
 const DEFAULT_HEARTBEAT_FILE = path.join(PROJECT_ROOT, 'data/scheduler-heartbeat.json');
 
 // A relative override is anchored to the project root, as health-check.sh
