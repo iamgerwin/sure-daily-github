@@ -31,6 +31,14 @@ export const MAX_STATUS_DESCRIPTION = 140;
 
 export const NEEDS_HUMAN_CLEAR_LIMIT = 2;
 export const NEEDS_HUMAN_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+// Whether an escalation or auto-clear stamped `at` falls in the 7-day window.
+// Measured in both directions, as the run lock measures clock skew: after the
+// host clock steps back, entries stamped ahead of it would otherwise count as
+// recent until the clock caught up, and a fresh escalation would stick as
+// flapping (human-only) or an allowed auto-clear would be denied.
+export function inNeedsHumanWindow(at, now) {
+  return Math.abs(now - at) < NEEDS_HUMAN_WINDOW_MS;
+}
 // Escalations only a human may clear
 export const NEVER_AUTO_CLEAR = ['gate-weakening', 'policy-denial', 'flapping'];
 
@@ -45,9 +53,12 @@ export function isCleanlyMergeable(pr) {
 const headMoved = (e, pr) => Boolean(e.headSha && pr?.headRefOid) && pr.headRefOid !== e.headSha;
 
 // The allowlist of clearing conditions the AI may act on, shared by the
-// planner and the needs-human rule; any other reason waits for a human
+// planner and the needs-human rule; any other reason waits for a human.
+// Each text is shown in the sticky comment and the dashboard as the promise a
+// human waits on, so it names only what `met` checks: an escalation records
+// the head SHA alone, so a base branch push never clears one.
 export const CLEAR_CONDITIONS = {
-  attempts: { text: 'the head or base moves', met: (e, pr) => headMoved(e, pr) },
+  attempts: { text: 'a new commit is pushed', met: (e, pr) => headMoved(e, pr) },
   uncertain: { text: 'a new commit is pushed', met: (e, pr) => headMoved(e, pr) },
   scorecard: { text: 'a new commit is pushed', met: (e, pr) => headMoved(e, pr) },
   'tests-red': { text: 'checks pass on a new head', met: (e, pr) => headMoved(e, pr) && pr.checks === 'SUCCESS' },
@@ -86,12 +97,22 @@ export function actionText(action) {
   return null;
 }
 
+// Why the text-safety rule would refuse this text, or null when it passes.
+// Exported so renderers can leave out repository-derived text (an owner or
+// repository name such as "claude-tools") instead of writing a body the rule
+// denies as impossible, which trips the breaker on every tick.
+export function unsafeTextReason(text) {
+  if (ATTRIBUTION_PATTERN.test(text)) return 'text contains attribution';
+  if (SECRET_PATTERN.test(text)) return 'text contains a secret pattern';
+  return null;
+}
+
 export function mentions(text) {
   return [...String(text).matchAll(MENTION_PATTERN)].map(match => match[2]);
 }
 
 function recentClears(escalation, now) {
-  return (escalation?.clears || []).filter(at => now - at < NEEDS_HUMAN_WINDOW_MS).length;
+  return (escalation?.clears || []).filter(at => inNeedsHumanWindow(at, now)).length;
 }
 
 // kind: 'impossible' denials should never happen (a bug or an injection): they
@@ -152,10 +173,7 @@ export const RULES = [
     kind: 'impossible',
     check: (action) => {
       const text = actionText(action);
-      if (text === null) return null;
-      if (ATTRIBUTION_PATTERN.test(text)) return 'text contains attribution';
-      if (SECRET_PATTERN.test(text)) return 'text contains a secret pattern';
-      return null;
+      return text === null ? null : unsafeTextReason(text);
     }
   },
   {
