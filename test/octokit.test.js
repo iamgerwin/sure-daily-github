@@ -375,6 +375,45 @@ test('a caller signal keeps the per-attempt deadline, so a stalled GET is retrie
   }
 });
 
+test('a request made after an earlier request\'s deadline still gets its own', async () => {
+  const signals = [];
+  process.env.GITHUB_REQUEST_TIMEOUT_MS = '50';
+  try {
+    const octokit = createOctokit({
+      request: { fetch: async (url, options) => {
+        signals.push(options.signal);
+        return new Response(JSON.stringify({ login: 'me' }), {
+          status: 200, headers: { 'content-type': 'application/json' }
+        });
+      } }
+    });
+    await octokit.request('GET /user');
+    // Past the first request's deadline: reusing its signal would abort at once
+    await new Promise(resolve => setTimeout(resolve, 120));
+    const { data } = await octokit.request('GET /user');
+    assert.equal(data.login, 'me');
+    assert.equal(signals.length, 2);
+    assert.notEqual(signals[0], signals[1]);
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+  }
+});
+
+test('a client without request options keeps later requests alive past the first deadline', async () => {
+  process.env.GITHUB_REQUEST_TIMEOUT_MS = '50';
+  const srv = await startServer([{ status: 200 }]);
+  try {
+    await srv.octokit.request('GET /user');
+    await new Promise(resolve => setTimeout(resolve, 120));
+    const { data } = await srv.octokit.request('GET /user');
+    assert.equal(data.login, 'me');
+    assert.equal(srv.requests.length, 2);
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+    srv.close();
+  }
+});
+
 test('a caller abort during a stalled request still wins over the deadline and is not retried', async () => {
   const srv = await startStallingServer();
   const controller = new AbortController();
@@ -435,6 +474,24 @@ test('attemptSignal combines the caller signal with the deadline', { skip: typeo
   caller.abort(reason);
   assert.equal(combined.aborted, true);
   assert.equal(combined.reason, reason);
+});
+
+test('a caller signal is not left on the client defaults for later requests', async () => {
+  const signals = [];
+  const octokit = createOctokit({
+    request: { fetch: async (url, options) => {
+      signals.push(options.signal);
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+    } }
+  });
+  const controller = new AbortController();
+  await octokit.request('GET /user', { request: { signal: controller.signal } });
+  controller.abort(new Error('scan canceled'));
+  await octokit.request('GET /user');
+  // The first request's signal follows the caller's abort; the next one does not
+  assert.equal(signals[0].aborted, true);
+  assert.notEqual(signals[1], controller.signal);
+  assert.equal(signals[1].aborted, false);
 });
 
 test('getRetryDelayMs refuses to wait for a distant rate limit reset', () => {
