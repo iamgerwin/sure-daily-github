@@ -81,8 +81,10 @@ test('runGit rejects a command that outlives its timeout instead of resolving it
   await assert.rejects(
     runGit(['hash-object', '--stdin'], { cwd: home, baseEnv: cleanEnv(home), timeoutMs: 200 }),
     (error) => {
-      assert.equal(error.killed, true);
+      // The timeout is named on the rejection; the raw execFile error is its cause
+      assert.equal(error.timedOut, true);
       assert.equal(error.signal, 'SIGTERM');
+      assert.equal(error.cause.killed, true);
       return true;
     }
   );

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const cliPath = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 
-function validate(dailyTarget, extra = [], general = []) {
+function validate(dailyTarget, extra = [], general = [], env = { GITHUB_TOKEN: 'ghp_test' }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-cli-validate-'));
   const configFile = path.join(dir, 'config.yaml');
   fs.writeFileSync(configFile, [
@@ -24,7 +24,7 @@ function validate(dailyTarget, extra = [], general = []) {
 
   try {
     return execFileSync(process.execPath, [cliPath, 'validate', '--config', configFile], {
-      env: { ...process.env, GITHUB_TOKEN: 'ghp_test', LOG_LEVEL: 'error' },
+      env: { ...process.env, ...env, LOG_LEVEL: 'error' },
       encoding: 'utf8'
     });
   } finally {
@@ -81,4 +81,121 @@ test('validate warns about conflictFixer list entries that match no configured r
 test('validate does not warn when conflictFixer list entries match configured repositories', () => {
   assert.doesNotMatch(validate('1', ['conflictFixer:', '  allowlist: ["ME/Demo"]']), UNMATCHED);
   assert.doesNotMatch(validate('1'), UNMATCHED);
+});
+
+const TEMPLATE_LABELS = /^ {3}⚠️ {2}contentTemplate\.labels is not used: /m;
+
+test('validate warns that contentTemplate.labels is not used in commit or issue mode', () => {
+  const extra = ['contentTemplate:', '  title: "Daily"', '  labels: ["daily"]'];
+  assert.match(validate('1', extra), TEMPLATE_LABELS);
+  assert.match(validate('1', extra, ['  mode: "issue"']), TEMPLATE_LABELS);
+  assert.match(validate('{ min: 2, max: 5 }', extra, ['  mode: "issue"']), TEMPLATE_LABELS);
+});
+
+test('validate does not warn about labels a contentTemplate does not set', () => {
+  assert.doesNotMatch(validate('1', ['contentTemplate:', '  title: "Daily"'], ['  mode: "issue"']), TEMPLATE_LABELS);
+  assert.doesNotMatch(validate('1', [
+    'contentTemplates:', '  - title: "Bug"', '    labels: ["bug"]'
+  ], ['  mode: "issue"']), TEMPLATE_LABELS);
+});
+
+const NO_TOKEN = /GITHUB_TOKEN is not set/;
+
+// A blank value overrides any GITHUB_TOKEN in the caller's environment, and
+// dotenv never replaces a variable that is already set
+test('validate passes without GITHUB_TOKEN and notes the commands that need it', () => {
+  const output = validate('1', [], [], { GITHUB_TOKEN: '' });
+  assert.match(output, /^✅ Configuration is valid$/m);
+  assert.match(output, /^ {3}⚠️ {2}GITHUB_TOKEN is not set: run, start, babysit, fix-conflicts and pr-maint need it$/m);
+});
+
+test('validate does not note a missing token when GITHUB_TOKEN is set', () => {
+  assert.doesNotMatch(validate('1'), NO_TOKEN);
+});
+
+test('validate still fails on a malformed GITHUB_TOKEN', () => {
+  assert.throws(
+    () => validate('1', [], [], { GITHUB_TOKEN: 'not-a-token' }),
+    (error) => error.status === 1 && /GITHUB_TOKEN appears to be invalid format/.test(error.stderr)
+  );
+});
+
+// Runs validate on raw config text and returns { status, stderr }
+function validateFailure(configText) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-cli-validate-'));
+  const configFile = path.join(dir, 'config.yaml');
+  if (configText !== null) fs.writeFileSync(configFile, configText);
+  try {
+    execFileSync(process.execPath, [cliPath, 'validate', '--config', configFile], {
+      env: { ...process.env, GITHUB_TOKEN: 'ghp_test', LOG_LEVEL: 'error', NO_COLOR: '1' },
+      encoding: 'utf8',
+      stdio: 'pipe'
+    });
+    return { status: 0, stderr: '' };
+  } catch (error) {
+    return { status: error.status, stderr: error.stderr };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// The logger's own error line also quotes the message; only the CLI's line counts
+const cliMessage = (stderr) => stderr.slice(stderr.indexOf('❌'));
+const HEADING = /Configuration validation failed:/g;
+
+test('validate names a validation failure once, not twice', () => {
+  const { status, stderr } = validateFailure('general:\n  dailyTarget: 1\nrepositories: []\n');
+  assert.equal(status, 1);
+  assert.match(stderr, /^❌ Configuration validation failed:\n/m);
+  assert.equal(cliMessage(stderr).match(HEADING)?.length, 1);
+});
+
+test('validate names a failure once for a config that is not a mapping', () => {
+  const { status, stderr } = validateFailure('- just a list\n');
+  assert.equal(status, 1);
+  assert.match(stderr, /^❌ Configuration validation failed:\nConfiguration file must contain a YAML mapping/m);
+  assert.equal(cliMessage(stderr).match(HEADING)?.length, 1);
+});
+
+test('validate still heads a load error that is not a validation failure', () => {
+  const { status, stderr } = validateFailure(null);
+  assert.equal(status, 1);
+  assert.match(stderr, /^❌ Configuration validation failed: Configuration file not found: /m);
+  assert.equal(cliMessage(stderr).match(HEADING)?.length, 1);
+});
+
+const SCHEDULE = ['schedule:', '  enabled: true', '  cron: "0 9 * * *"'];
+
+test('validate shows the cron and the schedule timezone of an enabled scheduler', () => {
+  const output = validate('1', [...SCHEDULE, '  timezone: "Asia/Tokyo"'], ['  timezone: "Europe/Berlin"']);
+  assert.match(output, /^ {3}Scheduler: enabled \(cron "0 9 \* \* \*" in Asia\/Tokyo\)$/m);
+});
+
+test('validate shows the general timezone an enabled scheduler falls back to', () => {
+  const output = validate('1', SCHEDULE, ['  timezone: "Europe/Berlin"']);
+  assert.match(output, /^ {3}Scheduler: enabled \(cron "0 9 \* \* \*" in Europe\/Berlin\)$/m);
+});
+
+test('validate shows UTC for an enabled scheduler without any timezone', () => {
+  const output = validate('1', SCHEDULE);
+  assert.match(output, /^ {3}Scheduler: enabled \(cron "0 9 \* \* \*" in UTC\)$/m);
+});
+
+test('validate shows a disabled scheduler without its cron', () => {
+  const output = validate('1', ['schedule:', '  enabled: false', '  cron: "0 9 * * *"']);
+  assert.match(output, /^ {3}Scheduler: disabled$/m);
+});
+
+const IGNORED_SELECTION = /^ {3}⚠️ {2}repository(Selection\.randomizeOrder| weight) has no effect/m;
+
+test('validate warns about selection settings the strategy ignores', () => {
+  const output = validate('1', ['    weight: 40', 'repositorySelection:', '  strategy: "random"', '  randomizeOrder: true']);
+  assert.match(output, /^ {3}⚠️ {2}repositorySelection\.randomizeOrder has no effect with the "random" strategy \(only "sequential" uses it\)$/m);
+  assert.match(output, /^ {3}⚠️ {2}repository weight has no effect with the "random" strategy \(only "weighted" uses it\): me\/demo$/m);
+});
+
+test('validate does not warn when the strategy uses its selection settings', () => {
+  assert.doesNotMatch(validate('1', ['    weight: 40', 'repositorySelection:', '  strategy: "weighted"']), IGNORED_SELECTION);
+  assert.doesNotMatch(validate('1', ['repositorySelection:', '  strategy: "sequential"', '  randomizeOrder: true']), IGNORED_SELECTION);
+  assert.doesNotMatch(validate('1'), IGNORED_SELECTION);
 });
