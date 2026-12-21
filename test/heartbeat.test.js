@@ -112,26 +112,16 @@ test('heartbeatFilePath uses data/scheduler-heartbeat.json under the project roo
   assert.equal(heartbeatFilePath(), path.join(root, 'data', 'scheduler-heartbeat.json'));
 });
 
-// health-check.sh resolves a relative path against the app directory, so the
-// scheduler must write there too, whatever directory it was started from
+// health-check.sh resolves a relative SDG_HEARTBEAT_FILE against the app
+// directory, so the service must too, whatever its working directory
 test('heartbeatFilePath resolves a relative SDG_HEARTBEAT_FILE against the project root, not the cwd', (t) => {
   const cwd = process.cwd();
   process.chdir(tmpDir(t));
   t.after(() => process.chdir(cwd));
-  useHeartbeatFile(t, 'state/heartbeat.json');
-  assert.equal(heartbeatFilePath(), path.join(root, 'state', 'heartbeat.json'));
-  useHeartbeatFile(t, './state/../hb.json');
-  assert.equal(heartbeatFilePath(), path.join(root, 'hb.json'));
-});
-
-// health-check.sh resolves a relative SDG_HEARTBEAT_FILE against the app
-// directory, so the service must too, whatever its working directory
-test('heartbeatFilePath resolves a relative SDG_HEARTBEAT_FILE against the project root', (t) => {
   useHeartbeatFile(t, 'run/tick.json');
-  const cwd = process.cwd();
-  process.chdir(os.tmpdir());
-  t.after(() => process.chdir(cwd));
   assert.equal(heartbeatFilePath(), path.join(root, 'run', 'tick.json'));
+  process.env.SDG_HEARTBEAT_FILE = './state/../hb.json';
+  assert.equal(heartbeatFilePath(), path.join(root, 'hb.json'));
 });
 
 test('heartbeatFilePath trims SDG_HEARTBEAT_FILE and keeps the default when it is blank', (t) => {
