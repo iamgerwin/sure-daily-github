@@ -43,6 +43,12 @@ dotenv_value() {
 if [ -z "${SDG_HEARTBEAT_FILE+set}" ]; then
   SDG_HEARTBEAT_FILE="$(dotenv_value SDG_HEARTBEAT_FILE)"
 fi
+# Surrounding whitespace (a systemd Environment= line or a quoted .env value)
+# is ignored and a blank value keeps the default, as the scheduler's
+# heartbeatFilePath does; kept as written, " " or " run/tick.json" pointed the
+# hang check at a file the scheduler never writes and silently skipped it
+SDG_HEARTBEAT_FILE="${SDG_HEARTBEAT_FILE#"${SDG_HEARTBEAT_FILE%%[![:space:]]*}"}"
+SDG_HEARTBEAT_FILE="${SDG_HEARTBEAT_FILE%"${SDG_HEARTBEAT_FILE##*[![:space:]]}"}"
 HEARTBEAT_FILE="${SDG_HEARTBEAT_FILE:-$APP_DIR/data/scheduler-heartbeat.json}"
 case "$HEARTBEAT_FILE" in
   /*) ;;

@@ -362,6 +362,44 @@ test('health-check prefers SDG_HEARTBEAT_FILE from the environment over .env', (
   assert.doesNotMatch(log, /No scheduler heartbeat/);
 });
 
+// heartbeatFilePath trims SDG_HEARTBEAT_FILE and keeps the default for a blank
+// value, so the health check must watch the same file
+test('health-check trims whitespace around SDG_HEARTBEAT_FILE as the scheduler does', (t) => {
+  const dir = tmpDir(t);
+  const { calls, log } = runHealthCheck(t, {
+    dir,
+    heartbeat: path.join(dir, 'run', 'tick.json'),
+    heartbeatAgeMinutes: 120,
+    maxAge: 90,
+    env: { SDG_HEARTBEAT_FILE: '  run/tick.json\t' }
+  });
+  assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
+  assert.doesNotMatch(log, /No scheduler heartbeat/);
+});
+
+test('health-check trims a quoted .env SDG_HEARTBEAT_FILE', (t) => {
+  const dir = tmpDir(t);
+  const heartbeat = path.join(dir, 'elsewhere', 'tick.json');
+  const { calls } = runHealthCheck(t, {
+    dir,
+    heartbeat,
+    heartbeatAgeMinutes: 120,
+    maxAge: 90,
+    dotenv: `SDG_HEARTBEAT_FILE=" ${heartbeat} "\n`
+  });
+  assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
+});
+
+test('health-check keeps the default heartbeat when SDG_HEARTBEAT_FILE is blank', (t) => {
+  const { calls, log } = runHealthCheck(t, {
+    heartbeatAgeMinutes: 120,
+    maxAge: 90,
+    env: { SDG_HEARTBEAT_FILE: '   ' }
+  });
+  assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
+  assert.doesNotMatch(log, /No scheduler heartbeat/);
+});
+
 test('health-check keeps the default heartbeat when .env does not set one', (t) => {
   const { calls } = runHealthCheck(t, { heartbeatAgeMinutes: 120, maxAge: 90, dotenv: 'LOG_LEVEL=info\n' });
   assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
