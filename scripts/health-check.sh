@@ -38,8 +38,9 @@ dotenv_value() {
 # The service loads .env through dotenv, but cron runs this script without it:
 # a heartbeat moved only in .env would never be found here, and the hang check
 # would be skipped forever. A variable set in the environment still wins, as it
-# does for dotenv. A relative path is resolved against the app directory, the
-# service's working directory.
+# does for dotenv. A relative path is resolved against the app directory, as
+# the service resolves it against its install directory; the two match only
+# while SDG_APP_DIR is that install directory (its default).
 if [ -z "${SDG_HEARTBEAT_FILE+set}" ]; then
   SDG_HEARTBEAT_FILE="$(dotenv_value SDG_HEARTBEAT_FILE)"
 fi
