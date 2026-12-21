@@ -107,7 +107,7 @@ randomization:
 
 The system automatically selects the appropriate time period based on your scheduler configuration.
 
-> When randomization is enabled, `issueCount` and each configured `timeVariations` period (when `timeVariations.enabled` is true) must have whole-number `min` and `max` values of at least 1, with `min` not greater than `max`. Invalid ranges are rejected when the configuration loads instead of failing partway through a run.
+> When randomization is enabled, `issueCount` and each configured `timeVariations` period (when `timeVariations.enabled` is true) must have whole-number `min` and `max` values of at least 1 and at most 281474976710655 (2^48 - 1, the largest range the random draw supports), with `min` not greater than `max`. Invalid ranges are rejected when the configuration loads instead of failing partway through a run.
 
 > If `timeVariations.enabled` is true but no `daily` range is set, the daily target is rolled from `issueCount` instead.
 
@@ -191,7 +191,6 @@ Randomly select repositories each execution:
 ```yaml
 repositorySelection:
   strategy: "random"
-  randomizeOrder: true
   maxPerExecution: 2  # Process 2 random repos
 ```
 
@@ -222,7 +221,7 @@ Weights are relative and do not need to add up to 100 (a repository without a `w
 
 > Without `maxPerExecution` (or with a value at or above the number of ready repositories), every repository is selected on every run and the weights only decide the processing order.
 
-> `randomizeOrder` only affects the `sequential` strategy. `random` always shuffles, `weighted` orders repositories by its weighted draws, and `round-robin` keeps the rotation order, so setting `randomizeOrder` with those strategies has no effect.
+> `randomizeOrder` only affects the `sequential` strategy. `random` always shuffles, `weighted` orders repositories by its weighted draws, and `round-robin` keeps the rotation order, so setting `randomizeOrder` with those strategies has no effect. Likewise, a repository `weight` is only read by the `weighted` strategy. `validate` prints a warning for either setting when the configured strategy ignores it.
 
 ### Round-Robin
 
@@ -441,7 +440,7 @@ These tests cover:
 
 ## Limits Enforcement
 
-In issue mode with fixed targets (the simple issue handler), when `timeVariations.enabled` is true, the `max` values for `hourly` and `weekly` are treated as hard caps by the state manager, and the daily cap is the target rolled once per day from the `daily` range (or `issueCount` without one). When disabled, the repository `dailyTarget` (fixed or range) acts as the daily cap, as it always does in commit mode and in the advanced issue handler. See docs/STATE.md for details.
+In issue mode with fixed targets (the simple issue handler), when `randomization.enabled` and `timeVariations.enabled` are both true, the `max` values for `hourly` and `weekly` are treated as hard caps by the state manager, and the daily cap is the target rolled once per day from the `daily` range (or `issueCount` without one). When either is disabled, no hourly or weekly cap applies and the repository `dailyTarget` (fixed or range) acts as the daily cap, as it always does in commit mode and in the advanced issue handler. See docs/STATE.md for details.
 
 ## Troubleshooting
 

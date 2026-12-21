@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import yaml from 'js-yaml';
-import config, { readGitHubToken, MAX_LABEL_NAME_LENGTH, MAX_ISSUE_TITLE_LENGTH } from '../src/config/loader.js';
+import config, { readGitHubToken, MAX_LABEL_NAME_LENGTH, MAX_ISSUE_TITLE_LENGTH, MAX_COUNT_RANGE_VALUE } from '../src/config/loader.js';
 
 process.env.GITHUB_TOKEN = 'ghp_test';
 
@@ -471,6 +471,35 @@ test('validate rejects invalid randomization.timeVariations ranges when enabled'
   );
 });
 
+test('validate rejects randomization counts too large for randomInt instead of crashing at run time', async () => {
+  const randomizer = (await import('../src/utils/randomizer.js')).default;
+  const tooLarge = { min: 1, max: MAX_COUNT_RANGE_VALUE + 1 };
+  // The value the validator now rejects is one the run would crash on
+  assert.throws(() => randomizer.getRandomCount(tooLarge), RangeError);
+
+  assert.throws(
+    () => config.validate({ repositories: [baseRepo], randomization: { enabled: true, issueCount: tooLarge } }),
+    /randomization\.issueCount values must be at most 281474976710655/
+  );
+  assert.throws(
+    () => config.validate({ repositories: [baseRepo], randomization: { enabled: true, issueCount: { min: 1e20, max: 1e20 } } }),
+    /randomization\.issueCount values must be at most/
+  );
+  assert.throws(
+    () => config.validate({
+      repositories: [baseRepo],
+      randomization: { enabled: true, timeVariations: { enabled: true, weekly: { min: 5, max: Number.MAX_SAFE_INTEGER } } }
+    }),
+    /randomization\.timeVariations\.weekly values must be at most/
+  );
+
+  // The largest accepted range still draws a count
+  const largest = { min: 1, max: MAX_COUNT_RANGE_VALUE };
+  assert.doesNotThrow(() => config.validate({ repositories: [baseRepo], randomization: { enabled: true, issueCount: largest } }));
+  const count = randomizer.getRandomCount(largest);
+  assert.ok(count >= 1 && count <= MAX_COUNT_RANGE_VALUE);
+});
+
 test('validate accepts valid randomization ranges and ignores disabled sections', () => {
   const randomization = {
     enabled: true,
@@ -570,12 +599,21 @@ test('validate rejects a babysit model that starts with a dash after trimming', 
   );
 });
 
+test('validate accepts a babysit label at the GitHub length limit, counted in characters', () => {
+  for (const label of ['x'.repeat(50), '🔥'.repeat(50), 'needs: babysit']) {
+    const cfg = config.validate({ repositories: [baseRepo], babysit: { label } });
+    assert.equal(cfg.babysit.label, label);
+  }
+});
+
 test('validate rejects invalid babysit settings', () => {
   const cases = [
     [[], /babysit must be a mapping/],
     [{ enabled: 'yes' }, /babysit\.enabled must be true or false/],
     [{ ownPRsOnly: 1 }, /babysit\.ownPRsOnly must be true or false/],
     [{ label: '' }, /babysit\.label must be a non-empty string/],
+    [{ label: 'babysit,urgent' }, /babysit\.label must be a single label name without commas/],
+    [{ label: 'x'.repeat(51) }, /babysit\.label must be at most 50 characters/],
     [{ engine: 'gpt' }, /babysit\.engine must be one of: opencode, claude/],
     [{ model: '' }, /babysit\.model must be a non-empty string/],
     [{ model: '--dangerously-skip-permissions' }, /babysit\.model must be a non-empty string not starting with "-"/],
