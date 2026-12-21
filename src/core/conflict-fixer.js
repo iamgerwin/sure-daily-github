@@ -5,7 +5,7 @@ import GitHubClient, { authFailureMessage } from '../github/client.js';
 import logger from '../utils/logger.js';
 import { acquireRunLock } from '../utils/run-lock.js';
 import { runGit, gitAuthEnv, scrubEnv } from '../utils/git.js';
-import { detectTestCommand, runTestCommand, killActiveTests, tailLines } from '../utils/test-detector.js';
+import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure } from '../utils/test-detector.js';
 import { FixerLedger, ledgerKey } from '../utils/fixer-ledger.js';
 import { resolveConflicts } from './conflict-resolver.js';
 
@@ -20,10 +20,13 @@ export const DEFAULT_RETRY_COOLDOWN_MINUTES = 240;
 const FIXED_STATUSES = new Set(['fixed', 'would-fix']);
 const SIGNALS = ['SIGINT', 'SIGTERM'];
 const PUSH_BLOCKED_PROTOCOLS = ['ext', 'file', 'git', 'ssh'];
-// What `git init --bare` writes across git versions; anything else was planted
+// What `git init --bare` writes across git versions; anything else was planted.
+// A git that defaults to the reftable ref backend (built with breaking changes,
+// or Git 3.0) also writes extensions.refstorage; it only names the ref storage
+// format, and any value but files or reftable makes git refuse the repository.
 const FRESH_PUSH_CONFIG_KEYS = new Set([
   'core.repositoryformatversion', 'core.filemode', 'core.bare', 'core.logallrefupdates',
-  'core.ignorecase', 'core.precomposeunicode', 'core.symlinks'
+  'core.ignorecase', 'core.precomposeunicode', 'core.symlinks', 'extensions.refstorage'
 ]);
 
 export function isFreshPushConfig({ code, stdout }) {
@@ -32,10 +35,16 @@ export function isFreshPushConfig({ code, stdout }) {
     .every(key => FRESH_PUSH_CONFIG_KEYS.has(key.toLowerCase()));
 }
 
-// Shared by the --scan-timeout option parser and execute()
+// Shared by the --scan-timeout option parser and execute(). A plain decimal
+// number of seconds only, ignoring surrounding whitespace: Number() would also
+// read "0x10" as 16, "0b11" as 3 and "1e-3" as a millisecond budget, none of
+// which anyone means by a seconds value, and the scan would then stop early.
+const DECIMAL_SECONDS = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
+
 export function parseScanTimeout(value) {
-  const seconds = Number(value);
-  if (!Number.isFinite(seconds) || seconds <= 0) {
+  const text = String(value ?? '').trim();
+  const seconds = Number(text);
+  if (!DECIMAL_SECONDS.test(text) || !Number.isFinite(seconds) || seconds <= 0) {
     throw new Error(`--scan-timeout must be a positive number of seconds: ${value}`);
   }
   return seconds;
@@ -301,6 +310,10 @@ class ConflictFixer {
           const target = data.find(pull => pull.number === prNumber);
           if (!target && !timedOut) {
             results.push(prResult(repoConfig, { number: prNumber }, 'skipped', { reason: 'not an open pull request' }));
+          } else if (target && !isConflicted(target) && target.mergeable === 'UNKNOWN' && target.isCrossRepository) {
+            // The unknown status above excludes forks, which are never fixed;
+            // without this the run reports no conflicted pull requests at all
+            results.push(prResult(repoConfig, target, 'skipped', { reason: 'fork pull request' }));
           } else if (target && !isConflicted(target) && target.mergeable !== 'UNKNOWN') {
             results.push(prResult(repoConfig, target, 'skipped', { reason: `not conflicted (${target.mergeable})` }));
           }
@@ -320,7 +333,10 @@ class ConflictFixer {
   }
 
   // Re-polls while GitHub reports UNKNOWN mergeability, but only while the
-  // budget can cover the sleep; the last complete listing is kept on expiry
+  // budget can cover the sleep; the last complete listing is kept on expiry.
+  // A re-poll that fails (network error, 5xx) also keeps it: the re-poll only
+  // refines UNKNOWN entries, and reporting the whole repository as an error
+  // would drop the conflicted PRs the earlier listing already found.
   async listPullRequests(owner, repo, remaining = () => Infinity) {
     const shouldContinue = () => remaining() > 0;
     let result = await this.client.listOpenPullRequests(owner, repo, { shouldContinue });
@@ -330,7 +346,12 @@ class ConflictFixer {
       if (!pending || remaining() <= this.retryDelayMs) break;
       await this.delay(this.retryDelayMs);
       const retried = await this.client.listOpenPullRequests(owner, repo, { shouldContinue });
-      if (retried.timedOut) break;
+      if (retried.timedOut || !retried.success) {
+        if (!retried.success) {
+          logger.warn('Mergeability re-poll failed, keeping the previous listing', { owner, repo, error: retried.error });
+        }
+        break;
+      }
       result = retried;
     }
     return result;
@@ -526,7 +547,7 @@ class ConflictFixer {
         return { passed: false, reason: `${label} timed out (${command})`, output: tailLines(result.output) };
       }
       if (result.code !== 0) {
-        return { passed: false, reason: `${label} failed (${command})`, output: tailLines(result.output) };
+        return { passed: false, reason: describeStepFailure(label, command, result), output: tailLines(result.output) };
       }
     }
     return { passed: true };

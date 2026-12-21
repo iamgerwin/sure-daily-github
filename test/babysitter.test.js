@@ -9,8 +9,11 @@ import {
   REPLY_MARKER,
   getBabysitExitCode,
   stripAttribution,
+  ATTRIBUTION_PATTERN,
   mentionFor,
-  normalizeComments
+  normalizeComments,
+  redactSecrets,
+  REDACTED
 } from '../src/core/babysitter.js';
 import { BABYSIT_DEFAULTS } from '../src/config/loader.js';
 import { MAX_ATTEMPTS } from '../src/utils/babysitter-ledger.js';
@@ -175,6 +178,62 @@ test('stripAttribution removes co-author trailers and generated-with footers', (
     'fix: x\n'
   );
   assert.equal(stripAttribution('Co-Authored-By: a <b>\n'), 'fix: address review feedback\n');
+});
+
+// Built at run time so the test file itself holds no credential-shaped string
+const FAKE_TOKENS = {
+  classic: 'ghp' + '_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8',
+  server: 'ghs' + '_' + 'Z'.repeat(36),
+  fineGrained: 'github' + '_pat_' + '11ABCDEFG0' + 'x'.repeat(30) + '_' + 'y'.repeat(40),
+  anthropic: 'sk' + '-ant-' + 'api03-' + 'Q'.repeat(40) + '-AA'
+};
+
+test('redactSecrets hides GitHub tokens and Anthropic keys but leaves prefixes and identifiers', () => {
+  for (const token of Object.values(FAKE_TOKENS)) {
+    assert.equal(redactSecrets(`key=${token}.`), `key=${REDACTED}.`);
+  }
+  const text = 'Tokens start with ghp_ or github_pat_; rename ghs_token and gho_cache_dir. Mail a@b.c';
+  assert.equal(redactSecrets(text), text);
+  assert.equal(redactSecrets(`${FAKE_TOKENS.classic}\n${FAKE_TOKENS.anthropic}`), `${REDACTED}\n${REDACTED}`);
+});
+
+test('stripAttribution removes other trailers naming Claude or Anthropic and robot-emoji lines', () => {
+  assert.equal(
+    stripAttribution([
+      'fix: thing',
+      '',
+      'Body line',
+      '',
+      'Assisted-by: Claude Opus',
+      'Generated-by: Claude Code',
+      'Signed-off-by: Bot <noreply@anthropic.com>',
+      'Reviewed-by: Anthropic reviewer',
+      'Generated-with: tool',
+      '\u{1F916} Assisted by a model',
+      ''
+    ].join('\n')),
+    'fix: thing\n\nBody line\n'
+  );
+});
+
+test('stripAttribution keeps human trailers and lines that only mention Claude', () => {
+  const message = [
+    'fix: retry the Claude API client on 529',
+    '',
+    'Anthropic returns 529 when overloaded; Claude requests now back off.',
+    '',
+    'Signed-off-by: Jane Doe <jane@example.com>',
+    'Reviewed-by: Sam <sam@example.com>',
+    ''
+  ].join('\n');
+  assert.equal(stripAttribution(message), message);
+  assert.equal(ATTRIBUTION_PATTERN.test(message), false);
+});
+
+test('ATTRIBUTION_PATTERN finds a Claude trailer anywhere in a multi-commit log', () => {
+  const log = 'fix: one\n\nBody\n\nfix: two\n\nAssisted-by: Claude\n';
+  assert.equal(ATTRIBUTION_PATTERN.test(log), true);
+  assert.equal(ATTRIBUTION_PATTERN.test('fix: one\n\nSigned-off-by: Jane <jane@example.com>\n'), false);
 });
 
 test('mentionFor tags bots without the [bot] suffix and never humans', () => {
@@ -451,6 +510,44 @@ test('defer, wontfix, and note get precise replies, bots are tagged, and nothing
   assert.equal(calls.issueComments.length, 1);
 });
 
+test('credentials in engine reasoning are redacted from replies and the queued ledger bodies', async (t) => {
+  const state = useTmpState(t);
+  const remote = setupRemote();
+  const { client, calls } = stubClient({
+    pulls: { 7: pull(remote.headSha) },
+    reviewComments: [inlineAlice],
+    issueComments: [bobComment]
+  });
+  const engine = {
+    triage: async ({ comments }) => ({
+      ok: true,
+      decisions: comments.map(c => ({
+        id: c.id,
+        action: c.id === 'review_comment:11' ? 'defer' : 'note',
+        reasoning: `the fixture loads ${FAKE_TOKENS.classic} from .env.test`,
+        plan: `rotate ${FAKE_TOKENS.anthropic}`
+      }))
+    }),
+    implement: async () => { throw new Error('not expected'); }
+  };
+
+  const result = await babysitter(remote, client, engine).execute(makeConfig());
+  assert.deepEqual(result.results[0].counts, { addressed: 0, deferred: 1, wontfix: 0, noted: 1, failed: 0 });
+
+  const posted = [...calls.replies, ...calls.issueComments].map(c => c.body);
+  assert.equal(posted.length, 2);
+  for (const body of posted) {
+    assert.ok(!body.includes(FAKE_TOKENS.classic) && !body.includes(FAKE_TOKENS.anthropic), body);
+    assert.ok(body.includes(REDACTED));
+    assert.ok(body.includes(REPLY_MARKER));
+  }
+  assert.match(calls.replies[0].body, /Deferring this: the fixture loads \[redacted\] from \.env\.test/);
+  assert.match(calls.replies[0].body, /Follow-up: rotate \[redacted\]/);
+
+  const raw = fs.readFileSync(state.ledgerFile, 'utf8');
+  assert.ok(!raw.includes(FAKE_TOKENS.classic) && !raw.includes(FAKE_TOKENS.anthropic));
+});
+
 test('a failing test gate pushes nothing, retries once, then replies that it gave up', async (t) => {
   const state = useTmpState(t);
   const remote = setupRemote();
@@ -514,6 +611,23 @@ test('dry run triages and reports planned actions without pushing, replying, or 
   assert.deepEqual(pr.planned.map(p => [p.id, p.action]), [['review_comment:11', 'fix']]);
   assert.deepEqual(pr.undecided, ['issue_comment:31']);
   assert.equal(engineCalls.triage.length, 1);
+  assert.equal(engineCalls.implement, 0);
+  assert.equal(calls.replies.length, 0);
+  assert.equal(calls.issueComments.length, 0);
+  assert.equal(fs.existsSync(state.ledgerFile), false);
+  assert.equal(remote.remote('rev-parse', 'refs/heads/feature'), remote.headSha);
+});
+
+test('general.dryRun in the config makes a scan started without options a dry run', async (t) => {
+  const state = useTmpState(t);
+  const remote = setupRemote();
+  const { client, calls } = stubClient({ pulls: { 7: pull(remote.headSha) }, reviewComments: [inlineAlice], issueComments: [bobComment] });
+  const { engine, calls: engineCalls } = stubEngine({ actions: { 'review_comment:11': 'fix' } });
+
+  // The scheduler calls execute(config) with no options
+  const result = await babysitter(remote, client, engine).execute({ ...makeConfig(), general: { dryRun: true } });
+  assert.equal(result.dryRun, true);
+  assert.deepEqual(result.results[0].planned.map(p => [p.id, p.action]), [['review_comment:11', 'fix']]);
   assert.equal(engineCalls.implement, 0);
   assert.equal(calls.replies.length, 0);
   assert.equal(calls.issueComments.length, 0);
@@ -672,6 +786,34 @@ test('a push intent whose SHA never reached the branch leaves the comments pendi
   assert.deepEqual(state.ledger().pushIntents, {});
 });
 
+test('a malformed pending delivery in the ledger does not abort the scan', async (t) => {
+  const state = useTmpState(t);
+  const remote = setupRemote();
+  const pulls = { 7: pull(remote.headSha) };
+  const { client, calls } = stubClient({ pulls, reviewComments: [inlineAlice] });
+  const { engine, calls: engineCalls } = stubEngine({ actions: { 'review_comment:11': 'note' } });
+  // A delivery without its comment keys (hand edit or damaged file) used to
+  // throw in the retry pass, failing this and every later scan
+  fs.writeFileSync(state.ledgerFile, JSON.stringify({
+    version: 1,
+    comments: {},
+    deliveries: { broken: { owner: 'me', repo: 'demo', pr: 7, body: 'reply' } },
+    pushIntents: {}
+  }));
+
+  const originalError = console.error;
+  console.error = () => {};
+  t.after(() => { console.error = originalError; });
+
+  const result = await babysitter(remote, client, engine).execute(makeConfig());
+  assert.equal(result.success, true, result.error);
+  assert.equal(getBabysitExitCode(result), 0);
+  assert.equal(engineCalls.triage.length, 1, 'the pull request is still handled');
+  assert.equal(calls.replies.length, 1);
+  assert.equal(state.ledger().comments['me/demo#7/review_comment:11'].state, 'noted');
+  assert.deepEqual(state.ledger().deliveries, {});
+});
+
 test('a failed head lookup leaves a pending reply untouched and uncharged', async (t) => {
   const state = useTmpState(t);
   const remote = setupRemote();
@@ -757,6 +899,63 @@ test('when every triage batch fails, an infrastructure batch stays pending while
   const ledger = state.ledger().comments;
   assert.equal(ledger['me/demo#7/review_comment:11'], undefined, 'infra batch not charged');
   assert.equal(ledger['me/demo#7/review_comment:12'].attempts, 1);
+});
+
+test('a comment with an invalid triage entry is charged with the reason, while the others in its batch proceed', async (t) => {
+  const state = useTmpState(t);
+  const remote = setupRemote();
+  const { client, calls } = stubClient({ pulls: { 7: pull(remote.headSha) }, reviewComments: [inlineAlice, inlineBot] });
+  const runner = async (cmd, args, { input }) => {
+    const file = /write your decisions as JSON to this file[^:]*: (\S+)/i.exec(input)[1];
+    fs.writeFileSync(file, JSON.stringify({
+      comments: [
+        { id: 'review_comment:11', action: 'maybe', reasoning: 'unsure' },
+        { id: 'review_comment:12', action: 'note', reasoning: 'acknowledged' }
+      ]
+    }));
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  const engine = createReviewEngine({ engine: 'opencode', model: 'm', runner });
+
+  const result = await babysitter(remote, client, engine).execute(makeConfig());
+  const pr = result.results[0];
+  assert.deepEqual(pr.failures.map(f => f.id), ['review_comment:11']);
+  assert.match(pr.failures[0].error, /triage entry was invalid: triage action for review_comment:11 must be one of/);
+  assert.equal(pr.counts.noted, 1, 'the valid decision in the same batch is still acted on');
+  assert.ok(calls.replies.some(r => r.commentId === 12), 'the noted comment is replied to');
+  assert.ok(!calls.replies.some(r => r.commentId === 11), 'no reply to the invalid one');
+  const ledger = state.ledger().comments;
+  assert.equal(ledger['me/demo#7/review_comment:11'].attempts, 1);
+  assert.equal(remote.remote('rev-parse', 'refs/heads/feature'), remote.headSha, 'nothing pushed');
+});
+
+test('a comment the triage decides two different ways is charged and not replied to, while the others proceed', async (t) => {
+  const state = useTmpState(t);
+  const remote = setupRemote();
+  const { client, calls } = stubClient({ pulls: { 7: pull(remote.headSha) }, reviewComments: [inlineAlice, inlineBot] });
+  const runner = async (cmd, args, { input }) => {
+    const file = /write your decisions as JSON to this file[^:]*: (\S+)/i.exec(input)[1];
+    fs.writeFileSync(file, JSON.stringify({
+      comments: [
+        { id: 'review_comment:11', action: 'wontfix', reasoning: 'not a bug' },
+        { id: 'review_comment:12', action: 'note', reasoning: 'acknowledged' },
+        { id: 'review_comment:11', action: 'fix', reasoning: 'off-by-one' }
+      ]
+    }));
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  const engine = createReviewEngine({ engine: 'opencode', model: 'm', runner });
+
+  const result = await babysitter(remote, client, engine).execute(makeConfig());
+  const pr = result.results[0];
+  assert.deepEqual(pr.failures.map(f => f.id), ['review_comment:11']);
+  assert.match(pr.failures[0].error, /triage gave conflicting actions for this comment/);
+  assert.equal(pr.counts.wontfix, 0, 'the first of the two actions is not acted on');
+  assert.equal(pr.counts.noted, 1);
+  assert.ok(!calls.replies.some(r => r.commentId === 11 && /wontfix|not a bug/i.test(r.body)), 'no wontfix reply');
+  const ledger = state.ledger().comments;
+  assert.equal(ledger['me/demo#7/review_comment:11'].attempts, 1);
+  assert.equal(remote.remote('rev-parse', 'refs/heads/feature'), remote.headSha, 'nothing pushed');
 });
 
 test('when every implement batch fails, an infrastructure batch stays pending while a genuine one is charged', async (t) => {
@@ -1093,6 +1292,128 @@ test('a push that errors without landing is charged on the next run, which then 
   assert.equal(engineCalls.implement, 1);
 });
 
+// The ledger a crash right after the push leaves behind: a push intent for the
+// pushed commit and no recorded outcome. Returns the pushed SHA.
+async function crashAfterPush(state, remote, client, engine, pulls) {
+  const sitter = babysitter(remote, client, engine);
+  let snapshot;
+  onPush(sitter, () => { snapshot = fs.readFileSync(state.ledgerFile, 'utf8'); });
+  await sitter.execute(makeConfig());
+  fs.writeFileSync(state.ledgerFile, snapshot);
+  const pushed = remote.remote('rev-parse', 'refs/heads/feature');
+  pulls[7] = pull(pushed);
+  return pushed;
+}
+
+test('a failed head lookup keeps a push intent, and the PR untouched, until a later run reconciles it', async (t) => {
+  const state = useTmpState(t);
+  const remote = setupRemote();
+  const pulls = { 7: pull(remote.headSha) };
+  const { client, calls } = stubClient({ pulls, reviewComments: [inlineAlice] });
+  const { engine, calls: engineCalls } = stubEngine({ actions: { 'review_comment:11': 'fix' }, implement: simpleFix });
+  const pushed = await crashAfterPush(state, remote, client, engine, pulls);
+  calls.replies.length = 0;
+
+  const getPullRequest = client.getPullRequest;
+  client.getPullRequest = async () => ({ success: false, error: 'HTTP 503', status: 503 });
+  const second = await babysitter(remote, client, engine).execute(makeConfig());
+  assert.equal(getBabysitExitCode(second), 1);
+  const [lookup] = second.results.filter(r => r.delivery);
+  assert.equal(lookup.success, false);
+  assert.match(lookup.error, /Get pull request #7: HTTP 503/);
+  let ledger = state.ledger();
+  assert.equal(ledger.pushIntents['me/demo#7'].expectedSha, pushed, 'intent kept for the next run');
+  assert.deepEqual(ledger.comments, {}, 'nothing recorded or charged');
+  assert.equal(engineCalls.implement, 1, 'not re-implemented while the intent is pending');
+  assert.equal(calls.replies.length, 0);
+  assert.equal(remote.remote('rev-parse', 'refs/heads/feature'), pushed, 'nothing pushed');
+
+  client.getPullRequest = getPullRequest;
+  const third = await babysitter(remote, client, engine).execute(makeConfig());
+  assert.equal(getBabysitExitCode(third), 0);
+  assert.equal(third.results[0].reconciled, true);
+  assert.equal(engineCalls.implement, 1);
+  assert.equal(calls.replies.length, 1);
+  ledger = state.ledger();
+  assert.equal(ledger.comments['me/demo#7/review_comment:11'].state, 'addressed');
+  assert.deepEqual(ledger.pushIntents, {});
+});
+
+test('a reply that throws while reconciling a push is reported, then delivered by the retry pass', async (t) => {
+  const state = useTmpState(t);
+  const remote = setupRemote();
+  const pulls = { 7: pull(remote.headSha) };
+  const { client, calls } = stubClient({ pulls, reviewComments: [inlineAlice] });
+  const { engine, calls: engineCalls } = stubEngine({ actions: { 'review_comment:11': 'fix' }, implement: simpleFix });
+  const pushed = await crashAfterPush(state, remote, client, engine, pulls);
+  calls.replies.length = 0;
+
+  const reply = client.replyToReviewComment;
+  client.replyToReviewComment = async () => { throw new Error('socket hang up'); };
+  const second = await babysitter(remote, client, engine).execute(makeConfig());
+  assert.equal(getBabysitExitCode(second), 1);
+  // The reconcile pass reports the throw; the retry pass of the same run
+  // tries the queued reply once more and charges that attempt
+  const [reconcile, retry] = second.results.filter(r => r.delivery);
+  assert.equal(reconcile.success, false);
+  assert.equal(reconcile.error, 'socket hang up');
+  assert.equal(retry.success, false);
+  let ledger = state.ledger();
+  assert.deepEqual(ledger.pushIntents, {}, 'the outcomes were recorded before the reply');
+  assert.equal(ledger.comments['me/demo#7/review_comment:11'].state, 'addressed');
+  assert.equal(ledger.comments['me/demo#7/review_comment:11'].replyPending, true, 'reply still owed');
+  const [delivery] = Object.values(ledger.deliveries);
+  assert.equal(delivery.attempts, 1);
+  assert.equal(delivery.error, 'socket hang up');
+  assert.equal(engineCalls.implement, 1);
+
+  client.replyToReviewComment = reply;
+  const third = await babysitter(remote, client, engine).execute(makeConfig());
+  assert.equal(getBabysitExitCode(third), 0);
+  assert.equal(engineCalls.implement, 1, 'never re-implemented');
+  assert.equal(calls.replies.length, 1);
+  assert.ok(calls.replies[0].body.includes(`Fixed in ${pushed.slice(0, 12)}`));
+  ledger = state.ledger();
+  assert.equal(ledger.comments['me/demo#7/review_comment:11'].state, 'addressed');
+  assert.deepEqual(ledger.deliveries, {});
+});
+
+test('a retried reply that throws is charged one delivery attempt and stays pending', async (t) => {
+  const state = useTmpState(t);
+  const remote = setupRemote();
+  const pulls = { 7: pull(remote.headSha) };
+  // The first run's reply throws, leaving a pending delivery
+  const { client, calls } = stubClient({ pulls, reviewComments: [inlineAlice], throwReplies: true });
+  const { engine, calls: engineCalls } = stubEngine({ actions: { 'review_comment:11': 'fix' }, implement: simpleFix });
+  await babysitter(remote, client, engine).execute(makeConfig());
+  pulls[7] = pull(remote.remote('rev-parse', 'refs/heads/feature'));
+  const [pending] = Object.values(state.ledger().deliveries);
+  assert.equal(pending.attempts, 0);
+
+  const reply = client.replyToReviewComment;
+  client.replyToReviewComment = async () => { throw new Error('socket hang up'); };
+  const second = await babysitter(remote, client, engine).execute(makeConfig());
+  assert.equal(getBabysitExitCode(second), 1);
+  const [retry] = second.results.filter(r => r.delivery);
+  assert.equal(retry.success, false);
+  assert.equal(retry.counts.failed, 1);
+  let ledger = state.ledger();
+  const [delivery] = Object.values(ledger.deliveries);
+  assert.equal(delivery.attempts, 1);
+  assert.equal(delivery.error, 'socket hang up');
+  assert.equal(ledger.comments['me/demo#7/review_comment:11'].state, 'addressed', 'the fix outcome is settled');
+  assert.equal(ledger.comments['me/demo#7/review_comment:11'].replyPending, true);
+
+  client.replyToReviewComment = reply;
+  const third = await babysitter(remote, client, engine).execute(makeConfig());
+  assert.equal(getBabysitExitCode(third), 0);
+  assert.equal(engineCalls.implement, 1);
+  assert.equal(calls.replies.length, 1);
+  ledger = state.ledger();
+  assert.deepEqual(ledger.deliveries, {});
+  assert.equal(ledger.comments['me/demo#7/review_comment:11'].replyPending, undefined);
+});
+
 test('bots are asked to re-review once per pushed head', async (t) => {
   useTmpState(t);
   const remote = setupRemote();
@@ -1171,4 +1492,29 @@ test('a held run lock skips the scan without touching GitHub', async (t) => {
   assert.equal(calls.auth, 0);
   assert.equal(getBabysitExitCode(result), 0);
   assert.equal(fs.existsSync(state.lockFile), true, 'foreign lock must be left in place');
+});
+
+test('a timed-out test gate logs the output tail, as a failed one does', async (t) => {
+  const { default: logger } = await import('../src/utils/logger.js');
+  const warn = t.mock.method(logger, 'warn', () => {});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-babysit-gate-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const output = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\n');
+  const ctx = { settings: { testTimeoutMinutes: 1 } };
+  const repoCfg = { owner: 'me', repo: 'demo', testCommand: 'npm test' };
+
+  const timedOut = new Babysitter({ runCommand: async () => ({ code: null, timedOut: true, output }) });
+  const result = await timedOut.runTestGate(ctx, repoCfg, dir);
+  assert.deepEqual(result, { ok: false, error: 'tests timed out after 1 minutes (npm test)' });
+  assert.equal(warn.mock.callCount(), 1);
+  const [message, meta] = warn.mock.calls[0].arguments;
+  assert.equal(message, 'Babysit test gate timed out');
+  assert.equal(meta.command, 'npm test');
+  assert.equal(meta.output.split('\n')[0], 'line 16');
+  assert.ok(meta.output.endsWith('line 30'));
+
+  const failed = new Babysitter({ runCommand: async () => ({ code: 1, timedOut: false, output }) });
+  assert.deepEqual(await failed.runTestGate(ctx, repoCfg, dir), { ok: false, error: 'tests failed (npm test)' });
+  assert.equal(warn.mock.calls[1].arguments[0], 'Babysit test gate failed');
+  assert.equal(warn.mock.calls[1].arguments[1].output, meta.output);
 });

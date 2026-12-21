@@ -94,9 +94,11 @@ test('partial run that hits the limit counts as successful only', async () => {
 
   const results = await handler.processRepositories([repoConfig('partial')], {}, false, {});
 
+  // Only the two issues left under the target of 3 are attempted
   assert.equal(calls.length, 2);
+  assert.equal(results[0].count, 2);
   assert.equal(results[0].successful, 2);
-  assert.equal(results[0].skippedCount, 1);
+  assert.equal(results[0].skippedCount, 0);
   assert.equal(results[0].skipped, false);
   assert.deepEqual(summarize(results), { successful: 1, skipped: 0, failed: 0 });
 });
@@ -109,10 +111,22 @@ test('dry run previews only the issues the daily limit still allows', async () =
 
   assert.equal(calls.length, 0);
   assert.equal(results[0].successful, 2);
-  assert.equal(results[0].skippedCount, 1);
-  assert.equal(results[0].details[2].reason, 'limit_reached');
+  assert.equal(results[0].skippedCount, 0);
+  assert.equal(results[0].details.length, 2);
   // Nothing recorded: the real run still has the same headroom
   assert.equal(state.getCounts('me', 'dry-partial').daily, 1);
+});
+
+test('createMultipleIssues stops dry-run previews at the remaining headroom', async () => {
+  state.recordAction('me', 'dry-direct');
+  const { handler, calls } = createHandler();
+
+  const results = await handler.createMultipleIssues(repoConfig('dry-direct'), {}, 5, true, {});
+
+  assert.equal(calls.length, 0);
+  assert.equal(results.length, 3);
+  assert.equal(results.filter(r => r.dryRun).length, 2);
+  assert.equal(results[2].reason, 'limit_reached');
 });
 
 test('dry run stops previews at the hourly limit like a real run', async () => {
@@ -168,6 +182,63 @@ test('run where a later issue fails after earlier ones succeed is reported as fa
   assert.equal(getRunExitCode({ success: true, summary: summarize(results) }), 1);
 });
 
+for (const failAt of [1, 2]) {
+  test(`multi-issue run recovers after API failure on issue ${failAt} without repeating counted issues`, async () => {
+    const recoveringRepo = repoConfig(`batch-recovery-${failAt}`);
+    const healthyRepo = repoConfig(`batch-healthy-${failAt}`);
+    const { handler, calls } = createHandler();
+    const create = handler.client.octokit.rest.issues.create;
+    let attempts = 0;
+    handler.client.octokit.rest.issues.create = async (params) => {
+      attempts++;
+      if (attempts === failAt) {
+        calls.push(params);
+        throw new Error('temporary issue service failure');
+      }
+      return create(params);
+    };
+
+    const first = await handler.processRepositories([recoveringRepo, healthyRepo], {}, false, {});
+
+    assert.deepEqual(calls.map(call => call.repo), [
+      ...Array(failAt).fill(recoveringRepo.repo),
+      ...Array(3).fill(healthyRepo.repo)
+    ]);
+    assert.equal(first[0].successful, failAt - 1);
+    assert.equal(first[0].failed, 1);
+    assert.equal(first[0].details.length, failAt);
+    assert.equal(first[1].successful, 3);
+    assert.deepEqual(describeFailures(first), [`me/${recoveringRepo.repo}: temporary issue service failure`]);
+    assert.equal(getRunExitCode({ success: true, summary: summarize(first) }), 1);
+
+    // Reload from disk as the next CLI process would: failed API calls must not
+    // consume quota, and issues created before the failure must stay counted.
+    state.state = state.load();
+    assert.equal(state.getCounts('me', recoveringRepo.repo).daily, failAt - 1);
+    assert.equal(state.getRepoState('me', recoveringRepo.repo).totals.issues, failAt - 1);
+    assert.equal(state.getCounts('me', healthyRepo.repo).daily, 3);
+    const beforeRecovery = calls.length;
+
+    const second = await handler.processRepositories([recoveringRepo, healthyRepo], {}, false, {});
+    const byRepo = Object.fromEntries(second.map(result => [result.repo, result]));
+    assert.equal(byRepo[recoveringRepo.repo].successful, 4 - failAt);
+    assert.equal(byRepo[recoveringRepo.repo].failed, 0);
+    assert.equal(byRepo[healthyRepo.repo].reason, 'limit_reached');
+    assert.deepEqual(calls.slice(beforeRecovery).map(call => call.repo), Array(4 - failAt).fill(recoveringRepo.repo));
+    assert.equal(getRunExitCode({ success: true, summary: summarize(second) }), 0);
+
+    state.state = state.load();
+    for (const repo of [recoveringRepo, healthyRepo]) {
+      assert.equal(state.getCounts('me', repo.repo).daily, 3);
+      assert.equal(state.getRepoState('me', repo.repo).totals.issues, 3);
+    }
+
+    const third = await handler.processRepositories([recoveringRepo, healthyRepo], {}, false, {});
+    assert.ok(third.every(result => result.skipped && result.reason === 'limit_reached'));
+    assert.equal(calls.length, beforeRecovery + 4 - failAt);
+  });
+}
+
 test('generateIssueContent renders date and time in the configured timezone', () => {
   const { handler } = createHandler();
   const now = new Date('2026-10-14T23:30:05Z');
@@ -196,12 +267,45 @@ test('createDailyIssue fills ${repo} in the issue title and body', async () => {
   assert.equal(calls[0].body, 'Repo: shop, shop');
 });
 
+test('createDailyIssue fills ${owner} in the issue title and body', async () => {
+  const { handler, calls } = createHandler();
+
+  await handler.createDailyIssue({ ...repoConfig('owned'), owner: 'acme-org' }, { title: '${owner}/${repo} update', body: 'Owner: ${owner}, ${owner}' }, false, null, {});
+
+  assert.equal(calls[0].title, 'acme-org/owned update');
+  assert.equal(calls[0].body, 'Owner: acme-org, acme-org');
+});
+
+test('generateIssueContent leaves ${owner} as written when no owner is given', () => {
+  const { handler } = createHandler();
+
+  const content = handler.generateIssueContent({ title: '${owner}/${repo}', body: 'x' }, 'UTC', new Date(), 'demo');
+
+  assert.equal(content.title, '${owner}/demo');
+});
+
 test('generateIssueContent leaves ${repo} as written when no repository is given', () => {
   const { handler } = createHandler();
 
   const content = handler.generateIssueContent({ title: '${repo}', body: 'x' }, 'UTC', new Date());
 
   assert.equal(content.title, '${repo}');
+});
+
+test('generateIssueContent caps a rendered title and body at GitHub\'s issue limits', () => {
+  const { handler } = createHandler();
+
+  const content = handler.generateIssueContent(
+    { title: `${'Long title '.repeat(30)}\${date}`, body: 'x'.repeat(70000) },
+    'UTC',
+    new Date('2026-10-15T00:00:00Z')
+  );
+
+  assert.equal(content.title.length <= 256, true);
+  assert.ok(content.title.startsWith('Long title Long title'));
+  assert.ok(content.title.endsWith('...'));
+  assert.ok(content.body.length <= 65536);
+  assert.match(content.body, /truncated to fit GitHub's issue size limit\)$/);
 });
 
 test('createDailyIssue counts an issue in the day it is dated, not the day the API call returns', async () => {
@@ -295,11 +399,140 @@ test('time variations without a daily range create issueCount issues, matching t
   assert.equal(handler.checkLimits(fixedRepo('rand-no-daily'), config).limits.dailyMax, 3);
 });
 
+test('an issueCount range caps each day at one rolled target, not at its max', async () => {
+  const { handler, calls } = createHandler();
+  const config = { randomization: { enabled: true, issueCount: { min: 2, max: 5 } } };
+  const repo = fixedRepo('rand-rolled');
+  // Today's target was rolled as 2; later runs that day must stop there
+  const day = state.getPeriodKeys('UTC', new Date()).daily;
+  state.getRepoState('me', 'rand-rolled').dailyTarget = { day, min: 2, max: 5, value: 2 };
+
+  await handler.processRepositories([repo], {}, false, config);
+  await handler.processRepositories([repo], {}, false, config);
+  await handler.processRepositories([repo], {}, false, config);
+
+  assert.equal(calls.length, 2);
+  const { allowed, limits } = handler.checkLimits(repo, config);
+  assert.equal(allowed, false);
+  assert.equal(limits.dailyMax, 2);
+});
+
+test('one run creates every issue today\'s rolled target allows, not a second lower roll', async () => {
+  const config = { randomization: { enabled: true, issueCount: { min: 2, max: 5 } } };
+  const day = state.getPeriodKeys('UTC', new Date()).daily;
+  // A per-run count rolled from the same range used to stop the run below the
+  // day's target, so a once-a-day schedule fell short on most days
+  for (let i = 0; i < 10; i++) {
+    const { handler, calls } = createHandler();
+    const name = `rand-one-run-${i}`;
+    state.getRepoState('me', name).dailyTarget = { day, min: 2, max: 5, value: 5 };
+
+    const results = await handler.processRepositories([fixedRepo(name)], {}, false, config);
+
+    assert.equal(calls.length, 5);
+    assert.equal(results[0].successful, 5);
+    assert.equal(results[0].skippedCount, 0);
+    assert.equal(handler.checkLimits(fixedRepo(name), config).allowed, false);
+  }
+});
+
+test('an hourly cap limits how many issues one run creates without a skipped attempt', async () => {
+  const { handler, calls } = createHandler();
+  const config = {
+    randomization: {
+      enabled: true,
+      issueCount: { min: 6, max: 6 },
+      timeVariations: { enabled: true, hourly: { min: 2, max: 2 }, daily: { min: 6, max: 6 } }
+    }
+  };
+
+  const results = await handler.processRepositories([fixedRepo('rand-hourly-run')], {}, false, config);
+
+  assert.equal(calls.length, 2);
+  assert.equal(results[0].count, 2);
+  assert.equal(results[0].successful, 2);
+  assert.equal(results[0].skippedCount, 0);
+});
+
+test('an issueCount range rolls a target within the range and keeps it for the day', () => {
+  const { handler } = createHandler();
+  const config = { randomization: { enabled: true, issueCount: { min: 3, max: 9 } } };
+  const repo = fixedRepo('rand-stable');
+
+  const first = handler.checkLimits(repo, config).limits.dailyMax;
+  assert.ok(Number.isInteger(first) && first >= 3 && first <= 9, `rolled ${first}`);
+  for (let i = 0; i < 10; i++) {
+    assert.equal(handler.checkLimits(repo, config).limits.dailyMax, first);
+  }
+  assert.equal(state.getRepoState('me', 'rand-stable').dailyTarget.value, first);
+});
+
+test('a timeVariations.daily range rolls the daily cap for the next day anew', () => {
+  const { handler } = createHandler();
+  const config = {
+    randomization: {
+      enabled: true,
+      issueCount: { min: 1, max: 1 },
+      timeVariations: { enabled: true, daily: { min: 4, max: 8 } }
+    }
+  };
+  const repo = fixedRepo('rand-next-day');
+  const today = new Date('2026-11-10T12:00:00Z');
+  const tomorrow = new Date('2026-11-11T12:00:00Z');
+
+  const target = handler.checkLimits(repo, config, null, today).limits.dailyMax;
+  assert.ok(target >= 4 && target <= 8);
+  handler.checkLimits(repo, config, null, tomorrow);
+  assert.equal(state.getRepoState('me', 'rand-next-day').dailyTarget.day, '2026-11-11');
+});
+
 test('disabled randomization keeps the repository dailyTarget as the daily cap', () => {
   const { handler } = createHandler();
   const config = { randomization: { enabled: false, issueCount: { min: 5, max: 5 } } };
 
   assert.equal(handler.checkLimits(fixedRepo('rand-off'), config).limits.dailyMax, 1);
+});
+
+test('disabled randomization does not apply timeVariations hourly or weekly caps', async () => {
+  const { handler, calls } = createHandler();
+  const config = {
+    randomization: {
+      enabled: false,
+      timeVariations: { enabled: true, hourly: { min: 1, max: 1 }, weekly: { min: 1, max: 1 } }
+    }
+  };
+
+  const results = await handler.processRepositories([repoConfig('rand-off-caps')], {}, false, config);
+
+  // The repository dailyTarget of 3 is the only limit
+  assert.equal(calls.length, 3);
+  assert.equal(results[0].successful, 3);
+  const { limits } = handler.checkLimits(repoConfig('rand-off-caps'), config);
+  assert.deepEqual(limits, { hourlyMax: Infinity, dailyMax: 3, weeklyMax: Infinity });
+});
+
+test('disabled randomization ignores an unvalidated timeVariations cap that would block every issue', () => {
+  const { handler } = createHandler();
+  // Validation skips timeVariations while randomization is disabled, so a zero
+  // max reaches checkLimits; it must not hold the repository at zero issues
+  const config = {
+    randomization: { enabled: false, timeVariations: { enabled: true, hourly: { min: 0, max: 0 } } }
+  };
+
+  assert.equal(handler.checkLimits(fixedRepo('rand-off-zero'), config).allowed, true);
+});
+
+test('enabled randomization with time variations off applies no hourly or weekly cap', () => {
+  const { handler } = createHandler();
+  const config = {
+    randomization: {
+      enabled: true,
+      issueCount: { min: 2, max: 2 },
+      timeVariations: { enabled: false, hourly: { min: 1, max: 1 }, weekly: { min: 1, max: 1 } }
+    }
+  };
+
+  assert.deepEqual(handler.checkLimits(fixedRepo('rand-tv-off'), config).limits, { hourlyMax: Infinity, dailyMax: 2, weeklyMax: Infinity });
 });
 
 test('an unwritable state file fails the run before any issue is created', async (t) => {
@@ -315,6 +548,57 @@ test('an unwritable state file fails the run before any issue is created', async
   assert.equal(getRunExitCode({ success: true, summary: summarize(results) }), 1);
 });
 
+for (const target of [1, 3]) {
+  test(`a post-creation state save failure stops a ${target}-issue batch and allows recovery`, async (t) => {
+    const repo = `save-after-create-${target}`;
+    const config = { ...repoConfig(repo), dailyTarget: { min: target, max: target } };
+    const { handler, calls } = createHandler();
+    const delays = [];
+    handler.delay = async (ms) => { delays.push(ms); };
+    state.getCounts('me', repo);
+    const before = structuredClone(state.getRepoState('me', repo));
+    const renameSync = fs.renameSync;
+    let saves = 0;
+    const rename = t.mock.method(fs, 'renameSync', (...args) => {
+      saves++;
+      // The preflight succeeds; the count cannot be persisted after creation.
+      if (saves === 2) throw new Error('disk full after issue creation');
+      return renameSync(...args);
+    });
+
+    const failed = await handler.processRepositories([config], {}, false, {});
+    rename.mock.restore();
+
+    assert.equal(saves, 2);
+    assert.equal(calls.length, 1, 'the issue already exists, but no further issues should be attempted');
+    assert.deepEqual(delays, [], 'a failed batch must not wait before stopping');
+    assert.equal(failed[0].success, false);
+    assert.equal(Boolean(failed[0].skipped), false);
+    assert.match(describeFailures(failed)[0], /Could not save state to .*: disk full after issue creation/);
+    assert.equal(getRunExitCode({ success: true, summary: summarize(failed) }), 1);
+    assert.deepEqual(state.getRepoState('me', repo), before, 'the unsaved count is rolled back in memory');
+    const persisted = () => JSON.parse(fs.readFileSync(process.env.SDG_STATE_FILE, 'utf8')).repositories[`me/${repo}`];
+    assert.deepEqual(persisted(), before, 'the preflight file survives the failed atomic replacement');
+    assert.equal(fs.existsSync(`${process.env.SDG_STATE_FILE}.${process.pid}.tmp`), false);
+
+    // Saving another repository must not accidentally persist the failed count.
+    state.recordAction('me', `${repo}-other`);
+    assert.deepEqual(persisted(), before);
+
+    const recovered = await handler.processRepositories([config], {}, false, {});
+    assert.equal(recovered[0].success, true);
+    assert.equal(getRunExitCode({ success: true, summary: summarize(recovered) }), 0);
+    assert.equal(calls.length, target + 1);
+    assert.equal(state.getCounts('me', repo).daily, target);
+    assert.equal(persisted().counters.daily.count, target);
+    assert.equal(persisted().totals.issues, target);
+
+    const capped = await handler.processRepositories([config], {}, false, {});
+    assert.equal(capped[0].reason, 'limit_reached');
+    assert.equal(calls.length, target + 1);
+  });
+}
+
 test('a simple issue-mode dry run previews the rendered title and labels', async () => {
   const { handler, calls } = createHandler();
   const now = new Date('2026-03-10T08:00:00Z');
@@ -326,6 +610,19 @@ test('a simple issue-mode dry run previews the rendered title and labels', async
   assert.equal(result.dryRun, true);
   assert.deepEqual(result.preview, { title: 'preview log 2026-03-10', labels: ['daily', 'bot'] });
   assert.equal(calls.length, 0);
+});
+
+test('simple issue mode sends each repository label once, keeping the first spelling', async () => {
+  const { handler, calls } = createHandler();
+  const repo = { ...repoConfig('dup-labels'), labels: ['automated', 'Bug', 'automated', 'bug', 'docs'] };
+
+  const preview = await handler.createDailyIssue(repo, {}, true);
+  assert.deepEqual(preview.preview.labels, ['automated', 'Bug', 'docs']);
+
+  const result = await handler.createDailyIssue(repo, {}, false);
+  assert.equal(result.success, true);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].labels, ['automated', 'Bug', 'docs']);
 });
 
 test('a simple issue-mode dry run previews the default labels when none are configured', async () => {
