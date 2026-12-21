@@ -250,6 +250,23 @@ test('resolveConflicts keeps tests added on both sides of a test file, ours befo
   assert.equal(fs.readFileSync(path.join(dir, 'app.txt'), 'utf8'), numbered({ 2: 'master 2' }));
 });
 
+// Jest's default layout: a source file outside __tests__ would keep only the
+// newer side (master's), dropping the test the feature branch added
+test('resolveConflicts keeps tests added on both sides of a nested __tests__ file', async (t) => {
+  const file = 'src/components/__tests__/button.js';
+  const dir = await conflictedRepo(t, {
+    base: { [file]: testFile('base') },
+    master: [[{ [file]: testFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ [file]: testFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), testFile('base', 'feature', 'master'));
+});
+
 test('resolveConflicts escalates a test hunk where a side modified existing lines', async (t) => {
   const dir = await conflictedRepo(t, {
     base: { 'app.test.js': testFile('base') },
