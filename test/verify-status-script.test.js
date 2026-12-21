@@ -17,10 +17,11 @@ function makeAppDir() {
   return dir;
 }
 
-function run(appDir, env = {}, cwd = undefined) {
+function run(appDir, env = {}, { cwd } = {}) {
   const baseEnv = { ...process.env };
   delete baseEnv.CONFIG_PATH;
   delete baseEnv.SDG_ISSUE_STATE_FILE;
+  delete baseEnv.SDG_STATE_FILE;
   delete baseEnv.SDG_HEARTBEAT_FILE;
   return execFileSync('bash', [path.join(appDir, 'scripts/verify-status.sh')], {
     encoding: 'utf8',
@@ -86,6 +87,19 @@ test('verify-status honors CONFIG_PATH and SDG_ISSUE_STATE_FILE', (t) => {
   assert.match(output, /Last reset: 2026-10-30T16:00:00\.000Z/);
 });
 
+test('verify-status reports never for an issue state that has not reset yet', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  // The initial state advanced issue mode saves before its first daily reset
+  fs.writeFileSync(path.join(appDir, 'data/issue-state.json'),
+    JSON.stringify({ lastDailyReset: null, repositories: {} }, null, 2));
+
+  const output = run(appDir);
+
+  assert.match(output, /Last reset: never/);
+  assert.doesNotMatch(output, /Last reset: null/);
+});
+
 test('verify-status names the paths it looked at when files are missing', (t) => {
   const appDir = makeAppDir();
   t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
@@ -96,8 +110,46 @@ test('verify-status names the paths it looked at when files are missing', (t) =>
 
   assert.match(output, new RegExp(`No logs found in ${appDir}/logs`));
   assert.match(output, new RegExp(`Config file not found: ${appDir}/config/config\\.yaml`));
-  assert.match(output, new RegExp(`State file not found: ${appDir}/data/issue-state\\.json`));
+  assert.match(output, new RegExp(`State file not found: ${appDir}/data/state\\.json or ${appDir}/data/issue-state\\.json`));
   assert.match(output, new RegExp(`No scheduler heartbeat at ${appDir}/data/scheduler-heartbeat\\.json`));
+});
+
+test('verify-status reports the counter state of commit and simple issue mode', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  // Written by state.js with two-space indentation; no issue-state.json exists
+  fs.writeFileSync(path.join(appDir, 'data/state.json'), JSON.stringify({
+    repositories: {
+      'me/older': { lastCommitDate: '2026-11-02', totalCommits: 3 },
+      'me/newer': { lastCommitDate: '2026-11-05', totalCommits: 1 },
+      'me/issues-only': { lastCommitDate: null, totalCommits: 0 }
+    },
+    meta: { version: 2 }
+  }, null, 2));
+
+  const output = run(appDir);
+
+  assert.match(output, new RegExp(`Counter state: ${appDir}/data/state\\.json`));
+  assert.match(output, /Last commit: 2026-11-05/);
+  assert.doesNotMatch(output, /State file not found/);
+  assert.doesNotMatch(output, /Issue state:/);
+});
+
+test('verify-status honors SDG_STATE_FILE and reports a state without commits', (t) => {
+  const appDir = makeAppDir();
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-verify-state-'));
+  t.after(() => {
+    fs.rmSync(appDir, { recursive: true, force: true });
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+  });
+  const stateFile = path.join(elsewhere, 'counters.json');
+  fs.writeFileSync(stateFile, JSON.stringify({ repositories: {}, meta: { version: 2 } }, null, 2));
+
+  const output = run(appDir, { SDG_STATE_FILE: stateFile });
+
+  assert.match(output, new RegExp(`Counter state: ${stateFile}`));
+  assert.match(output, /Last commit: none recorded/);
+  assert.doesNotMatch(output, /State file not found/);
 });
 
 test('verify-status shows the last scheduler tick and the heartbeat age', (t) => {
@@ -142,7 +194,7 @@ test('verify-status resolves a relative SDG_HEARTBEAT_FILE against the app tree'
   fs.mkdirSync(path.join(appDir, 'run'));
   fs.writeFileSync(path.join(appDir, 'run/heartbeat.json'), JSON.stringify({ lastTickAt: '2026-11-04T02:00:00.000Z', pid: 1 }));
 
-  const output = run(appDir, { SDG_HEARTBEAT_FILE: 'run/heartbeat.json' }, elsewhere);
+  const output = run(appDir, { SDG_HEARTBEAT_FILE: 'run/heartbeat.json' }, { cwd: elsewhere });
 
   assert.match(output, /Last tick: 2026-11-04T02:00:00\.000Z/);
   assert.doesNotMatch(output, /No scheduler heartbeat/);
@@ -197,4 +249,180 @@ test('verify-status keeps the default heartbeat for a blank SDG_HEARTBEAT_FILE, 
 
   assert.match(output, /Last tick: 2026-11-04T02:00:00\.000Z/);
   assert.doesNotMatch(output, /No scheduler heartbeat/);
+});
+
+test('verify-status anchors relative state file overrides to the app root, not the working directory', (t) => {
+  const appDir = makeAppDir();
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-verify-cwd-'));
+  t.after(() => {
+    fs.rmSync(appDir, { recursive: true, force: true });
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+  });
+  fs.mkdirSync(path.join(appDir, 'data/custom'));
+  fs.writeFileSync(path.join(appDir, 'data/custom/counters.json'), JSON.stringify({
+    repositories: { 'me/repo': { lastCommitDate: '2026-11-07', totalCommits: 1 } }
+  }, null, 2));
+  fs.writeFileSync(path.join(appDir, 'data/custom/issues.json'),
+    JSON.stringify({ lastDailyReset: '2026-11-07T00:00:00.000Z' }, null, 2));
+
+  // Run from an unrelated directory, as an operator or cron job would
+  const output = run(appDir, {
+    SDG_STATE_FILE: 'data/custom/counters.json',
+    SDG_ISSUE_STATE_FILE: './data/custom/issues.json'
+  }, { cwd: elsewhere });
+
+  assert.match(output, new RegExp(`Counter state: ${appDir}/data/custom/counters\\.json`));
+  assert.match(output, /Last commit: 2026-11-07/);
+  assert.match(output, new RegExp(`Issue state: ${appDir}/data/custom/issues\\.json`));
+  assert.match(output, /Last reset: 2026-11-07T00:00:00\.000Z/);
+  assert.doesNotMatch(output, /State file not found/);
+});
+
+test('verify-status ignores whitespace around state file overrides and keeps the default for a blank one', (t) => {
+  const appDir = makeAppDir();
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-verify-ws-'));
+  t.after(() => {
+    fs.rmSync(appDir, { recursive: true, force: true });
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+  });
+  const stateFile = path.join(elsewhere, 'counters.json');
+  fs.writeFileSync(stateFile, JSON.stringify({ repositories: {} }, null, 2));
+  fs.writeFileSync(path.join(appDir, 'data/issue-state.json'),
+    JSON.stringify({ lastDailyReset: '2026-11-08T00:00:00.000Z' }, null, 2));
+
+  const output = run(appDir, { SDG_STATE_FILE: `  ${stateFile}\t`, SDG_ISSUE_STATE_FILE: '   ' });
+
+  assert.match(output, new RegExp(`Counter state: ${stateFile}$`, 'm'));
+  assert.match(output, new RegExp(`Issue state: ${appDir}/data/issue-state\\.json$`, 'm'));
+  assert.match(output, /Last reset: 2026-11-08T00:00:00\.000Z/);
+});
+
+// The service loads CONFIG_PATH, SDG_ISSUE_STATE_FILE and SDG_HEARTBEAT_FILE
+// from .env through dotenv; verify-status is run by hand without it, so it must
+// read the same file or it reports moved files as missing
+test('verify-status reads moved paths from the app .env as the service does', (t) => {
+  const appDir = makeAppDir();
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-verify-env-'));
+  t.after(() => {
+    fs.rmSync(appDir, { recursive: true, force: true });
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+  });
+
+  fs.writeFileSync(path.join(elsewhere, 'custom.yaml'), 'schedule:\n  cron: "7 3 * * *"\n');
+  fs.writeFileSync(path.join(elsewhere, 'state.json'),
+    JSON.stringify({ lastDailyReset: '2026-11-02T16:00:00.000Z' }, null, 2));
+  fs.writeFileSync(path.join(elsewhere, 'hb.json'), JSON.stringify({ lastTickAt: '2026-11-04T03:00:00.000Z', pid: 1 }));
+  fs.writeFileSync(path.join(appDir, '.env'), [
+    'GITHUB_TOKEN=ghp_x',
+    '# CONFIG_PATH=/nowhere.yaml',
+    `CONFIG_PATH="${elsewhere}/custom.yaml"`,
+    `export SDG_ISSUE_STATE_FILE='${elsewhere}/state.json'`,
+    `SDG_HEARTBEAT_FILE = ${elsewhere}/hb.json   # off the data volume\r`,
+    ''
+  ].join('\n'));
+
+  const output = run(appDir);
+
+  assert.match(output, /cron: "7 3 \* \* \*"/);
+  assert.match(output, /Last reset: 2026-11-02T16:00:00\.000Z/);
+  assert.match(output, /Last tick: 2026-11-04T03:00:00\.000Z/);
+});
+
+test('verify-status prefers the environment over the app .env', (t) => {
+  const appDir = makeAppDir();
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-verify-envwin-'));
+  t.after(() => {
+    fs.rmSync(appDir, { recursive: true, force: true });
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+  });
+
+  const configFile = path.join(elsewhere, 'env.yaml');
+  fs.writeFileSync(configFile, 'schedule:\n  cron: "9 9 * * *"\n');
+  fs.writeFileSync(path.join(appDir, '.env'), 'CONFIG_PATH=/nowhere/config.yaml\n');
+
+  const output = run(appDir, { CONFIG_PATH: configFile });
+
+  assert.match(output, /cron: "9 9 \* \* \*"/);
+  assert.doesNotMatch(output, /nowhere/);
+});
+
+// .env.example ships CONFIG_PATH=./config/config.yaml; run from any other
+// directory, a cwd-relative lookup reported the config as missing
+test('verify-status resolves relative paths against the app directory, not the caller cwd', (t) => {
+  const appDir = makeAppDir();
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-verify-cwd-'));
+  t.after(() => {
+    fs.rmSync(appDir, { recursive: true, force: true });
+    fs.rmSync(cwd, { recursive: true, force: true });
+  });
+
+  fs.mkdirSync(path.join(appDir, 'custom'));
+  fs.writeFileSync(path.join(appDir, 'config/config.yaml'), 'schedule:\n  cron: "1 2 * * *"\n');
+  fs.writeFileSync(path.join(appDir, 'custom/state.json'),
+    JSON.stringify({ lastDailyReset: '2026-11-03T16:00:00.000Z' }, null, 2));
+  fs.writeFileSync(path.join(appDir, 'custom/hb.json'), JSON.stringify({ lastTickAt: '2026-11-04T04:00:00.000Z', pid: 1 }));
+  fs.writeFileSync(path.join(appDir, '.env'), 'CONFIG_PATH=./config/config.yaml\nSDG_HEARTBEAT_FILE=custom/hb.json\n');
+
+  const output = run(appDir, { SDG_ISSUE_STATE_FILE: 'custom/state.json' }, { cwd });
+
+  assert.match(output, /cron: "1 2 \* \* \*"/);
+  assert.match(output, /Last reset: 2026-11-03T16:00:00\.000Z/);
+  assert.match(output, /Last tick: 2026-11-04T04:00:00\.000Z/);
+});
+
+// The scheduler runs the cron in schedule.timezone || general.timezone || UTC;
+// general comes first in the file, so the first timezone: is the wrong one
+test('verify-status reports the timezone the cron fires in, not the first one in the file', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(appDir, 'config/config.yaml'), [
+    'general:',
+    '  timezone: "UTC"',
+    'schedule:',
+    '  enabled: true',
+    '  # timezone: "Europe/Berlin"',
+    '  cron: "0 9 * * *"',
+    '  timezone: "Asia/Manila"',
+    ''
+  ].join('\n'));
+
+  const output = run(appDir);
+
+  assert.match(output, /Cron Schedule: +cron: "0 9 \* \* \*"/);
+  assert.match(output, /Timezone: +timezone: "Asia\/Manila"/);
+  assert.doesNotMatch(output, /timezone: "UTC"/);
+  assert.doesNotMatch(output, /Europe\/Berlin/);
+});
+
+test('verify-status ignores cron and timezone keys outside their sections', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(appDir, 'config/config.yaml'), [
+    'babysit:',
+    '  cron: "1 1 * * *"',
+    '  timezone: "America/New_York"',
+    'general:',
+    '  timezone: "Asia/Tokyo"',
+    'schedule:',
+    '  cron: "*/30 * * * *"',
+    ''
+  ].join('\n'));
+
+  const output = run(appDir);
+
+  assert.match(output, /Cron Schedule: +cron: "\*\/30 \* \* \* \*"/);
+  // No schedule.timezone: the scheduler falls back to general.timezone
+  assert.match(output, /Timezone: +timezone: "Asia\/Tokyo"/);
+  assert.doesNotMatch(output, /1 1 \* \* \*|America\/New_York/);
+});
+
+test('verify-status says when cron and timezone are not set', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(appDir, 'config/config.yaml'), 'repositories: []\n');
+
+  const output = run(appDir);
+
+  assert.match(output, /Cron Schedule: +not set/);
+  assert.match(output, /Timezone: +not set \(UTC\)/);
 });

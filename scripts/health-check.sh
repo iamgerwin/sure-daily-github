@@ -60,6 +60,11 @@ set_heartbeat_file() {
   esac
 }
 set_heartbeat_file "${SDG_HEARTBEAT_FILE:-}"
+# The hang check limit is read the same way: set only in .env, it would
+# otherwise leave the check silently off when cron runs this script
+if [ -z "${HEARTBEAT_MAX_AGE_MINUTES+set}" ]; then
+  HEARTBEAT_MAX_AGE_MINUTES="$(dotenv_value HEARTBEAT_MAX_AGE_MINUTES)"
+fi
 HEARTBEAT_MAX_AGE_MINUTES="${HEARTBEAT_MAX_AGE_MINUTES:-0}"
 # Touched on every hang restart; a heartbeat not newer than it means the
 # restarted scheduler never wrote one, so another restart would not help
@@ -72,7 +77,12 @@ log() {
 }
 
 restart_service() {
-  systemctl restart "$SERVICE_NAME"
+  # A failed restart can leave the old (hung) process active. Its active state
+  # does not prove that the restart succeeded.
+  if ! systemctl restart "$SERVICE_NAME"; then
+    log "❌ Failed to restart service"
+    exit 1
+  fi
   sleep 2
 
   if systemctl is-active --quiet "$SERVICE_NAME"; then
@@ -83,12 +93,28 @@ restart_service() {
   fi
 }
 
+# Surrounding whitespace (a quoted crontab or env-file value such as " 90") is
+# ignored, as the scheduler does for SDG_MAX_EXECUTION_MINUTES; rejecting it
+# would silently turn the hang check off
+HEARTBEAT_MAX_AGE_MINUTES="${HEARTBEAT_MAX_AGE_MINUTES#"${HEARTBEAT_MAX_AGE_MINUTES%%[![:space:]]*}"}"
+HEARTBEAT_MAX_AGE_MINUTES="${HEARTBEAT_MAX_AGE_MINUTES%"${HEARTBEAT_MAX_AGE_MINUTES##*[![:space:]]}"}"
+[ -z "$HEARTBEAT_MAX_AGE_MINUTES" ] && HEARTBEAT_MAX_AGE_MINUTES=0
 if ! [[ "$HEARTBEAT_MAX_AGE_MINUTES" =~ ^[0-9]+$ ]]; then
   log "⚠️  Ignoring HEARTBEAT_MAX_AGE_MINUTES=$HEARTBEAT_MAX_AGE_MINUTES (expected whole minutes)"
   HEARTBEAT_MAX_AGE_MINUTES=0
 fi
-# Force base 10: bash arithmetic reads a leading zero (e.g. 090) as octal
-HEARTBEAT_MAX_AGE_MINUTES=$(( 10#$HEARTBEAT_MAX_AGE_MINUTES ))
+# Bash arithmetic is 64-bit and wraps silently: 18446744073709551617 reads as
+# 1 and 153722867280912931 times 60 goes negative, so a huge limit meant as
+# "practically never" would restart a healthy service on every run. Any limit
+# past 999999999 minutes (about 1900 years) is capped there; no heartbeat gets
+# that old, so the effect is the same. Leading zeros do not count as digits.
+HEARTBEAT_MAX_AGE_DIGITS="${HEARTBEAT_MAX_AGE_MINUTES#"${HEARTBEAT_MAX_AGE_MINUTES%%[!0]*}"}"
+if [ "${#HEARTBEAT_MAX_AGE_DIGITS}" -gt 9 ]; then
+  HEARTBEAT_MAX_AGE_MINUTES=999999999
+else
+  # Force base 10: bash arithmetic reads a leading zero (e.g. 090) as octal
+  HEARTBEAT_MAX_AGE_MINUTES=$(( 10#$HEARTBEAT_MAX_AGE_MINUTES ))
+fi
 
 # Check if service is running
 if ! systemctl is-active --quiet "$SERVICE_NAME"; then
