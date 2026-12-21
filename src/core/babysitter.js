@@ -89,7 +89,10 @@ export function getBabysitExitCode(result) {
 const terminalLine = (text) => String(text ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
 
 // The terminal lines `babysit` prints for one per-PR result, each with the
-// stream it goes to (`error: true` for stderr). Every entry is one line.
+// stream it goes to (`error: true` for stderr). Every entry is one line. A
+// processed PR also lists the comments left for the next run and the reason a
+// delivery or reconcile pass gives: without them a "failed N" count, or a line
+// of zero counts, would come with no explanation.
 export function describeBabysitResult(r) {
   const name = `${r.owner}/${r.repo}${r.number !== undefined ? `#${r.number}` : ''}`;
   if (r.error) return [{ error: true, text: `❌ ${name}: ${terminalLine(r.error)}` }];
@@ -104,13 +107,15 @@ export function describeBabysitResult(r) {
       ...(r.undecided || []).map(id => ({ error: false, text: `   ???     ${id}: no triage decision` }))
     ];
   }
-  const c = r.counts;
+  const c = r.counts || {};
   return [
     {
       error: false,
-      text: `🔧 ${name}: addressed ${c.addressed}, deferred ${c.deferred}, wontfix ${c.wontfix}, noted ${c.noted}, failed ${c.failed}${r.commitSha ? ` (pushed ${r.commitSha.slice(0, 12)})` : ''}`
+      text: `🔧 ${name}: addressed ${c.addressed ?? 0}, deferred ${c.deferred ?? 0}, wontfix ${c.wontfix ?? 0}, noted ${c.noted ?? 0}, failed ${c.failed ?? 0}${r.commitSha ? ` (pushed ${r.commitSha.slice(0, 12)})` : ''}`
     },
-    ...(r.failures || []).map(f => ({ error: true, text: `   ❌ ${f.id}: ${terminalLine(f.error)}` }))
+    ...(r.reason ? [{ error: false, text: `   ${terminalLine(r.reason)}` }] : []),
+    ...(r.failures || []).map(f => ({ error: true, text: `   ❌ ${f.id}: ${terminalLine(f.error)}` })),
+    ...(r.retrying || []).map(f => ({ error: true, text: `   ↻  ${f.id}: ${terminalLine(f.error)} (retried next run)` }))
   ];
 }
 
