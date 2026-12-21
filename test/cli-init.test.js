@@ -101,12 +101,12 @@ test('init template lists every placeholder the commit and issue handlers fill',
   const issues = new IssueHandler(null);
   const now = new Date('2026-03-04T05:06:07Z');
 
-  for (const name of ['date', 'time', 'timestamp', 'repo']) {
+  for (const name of ['date', 'time', 'timestamp', 'repo', 'owner']) {
     const placeholder = `\${${name}}`;
     // Each documented placeholder is one the handlers really replace
-    assert.ok(!commits.generateCommitMessage(placeholder, 'r', 'UTC', now).includes(placeholder), name);
-    assert.ok(!commits.generateContent({ body: placeholder }, 'UTC', now, 'r').includes(placeholder), name);
-    assert.ok(!issues.generateIssueContent({ title: placeholder, body: placeholder }, 'UTC', now, 'r').body.includes(placeholder), name);
+    assert.ok(!commits.generateCommitMessage(placeholder, 'r', 'UTC', now, 'o').includes(placeholder), name);
+    assert.ok(!commits.generateContent({ body: placeholder }, 'UTC', now, 'r', 'o').includes(placeholder), name);
+    assert.ok(!issues.generateIssueContent({ title: placeholder, body: placeholder }, 'UTC', now, 'r', 'o').body.includes(placeholder), name);
 
     // ...and the generated config names it for both the commit message and contentTemplate
     const commitLine = text.split('\n').find(line => line.trim().startsWith('commitMessage:'));
