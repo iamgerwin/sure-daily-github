@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PrMaintGitHub, LABEL_DEFINITIONS, DASHBOARD_TITLE, rollupState, mergePolicyState, contextsState, reviewThreadCount, unreadCount,
+  PrMaintGitHub, LABEL_DEFINITIONS, DASHBOARD_TITLE, rollupState, mergePolicyState, contextsState, contextsUnread, reviewThreadCount, unreadCount,
   canonicalLabel, normalizePullRequest, commentIssueNumber
 } from '../src/github/pr-labels.js';
 import { decide } from '../src/core/pr-maint.js';
@@ -987,8 +987,12 @@ test('contextsState never passes a check list that was not read in full', () => 
   const passing = Array.from({ length: 100 }, () => run('SUCCESS'));
   // Every context read: the rollup as usual
   assert.equal(contextsState({ totalCount: 100, nodes: passing }), 'SUCCESS');
-  // A response without totalCount is taken as complete
-  assert.equal(contextsState({ nodes: passing }), 'SUCCESS');
+  // A full page without totalCount may be truncated: fail closed
+  assert.equal(contextsState({ nodes: passing }), 'PENDING');
+  // A short page without totalCount is complete
+  assert.equal(contextsState({ nodes: passing.slice(0, 99) }), 'SUCCESS');
+  // GitHub saying another page follows wins over a stale count
+  assert.equal(contextsState({ totalCount: 100, nodes: passing, pageInfo: { hasNextPage: true, endCursor: 'c' } }), 'PENDING');
   // A 101st context was not read and may have failed
   assert.equal(contextsState({ totalCount: 101, nodes: passing }), 'PENDING');
   // A failure among the read contexts still wins
@@ -996,6 +1000,8 @@ test('contextsState never passes a check list that was not read in full', () => 
   // Only our own status read, more unread: not "no checks"
   assert.equal(contextsState({ totalCount: 2, nodes: [{ __typename: 'StatusContext', context: MERGE_POLICY_CONTEXT, state: 'SUCCESS' }] }), 'PENDING');
   assert.equal(contextsState(undefined), null);
+  assert.equal(contextsUnread(undefined), false);
+  assert.equal(contextsUnread({ nodes: [] }), false);
 });
 
 test('fetchSnapshot and freshPullRequest hold passing checks as pending when more contexts exist than were read', async () => {

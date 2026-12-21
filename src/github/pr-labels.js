@@ -185,13 +185,26 @@ export function rollupState(contexts = []) {
 // contexts are read, so on a PR with more (a large CI matrix) a failing check
 // past them would go unseen and the rest would read as SUCCESS, marking the PR
 // ready or clearing tests-red. Unread contexts fail closed: FAILURE when a read
-// one failed, PENDING otherwise. A response without totalCount is complete.
+// one failed, PENDING otherwise.
 export function contextsState(connection) {
-  const nodes = connection?.nodes || [];
+  const state = rollupState(connection?.nodes || []);
+  return contextsUnread(connection) && state !== 'FAILURE' ? 'PENDING' : state;
+}
+
+// Both queries read contexts 100 at a time
+export const CONTEXTS_PAGE_SIZE = 100;
+
+// True when the connection may hold contexts that were not read: GitHub
+// reports more than were read, or says another page follows. Without a
+// totalCount (the selection was dropped, or GitHub left it out) a full page
+// cannot be told apart from a truncated one, so it counts as unread; a short
+// page without one is complete.
+export function contextsUnread(connection) {
+  const read = connection?.nodes?.length || 0;
   const total = connection?.totalCount;
-  const state = rollupState(nodes);
-  const unread = Number.isInteger(total) && total > nodes.length;
-  return unread && state !== 'FAILURE' ? 'PENDING' : state;
+  if (connection?.pageInfo?.hasNextPage === true) return true;
+  if (Number.isInteger(total)) return total > read;
+  return read >= CONTEXTS_PAGE_SIZE;
 }
 
 // Our own status on this head, so a re-run (or a lost ledger) never posts it twice
