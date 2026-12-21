@@ -504,6 +504,11 @@ test('detectTestCommand does not block on a FIFO or device planted as a makefile
   if (made.status !== 0) return t.skip('mkfifo unavailable');
   // Opening the FIFO or reading /dev/zero would hang (or exhaust memory) here
   assert.deepEqual(detectTestCommand(dir), { install: null, test: 'cargo test' });
+
+  // The Deno config is read for its tasks the same way
+  const deno = repoDir(t);
+  fs.symlinkSync('/dev/zero', path.join(deno, 'deno.json'));
+  assert.deepEqual(detectTestCommand(deno), { install: null, test: 'deno test' });
 });
 
 test('runTestCommand reports exit code and output', async (t) => {

@@ -156,12 +156,7 @@ const DENO_CONFIG_FILES = ['deno.json', 'deno.jsonc'];
 function denoTestCommand(dir) {
   const name = DENO_CONFIG_FILES.find(file => fs.existsSync(path.join(dir, file)));
   if (!name) return null;
-  let task;
-  try {
-    task = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))?.tasks?.test;
-  } catch (_) {
-    task = null;
-  }
+  const task = readJson(dir, name)?.tasks?.test;
   // A task is a command string, or (Deno 2) an object with a command and/or
   // the tasks it depends on
   const defined = typeof task === 'string'
