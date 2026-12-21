@@ -38,7 +38,7 @@ runs a babysit scan after the regular commit/issue execution, on the same cron.
 ```yaml
 babysit:
   enabled: false              # scheduler opt-in (the CLI command works regardless)
-  label: babysit              # label that marks a PR for babysitting
+  label: babysit              # label that marks a PR (one name, no commas, max 50 chars)
   engine: opencode            # opencode | claude
   model: openai/gpt-6.1-sol   # engine model
   ownPRsOnly: true            # only PRs authored by the token's user
@@ -243,6 +243,11 @@ interpreter gap completely requires running the engine in a container.
    (`sk-ant-`) of 20 or more characters after the prefix. The engine reads
    PR code and command output, so its reasoning can quote a key; the reply is
    still posted, without it.
+
+   GitHub rejects a comment over 65,536 characters, so a reply or summary
+   that would exceed it (long engine reasoning, many summarized comments) is
+   cut to fit, with a truncation note, and keeps the `<!-- sdg-babysit -->`
+   marker at the end.
 
 ## Reply delivery
 
