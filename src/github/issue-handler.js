@@ -1,8 +1,10 @@
 import GitHubClient, { authFailureMessage } from './client.js';
+import { fitIssueTitle, fitIssueBody } from './issue-limits.js';
 import state from '../utils/state.js';
 import logger from '../utils/logger.js';
 import randomizer from '../utils/randomizer.js';
 import { getTemplateDateParts } from '../utils/template-date.js';
+import { uniqueLabels } from './advanced-issue-handler.js';
 
 class IssueHandler {
   // Without a token only the local-state methods (getStatus) are usable
@@ -25,8 +27,9 @@ class IssueHandler {
     return result;
   }
 
-  // ${repo} is filled when the repository name is given, as in advanced issue mode
-  generateIssueContent(template, timezone = 'UTC', now = new Date(), repo = null) {
+  // ${repo} and ${owner} are filled when the repository name and owner are
+  // given, as in advanced issue mode
+  generateIssueContent(template, timezone = 'UTC', now = new Date(), repo = null, owner = null) {
     const { date, time, timestamp } = getTemplateDateParts(timezone, now);
 
     const title = template.title || `Daily Update - ${date}`;
@@ -37,10 +40,11 @@ class IssueHandler {
         .replace(/\$\{date\}/g, date)
         .replace(/\$\{time\}/g, time)
         .replace(/\$\{timestamp\}/g, timestamp);
-      return repo ? rendered.replace(/\$\{repo\}/g, repo) : rendered;
+      const withRepo = repo ? rendered.replace(/\$\{repo\}/g, () => repo) : rendered;
+      return owner ? withRepo.replace(/\$\{owner\}/g, () => owner) : withRepo;
     };
 
-    return { title: fill(title), body: fill(body) };
+    return { title: fitIssueTitle(fill(title)), body: fitIssueBody(fill(body)) };
   }
 
   async createIssue(owner, repo, title, body, labels = []) {
@@ -83,17 +87,28 @@ class IssueHandler {
     const { owner, repo, dailyTarget } = repoConfig;
     const timezone = config?.general?.timezone || 'UTC';
     const randomization = config?.randomization;
-    const timeVar = randomization?.timeVariations;
+    // Time variations belong to randomization: with randomization switched off
+    // their ranges are neither validated nor used for the issue count, so their
+    // hourly and weekly caps must not silently throttle issues either
+    const timeVar = randomization?.enabled && randomization.timeVariations?.enabled
+      ? randomization.timeVariations
+      : null;
 
     // Randomization replaces the repository dailyTarget as the daily cap, so a
     // rolled issueCount above it is not cut off after the first issue
     const randomTarget = randomization?.enabled
-      ? (timeVar?.enabled ? timeVar.daily : null) ?? randomization.issueCount
+      ? timeVar?.daily ?? randomization.issueCount
       : null;
     const actualTarget = targetCount || randomTarget || dailyTarget;
-    const dailyMax = typeof actualTarget === 'object' ? actualTarget.max : actualTarget;
-    const hourlyMax = timeVar?.enabled ? timeVar?.hourly?.max : undefined;
-    const weeklyMax = timeVar?.enabled ? timeVar?.weekly?.max : undefined;
+    // A range rolls one target per repository per day, persisted like commit
+    // mode's, so every run that day and `status` share it. Capping at the
+    // range max instead let a schedule with several runs a day reach max
+    // every day, so the "issues per day" range was never actually random.
+    const dailyMax = actualTarget && typeof actualTarget === 'object'
+      ? state.getDailyTarget(owner, repo, actualTarget, timezone, now)
+      : actualTarget;
+    const hourlyMax = timeVar?.hourly?.max;
+    const weeklyMax = timeVar?.weekly?.max;
 
     return state.isWithinLimits(owner, repo, { hourlyMax, dailyMax, weeklyMax }, timezone, now);
   }
@@ -122,8 +137,10 @@ class IssueHandler {
       }
 
       // Generate issue content
-      const { title, body } = this.generateIssueContent(contentTemplate, timezone, now, repo);
-      const labels = repoConfig.labels || ['automated'];
+      const { title, body } = this.generateIssueContent(contentTemplate, timezone, now, repo, owner);
+      // Each label once, as in advanced issue mode: GitHub label names are
+      // case-insensitive, so ["bug", "Bug"] or a repeated name is one label
+      const labels = uniqueLabels(repoConfig.labels || ['automated']);
 
       // Rendered like a real run, so a dry run shows the title and labels an
       // issue would get (as advanced issue mode does)
@@ -236,21 +253,25 @@ class IssueHandler {
         continue;
       }
 
-      // Determine how many issues to create for this repo
-      let issueCount = 1;
-
-      if (randomizationConfig?.enabled) {
-        // Use randomization config
+      // Create what today's rolled target still allows (within the hourly and
+      // weekly caps). Rolling a second, per-run count from the same range and
+      // stopping at the lower of the two skewed a once-a-day schedule toward
+      // the range's min and left the day short of the target status reports.
+      const remaining = this.remainingIssues(repo, config);
+      let issueCount;
+      if (Number.isFinite(remaining)) {
+        issueCount = remaining;
+      } else if (randomizationConfig?.enabled) {
+        // No cap applies at all: fall back to a roll from the configured range
         issueCount = randomizer.getRandomCountWithTimeVariation(randomizationConfig, 'daily');
-        logger.info('Using randomized issue count', {
-          owner: repo.owner,
-          repo: repo.repo,
-          count: issueCount
-        });
       } else {
-        // Use repo's dailyTarget range
         issueCount = randomizer.getRandomCount(repo.dailyTarget);
       }
+      logger.info('Issues to create this run', {
+        owner: repo.owner,
+        repo: repo.repo,
+        count: issueCount
+      });
 
       // Create issues for this repository
       if (issueCount > 1) {
@@ -310,7 +331,9 @@ class IssueHandler {
         today: counts.daily,
         total: repoState.totals?.issues ?? 0,
         lastCommit: repoState.lastCommitDate,
-        needsCommit: counts.daily < limits.dailyMax
+        // The hourly cap only pauses run until the next hour, so it does not
+        // settle the day; a reached weekly cap skips the repo until next week
+        needsCommit: counts.daily < limits.dailyMax && counts.weekly < limits.weeklyMax
       };
     });
   }
