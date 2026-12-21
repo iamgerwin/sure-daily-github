@@ -343,9 +343,49 @@ test('getPeriodKeys keeps the repeated fall-back hour as two hourly windows', ()
   assert.equal(sm.getPeriodKeys(tz, new Date('2026-11-01T07:00:00Z')).hourly, '2026-11-01T02');
 });
 
-test('getPeriodKeys names the midnight hour 00 on every supported Node version', () => {
+// Emulates Node 18's ICU data, where an hour without an explicit hourCycle (or
+// with hour12: false) resolves to h24 and renders midnight as "24". Newer Node
+// defaults to h23, so without this the test would pass even if state.js lost
+// its explicit hourCycle and regressed to T24 keys on Node 18.
+function withH24DefaultHourCycle(fn) {
+  const Original = Intl.DateTimeFormat;
+  function H24DateTimeFormat(locales, options) {
+    if (options && options.hour !== undefined && options.hourCycle === undefined) {
+      const { hour12, ...rest } = options;
+      if (hour12 !== true) options = { ...rest, hourCycle: 'h24' };
+    }
+    return new Original(locales, options);
+  }
+  H24DateTimeFormat.prototype = Original.prototype;
+  H24DateTimeFormat.supportedLocalesOf = Original.supportedLocalesOf;
+  Intl.DateTimeFormat = H24DateTimeFormat;
+  try {
+    return fn();
+  } finally {
+    Intl.DateTimeFormat = Original;
+  }
+}
+
+test('h24 emulation renders midnight as 24 unless hourCycle h23 is explicit', () => {
+  const midnight = new Date('2026-10-15T00:10:00Z');
+  withH24DefaultHourCycle(() => {
+    const hourOf = (options) => new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC', hour: '2-digit', ...options })
+      .formatToParts(midnight).find(p => p.type === 'hour').value;
+    assert.equal(hourOf({ hour12: false }), '24');
+    assert.equal(hourOf({ hourCycle: 'h23' }), '00');
+  });
+});
+
+test('getPeriodKeys names the midnight hour 00 even when the runtime defaults to h24', () => {
+  withH24DefaultHourCycle(() => {
+    const sm = new StateManager({ filePath: tmpStateFile() });
+    assert.equal(sm.getPeriodKeys('UTC', new Date('2026-10-15T00:10:00Z')).hourly, '2026-10-15T00');
+    assert.equal(sm.getPeriodKeys('Asia/Manila', new Date('2026-10-14T16:30:00Z')).hourly, '2026-10-15T00');
+  });
+});
+
+test('getPeriodKeys names the midnight hour 00', () => {
   const sm = new StateManager({ filePath: tmpStateFile() });
-  // Node 18 resolves hour12: false to h24 and would key this hour T24
   assert.deepEqual(sm.getPeriodKeys('UTC', new Date('2026-10-15T00:10:00Z')), {
     hourly: '2026-10-15T00',
     daily: '2026-10-15',
