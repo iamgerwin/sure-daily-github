@@ -1,10 +1,9 @@
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
-import { readLedgerObject } from './ledger-file.js';
+import { readLedgerObject, ledgerFilePath } from './ledger-file.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_LEDGER_FILE = path.join(__dirname, '../../data/conflict-fixer-state.json');
+// SDG_CONFLICT_FIXER_STATE_FILE, a relative value anchored to the project root
+export const fixerLedgerFilePath = () => ledgerFilePath('SDG_CONFLICT_FIXER_STATE_FILE', 'data/conflict-fixer-state.json');
 
 const FINISHED_STATUSES = new Set(['fixed', 'needs-manual-review', 'failed']);
 
@@ -36,13 +35,14 @@ function normalizeKeys(entries) {
   return normalized;
 }
 
-// Whether `at` lies within `windowMs` of now, measured as distance as the run
-// lock and the pr-maint write budget do: an attempt stamped ahead of now (the
-// clock was stepped back, e.g. a reboot before NTP sync) would otherwise count
-// as fresh until the clock caught up with it, skipping that PR on its head SHA
-// for as long as the clock was off. Non-numeric stamps are never within.
+// Whether `at` lies within `windowMs` of `now`, measured as a distance as the
+// run lock and the pr-maint write budget do: after the clock is stepped back (a
+// reboot before NTP sync), an attempt stamped ahead of now would otherwise count
+// as fresh until the clock caught up with it, keeping that PR skipped on its
+// head SHA, and its entry unpruned, for the whole step on top of the configured
+// window. Non-numeric stamps are never within.
 function withinWindow(now, at, windowMs) {
-  return Math.abs(now - at) < windowMs;
+  return Number.isFinite(at) && Math.abs(now - at) < windowMs;
 }
 
 // An entry stops blocking once its in-progress TTL or finished cooldown has
@@ -53,7 +53,7 @@ function pruneExpired(entries, now, { attemptTtlMs, retryCooldownMs }) {
   if (!Number.isFinite(maxAgeMs)) return;
   for (const [key, entry] of Object.entries(entries)) {
     const at = entry && typeof entry === 'object' ? (entry.finishedAt ?? entry.startedAt) : null;
-    if (!Number.isFinite(at) || !withinWindow(now, at, maxAgeMs)) delete entries[key];
+    if (!withinWindow(now, at, maxAgeMs)) delete entries[key];
   }
 }
 
@@ -61,7 +61,7 @@ function pruneExpired(entries, now, { attemptTtlMs, retryCooldownMs }) {
 // runs do not clone and test the same commit again
 export class FixerLedger {
   constructor({ filePath } = {}) {
-    this.filePath = filePath || process.env.SDG_CONFLICT_FIXER_STATE_FILE || DEFAULT_LEDGER_FILE;
+    this.filePath = filePath || fixerLedgerFilePath();
   }
 
   load() {
