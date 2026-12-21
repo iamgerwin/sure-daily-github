@@ -112,6 +112,12 @@ test('heartbeatFilePath uses data/scheduler-heartbeat.json under the project roo
   assert.equal(heartbeatFilePath(), path.join(root, 'data', 'scheduler-heartbeat.json'));
 });
 
+test('heartbeatFilePath uses data/scheduler-heartbeat.json under the project root when SDG_HEARTBEAT_FILE is unset', (t) => {
+  useHeartbeatFile(t, '');
+  delete process.env.SDG_HEARTBEAT_FILE;
+  assert.equal(heartbeatFilePath(), path.join(root, 'data', 'scheduler-heartbeat.json'));
+});
+
 // health-check.sh resolves a relative SDG_HEARTBEAT_FILE against the app
 // directory, so the service must too, whatever its working directory
 test('heartbeatFilePath resolves a relative SDG_HEARTBEAT_FILE against the project root, not the cwd', (t) => {
