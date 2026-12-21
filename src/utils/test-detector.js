@@ -6,9 +6,22 @@ import { clampTimerMs, keepTail } from './process.js';
 // Keep only the end of the output: that is where test runners print failures
 const MAX_OUTPUT_CHARS = 64 * 1024;
 
-function readJson(dir, file, { stripBom = false } = {}) {
+// The clone holds PR code, so a manifest may be a directory, a FIFO or a
+// symlink to a device. Reading a FIFO or /dev/zero blocks the whole process
+// before any test timeout starts, and a directory throws EISDIR out of the
+// gate; only a regular file (after following symlinks) is read.
+function readRegularFile(filePath) {
   try {
-    const text = fs.readFileSync(path.join(dir, file), 'utf8');
+    return fs.statSync(filePath).isFile() ? fs.readFileSync(filePath, 'utf8') : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function readJson(dir, file, { stripBom = false } = {}) {
+  const text = readRegularFile(path.join(dir, file));
+  if (text === null) return null;
+  try {
     return JSON.parse(stripBom ? text.replace(/^\uFEFF/, '') : text);
   } catch (_) {
     return null;
@@ -46,11 +59,8 @@ function hasMakeTestTarget(dir) {
   // The repository is PR code: a makefile that is a directory or unreadable
   // stops make itself ("Is a directory. Stop."), so there is no reachable test
   // target, and throwing here would end the attempt as an error instead
-  try {
-    return MAKE_TEST_RULE.test(fs.readFileSync(path.join(dir, name), 'utf8'));
-  } catch (_) {
-    return false;
-  }
+  const text = readRegularFile(path.join(dir, name));
+  return text !== null && MAKE_TEST_RULE.test(text);
 }
 
 // The first lockfile found picks the install command, so npm keeps precedence
@@ -146,12 +156,7 @@ const DENO_CONFIG_FILES = ['deno.json', 'deno.jsonc'];
 function denoTestCommand(dir) {
   const name = DENO_CONFIG_FILES.find(file => fs.existsSync(path.join(dir, file)));
   if (!name) return null;
-  let task;
-  try {
-    task = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))?.tasks?.test;
-  } catch (_) {
-    task = null;
-  }
+  const task = readJson(dir, name)?.tasks?.test;
   // A task is a command string, or (Deno 2) an object with a command and/or
   // the tasks it depends on
   const defined = typeof task === 'string'
@@ -241,7 +246,10 @@ export function killActiveTests() {
 // processes it spawned. Resolves { code, signal, timedOut, output }; never
 // rejects. `signal` names the signal that killed the command (code is then
 // null), so a test run ended by the OOM killer or a crash is not reported as
-// an unexplained failure.
+// an unexplained failure. A timeoutMs that is not a positive number means no
+// time limit, as in runProcess: passed to setTimeout as is, a missing (NaN) or
+// zero delay fires after 1ms, killing the suite at once and reporting it as
+// timed out.
 export function runTestCommand(command, { cwd, env, timeoutMs }) {
   return new Promise((resolve) => {
     let output = '';
@@ -269,10 +277,12 @@ export function runTestCommand(command, { cwd, env, timeoutMs }) {
     child.stdout.on('data', append);
     child.stderr.on('data', append);
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killGroup(child);
-    }, clampTimerMs(timeoutMs));
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+        timedOut = true;
+        killGroup(child);
+      }, clampTimerMs(timeoutMs))
+      : null;
 
     // Once the command itself exits, anything it left running in its group
     // (a backgrounded server or watcher) is an orphan: kill it so it cannot
