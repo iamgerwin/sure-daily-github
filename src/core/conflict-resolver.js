@@ -13,8 +13,9 @@ const CONTEXT_LINES = 3;
 // Same window git uses to decide whether a blob is binary
 const BINARY_SNIFF_CHARS = 8000;
 // Conflicts in these files keep both sides instead of the newer one, so tests
-// added on the older side are never dropped
-const TEST_FILE_PATTERNS = [/^test\//, /^__tests__\//, /\.test\.js$/, /\.spec\.js$/];
+// added on the older side are never dropped. A root tests/ directory (pytest,
+// Cargo integration tests, PHPUnit) is as common as test/ and is treated alike.
+const TEST_FILE_PATTERNS = [/^tests?\//, /^__tests__\//, /\.test\.js$/, /\.spec\.js$/];
 // A test(...) or it(...) registration at the start of a line: optionally
 // awaited, optionally on a receiver (t.test, suite.it), including chained
 // modifiers (.only/.skip/.todo) and the parameterized and conditional forms
@@ -31,6 +32,10 @@ const TEST_CALL = new RegExp(
 // Any test(...) or it(...) call, wherever it sits; seeing one when TEST_CALL
 // counts nothing means the file registers tests in a form we cannot count
 const ANY_TEST_CALL = /\b(?:test|it)\b(?:\.\w+)*[ \t]*\(/;
+// A pytest or unittest test function or method: `def test...(` at the start
+// of a line, optionally async. pytest collects `test`-prefixed functions and
+// methods by default, and unittest runs `test`-prefixed methods.
+const PYTHON_TEST_DEF = /^[ \t]*(?:async[ \t]+)?def[ \t]+test\w*[ \t]*\(/gm;
 export const SOURCE_HUNK_STRATEGIES = ['push', 'claude', 'escalate'];
 
 // Raised for anything the newer-wins rule must not guess at; the PR is then
@@ -117,8 +122,27 @@ export function pickNewer(oursTime, theirsTime) {
 const normalize = (line) => line.replace(/\r?\n$/, '');
 const sameLines = (a, b) => a.length === b.length && a.every((line, i) => normalize(line) === normalize(b[i]));
 
+// The .test/.spec suffixes Jest and Vitest find by default beyond .js
+// (`*.{test,spec}.?(c|m)[jt]s?(x)`): ESM, CommonJS, JSX and TypeScript test
+// files. Without them a conflict in foo.test.ts kept only the newer side,
+// dropping the tests the older side added, and skipped the test-count guard.
+const TEST_FILE_SUFFIX = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+// Go keeps its tests in *_test.go files, and the test gate runs `go test` for a
+// Go module. Resolved newer-wins, a conflict there dropped the test functions
+// the older side added, and `go test` passed without them.
+const GO_TEST_FILE = /_test\.go$/;
+
+// The file names pytest collects by default (`python_files = test_*.py
+// *_test.py`), at any depth. Resolved newer-wins, a conflict there dropped the
+// test functions the older side added, and the suite still passed without them.
+const PYTHON_TEST_FILE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/;
+
 export function isTestFile(file) {
-  return TEST_FILE_PATTERNS.some(pattern => pattern.test(file));
+  return TEST_FILE_PATTERNS.some(pattern => pattern.test(file))
+    || TEST_FILE_SUFFIX.test(file)
+    || GO_TEST_FILE.test(file)
+    || PYTHON_TEST_FILE.test(file);
 }
 
 const blankOut = (text) => text.replace(/[^\n]/g, ' ');
@@ -178,8 +202,18 @@ function stripCommentsAndStrings(text) {
   return out;
 }
 
-// Number of test registrations in `text`, or null when it cannot be told
-export function countTests(text) {
+// A top-level Go test, benchmark, fuzz target or example, including a method
+// on a suite type (`func (s *Suite) TestX(`), as `go test` and testify find them
+const GO_TEST_FUNC = /^func[ \t]+(?:\([^)\n]*\)[ \t]*)?(?:Test|Benchmark|Fuzz|Example)\w*[ \t]*\(/gm;
+
+// Number of test registrations in `text`, or null when it cannot be told.
+// `file` picks the language: a *_test.go file counts Go test functions, a
+// Python file (`file` ending in .py, wherever it sits) counts `def test...(`
+// functions and methods, and anything else counts JavaScript test(...)/it(...)
+// registrations.
+export function countTests(text, file = '') {
+  if (GO_TEST_FILE.test(file)) return (text.match(GO_TEST_FUNC) || []).length;
+  if (/\.py$/.test(file)) return (text.match(PYTHON_TEST_DEF) || []).length;
   const count = (text.match(TEST_CALL) || []).length;
   return count === 0 && ANY_TEST_CALL.test(stripCommentsAndStrings(text)) ? null : count;
 }
@@ -203,20 +237,30 @@ function blockKey(block) {
 // Splits added lines into top-level blocks (a whole test(...) call with its
 // body and closing line). A block starts at a least-indented line that does not
 // close a bracket and is not inside a template literal, and takes the blank
-// lines just before it.
+// lines just before it. Decorators (`@pytest.mark.slow`, `@Test()`) stay in the
+// block of the definition they decorate: as blocks of their own, a decorator
+// both sides added identically was kept once, so one side's function lost it.
 function splitBlocks(lines) {
   const filled = lines.filter(line => !isBlank(line));
   const minIndent = Math.min(...filled.map(indentOf));
   const blocks = [];
   let blanks = [];
   let inTemplate = false;
+  // The current block so far holds only decorators (and their arguments)
+  let decorating = false;
   for (const line of lines) {
     if (isBlank(line) && !inTemplate) {
       blanks.push(line);
       continue;
     }
-    if (blocks.length === 0 || (!inTemplate && indentOf(line) === minIndent && !/^[ \t]*[)\]}]/.test(line))) {
+    const topLevel = !inTemplate && indentOf(line) === minIndent && !/^[ \t]*[)\]}]/.test(line);
+    const decorator = topLevel && /^[ \t]*@/.test(line);
+    if (blocks.length === 0 || (topLevel && !decorating)) {
       blocks.push([...blanks, line]);
+      decorating = decorator;
+    } else if (topLevel) {
+      blocks[blocks.length - 1].push(...blanks, line);
+      decorating = decorator;
     } else {
       blocks[blocks.length - 1].push(...blanks, line);
     }
@@ -449,14 +493,17 @@ async function resolveFile(git, cwd, file, info, mergeBase, sourceHunks) {
   }
 
   const resolved = renderResolution(segments, winners, kept);
-  if (hasConflictMarkers(resolved)) {
+  // Only the lines taken from a conflict side can carry a leftover marker; the
+  // text outside the hunks was already in the file (a Markdown heading
+  // underlined with exactly seven "=") and git's --check skips it as well
+  if (kept.some(lines => hasConflictMarkers(lines.join('')))) {
     throw new ManualReviewError(`${file}: conflict markers left after resolution`);
   }
   // Safety net for the union: the merged file must keep at least as many tests
   // as either parent. Fails, for example, when one side cleanly deleted tests.
   // A count we cannot establish fails closed.
   if (testFile) {
-    const counts = [ours, theirs, resolved].map(countTests);
+    const counts = [ours, theirs, resolved].map(text => countTests(text, file));
     if (counts.includes(null)) {
       throw new ManualReviewError(`${file}: could not count tests reliably, left for review`, { file });
     }
