@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 
 // Isolate state before the executor imports it; the run lock path is read per
 // call, so each test points SDG_RUN_LOCK_FILE at its own directory
@@ -95,6 +96,20 @@ test('execute releases the lock when the run throws', async (t) => {
 test('execute reclaims a lock older than the stale window and runs', async (t) => {
   const lockFile = useLockFile(t);
   fs.writeFileSync(lockFile, JSON.stringify({ pid: process.ppid, startedAt: Date.now() - 3 * 60 * 60 * 1000 }));
+  const run = mock.method(executor, 'run', async () => ({ success: true }));
+
+  const result = await executor.execute({});
+
+  assert.equal(run.mock.callCount(), 1);
+  assert.equal(result.success, true);
+  assert.equal(fs.existsSync(lockFile), false);
+});
+
+test('execute reclaims a lock left by a process that is gone', async (t) => {
+  const lockFile = useLockFile(t);
+  // A finished child's pid is no longer alive
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
+  fs.writeFileSync(lockFile, JSON.stringify({ pid: deadPid, startedAt: Date.now() }));
   const run = mock.method(executor, 'run', async () => ({ success: true }));
 
   const result = await executor.execute({});
