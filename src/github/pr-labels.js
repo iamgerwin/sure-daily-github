@@ -18,6 +18,18 @@ export const LABEL_DEFINITIONS = [
   { name: PAUSED, color: '000000', description: 'Kill switch: pr-maint ignores this PR, or everything when on the dashboard issue', managed: false }
 ];
 
+// GitHub label names are unique case-insensitively, and ensureLabels keeps a
+// label that already exists in another case (a human's "Automation-Paused")
+// instead of renaming it, so PRs carry that spelling. Every rule compares the
+// canonical names exactly, so a read label is mapped to its canonical name:
+// otherwise the kill switch, needs-human and the lifecycle labels would be
+// missed on such a repository. Labels pr-maint does not own pass through.
+const CANONICAL_LABELS = new Map(LABEL_DEFINITIONS.map(({ name }) => [name.toLowerCase(), name]));
+
+export function canonicalLabel(name) {
+  return typeof name === 'string' ? CANONICAL_LABELS.get(name.toLowerCase()) ?? name : name;
+}
+
 const FAILED_CONCLUSIONS = new Set(['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE']);
 // The conclusions a required status check accepts as passing. STALE (GitHub
 // gave up on a check run) does not pass and needs a re-run, so it is pending,
@@ -25,12 +37,14 @@ const FAILED_CONCLUSIONS = new Set(['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT'
 // never mark a PR ready or clear needs-human.
 const PASSING_CONCLUSIONS = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
 
-// Paused issues are fetched with every page, but only the first page's are read
+// Paused issues are fetched with every page, but only the first page's are read;
+// past those 20, fetchSnapshot pages the rest with PAUSED_ISSUES_QUERY
 const SNAPSHOT_QUERY = `
   query ($owner: String!, $repo: String!, $cursor: String) {
     repository(owner: $owner, name: $repo) {
       pausedIssues: issues(states: OPEN, labels: ["${PAUSED}"], first: 20) {
         nodes { number body }
+        pageInfo { hasNextPage endCursor }
       }
       pullRequests(states: OPEN, first: 50, after: $cursor) {
         nodes {
@@ -43,8 +57,9 @@ const SNAPSHOT_QUERY = `
           mergeable
           mergeStateStatus
           author { login }
-          labels(first: 50) { nodes { name } }
+          labels(first: 100) { totalCount nodes { name } }
           reviewThreads(first: 100) {
+            totalCount
             nodes {
               id
               isResolved
@@ -58,6 +73,7 @@ const SNAPSHOT_QUERY = `
               commit {
                 statusCheckRollup {
                   contexts(first: 100) {
+                    totalCount
                     nodes {
                       __typename
                       ... on CheckRun { name status conclusion }
@@ -75,6 +91,22 @@ const SNAPSHOT_QUERY = `
   }
 `;
 
+// The labeled issues past the snapshot's first 20. The kill switch is the
+// dashboard issue carrying the label, so it must be found wherever it sorts.
+const PAUSED_ISSUES_QUERY = `
+  query ($owner: String!, $repo: String!, $cursor: String) {
+    repository(owner: $owner, name: $repo) {
+      issues(states: OPEN, labels: ["${PAUSED}"], first: 100, after: $cursor) {
+        nodes { number body }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+`;
+
+const hasDashboardMarker = (issues) => (issues?.nodes || [])
+  .some(issue => String(issue?.body || '').includes(MARKERS.dashboard));
+
 // Check evidence for clearing needs-human, read right before the write
 const FRESH_CHECKS_QUERY = `
   query ($owner: String!, $repo: String!, $number: Int!) {
@@ -86,6 +118,7 @@ const FRESH_CHECKS_QUERY = `
               oid
               statusCheckRollup {
                 contexts(first: 100) {
+                  totalCount
                   nodes {
                     __typename
                     ... on CheckRun { name status conclusion }
@@ -117,6 +150,13 @@ const sameLogin = (a, b) => typeof a === 'string' && typeof b === 'string' && a.
 // A deleted issue answers 410 Gone, a missing one 404
 const isGone = (error) => error.status === 404 || error.status === 410;
 
+// The issue or pull request number an issue comment belongs to, read from its
+// issue_url (".../issues/<number>"); null when the URL is missing or malformed
+export function commentIssueNumber(comment) {
+  const match = /\/issues\/(\d+)$/.exec(String(comment?.issue_url ?? ''));
+  return match ? Number(match[1]) : null;
+}
+
 // REST mergeability in the GraphQL vocabulary; null (not computed yet) is UNKNOWN
 export function restMergeable(data) {
   const mergeable = data.mergeable === true ? 'MERGEABLE' : data.mergeable === false ? 'CONFLICTING' : 'UNKNOWN';
@@ -141,13 +181,53 @@ export function rollupState(contexts = []) {
   return 'SUCCESS';
 }
 
+// The rollup of a statusCheckRollup.contexts connection. Only the first 100
+// contexts are read, so on a PR with more (a large CI matrix) a failing check
+// past them would go unseen and the rest would read as SUCCESS, marking the PR
+// ready or clearing tests-red. Unread contexts fail closed: FAILURE when a read
+// one failed, PENDING otherwise. A response without totalCount is complete.
+export function contextsState(connection) {
+  const nodes = connection?.nodes || [];
+  const total = connection?.totalCount;
+  const state = rollupState(nodes);
+  const unread = Number.isInteger(total) && total > nodes.length;
+  return unread && state !== 'FAILURE' ? 'PENDING' : state;
+}
+
 // Our own status on this head, so a re-run (or a lost ledger) never posts it twice
 export function mergePolicyState(contexts = []) {
   return contexts.find(c => c?.context === MERGE_POLICY_CONTEXT)?.state || null;
 }
 
+// How many review threads the PR has. Only the first (oldest) 100 are read, so
+// on a longer PR the newest threads are unseen; the count lets the fingerprint
+// wake on a thread added past them and the status line say they were not
+// read. A response without totalCount is complete.
+export function reviewThreadCount(connection) {
+  const read = connection?.nodes?.length || 0;
+  const total = connection?.totalCount;
+  return Number.isInteger(total) && total > read ? total : read;
+}
+
+// Threads past the first 100 the snapshot reads. Those are the newest, so
+// without this count a new thread or an unresolved one there would neither
+// wake the PR nor show in its status comment. A response without totalCount
+// is treated as complete.
+export function unreadCount(connection) {
+  return reviewThreadCount(connection) - (connection?.nodes?.length || 0);
+}
+
+// False when the PR carries more labels than the snapshot read, so a label past
+// them (automation-paused, needs-human, a lifecycle label) may be unseen. A
+// response without totalCount is complete.
+export function labelsComplete(connection) {
+  const total = connection?.totalCount;
+  return !(Number.isInteger(total) && total > (connection?.nodes || []).length);
+}
+
 export function normalizePullRequest(node) {
-  const contexts = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes || [];
+  const connection = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
+  const contexts = connection?.nodes || [];
   return {
     number: node.number,
     isDraft: Boolean(node.isDraft),
@@ -158,15 +238,18 @@ export function normalizePullRequest(node) {
     mergeable: node.mergeable,
     mergeStateStatus: node.mergeStateStatus,
     author: node.author?.login || null,
-    labels: (node.labels?.nodes || []).map(l => l.name),
+    labels: (node.labels?.nodes || []).map(l => canonicalLabel(l.name)),
+    labelsComplete: labelsComplete(node.labels),
     reviewThreads: (node.reviewThreads?.nodes || []).map(t => ({
       id: t.id,
       isResolved: Boolean(t.isResolved),
       author: t.opener?.nodes?.[0]?.author?.login || null,
       lastCommentId: t.latest?.nodes?.[0]?.id || null
     })),
+    reviewThreadCount: reviewThreadCount(node.reviewThreads),
+    reviewThreadsUnread: unreadCount(node.reviewThreads),
     reviews: (node.reviews?.nodes || []).map(r => ({ id: r.id, state: r.state, author: r.author?.login || null })),
-    checks: rollupState(contexts),
+    checks: contextsState(connection),
     mergePolicy: mergePolicyState(contexts)
   };
 }
@@ -195,13 +278,27 @@ export class PrMaintGitHub {
       const data = await this.octokit.graphql(SNAPSHOT_QUERY, { owner, repo, cursor });
       const repository = data.repository;
       if (first) {
-        paused = (repository.pausedIssues?.nodes || []).some(issue => String(issue.body || '').includes(MARKERS.dashboard));
+        paused = hasDashboardMarker(repository.pausedIssues) || await this.pausedPastFirstPage(owner, repo, repository.pausedIssues);
         first = false;
       }
       prs.push(...repository.pullRequests.nodes.map(normalizePullRequest));
       cursor = repository.pullRequests.pageInfo.hasNextPage ? repository.pullRequests.pageInfo.endCursor : null;
     } while (cursor);
     return { owner, repo, paused, prs: prs.sort((a, b) => a.number - b.number) };
+  }
+
+  // With more than 20 open issues labeled automation-paused, the dashboard can
+  // sort past the snapshot's page; reading only that page would keep writing
+  // while the kill switch is on. Pages the rest until the dashboard is found.
+  async pausedPastFirstPage(owner, repo, firstPage) {
+    let pageInfo = firstPage?.pageInfo;
+    while (pageInfo?.hasNextPage && pageInfo.endCursor) {
+      const data = await this.octokit.graphql(PAUSED_ISSUES_QUERY, { owner, repo, cursor: pageInfo.endCursor });
+      const issues = data.repository?.issues;
+      if (hasDashboardMarker(issues)) return true;
+      pageInfo = issues?.pageInfo;
+    }
+    return false;
   }
 
   // The head pin: re-read right before a write. Mergeability comes with it;
@@ -213,14 +310,14 @@ export class PrMaintGitHub {
       number: data.number,
       state: String(data.state).toUpperCase(),
       headRefOid: data.head?.sha || null,
-      labels: (data.labels || []).map(l => (typeof l === 'string' ? l : l.name)),
+      labels: (data.labels || []).map(l => canonicalLabel(typeof l === 'string' ? l : l.name)),
       ...restMergeable(data)
     };
     if (checks) {
       const result = await this.octokit.graphql(FRESH_CHECKS_QUERY, { owner, repo, number });
       const commit = result.repository?.pullRequest?.commits?.nodes?.[0]?.commit;
       fresh.checks = commit && commit.oid === fresh.headRefOid
-        ? rollupState(commit.statusCheckRollup?.contexts?.nodes || [])
+        ? contextsState(commit.statusCheckRollup?.contexts)
         : null;
     }
     return fresh;
@@ -268,13 +365,17 @@ export class PrMaintGitHub {
     return String(item?.body || '').includes(marker) && sameLogin(item?.user?.login, this.login);
   }
 
-  // One sticky comment per PR, edited only when its body changed
+  // One sticky comment per PR, edited only when its body changed. The cached
+  // id comes from the ledger, not GitHub: comment ids are repository-wide, so
+  // a stale or mismatched entry could name our sticky on another pull request,
+  // and editing it would overwrite that PR's status. It is used only when the
+  // comment is on this pull request; otherwise the comments are listed.
   async upsertSticky(owner, repo, number, body, { commentId = null } = {}) {
     let existing = null;
     if (commentId) {
       try {
         const { data } = await this.octokit.rest.issues.getComment({ owner, repo, comment_id: commentId });
-        if (this.isOurs(data, MARKERS.status)) existing = data;
+        if (this.isOurs(data, MARKERS.status) && commentIssueNumber(data) === Number(number)) existing = data;
       } catch (error) {
         if (error.status !== 404) throw error;
       }
