@@ -11,7 +11,7 @@ import { BabysitterLedger, MAX_ATTEMPTS, PUSHED_STATE } from '../utils/babysitte
 import { createReviewEngine } from '../utils/review-engine.js';
 import { killActiveEngines } from '../utils/process.js';
 import { tailChars } from '../utils/text-cut.js';
-import { isFreshPushConfig } from './conflict-fixer.js';
+import { isFreshPushConfig, pushConfigListArgs } from './conflict-fixer.js';
 
 // Threat model: the engine runs inside the PR checkout and may execute PR code
 // (e.g. `npm test`), as does the test gate. From the moment the engine starts,
@@ -46,6 +46,24 @@ export const REDACTED = '[redacted]';
 // is redacted rather than refused: the reviewer still gets the reply.
 export function redactSecrets(text) {
   return String(text).replace(SECRET_TOKEN_PATTERN, REDACTED);
+}
+
+// GitHub rejects a comment body over 65,536 characters with a 422. The body is
+// built from engine reasoning and every summarized comment, so a long one
+// would fail every retry until the reply is abandoned unposted.
+export const MAX_COMMENT_CHARS = 65536;
+const TRUNCATION_NOTE = '\n\n... (truncated to fit GitHub\'s comment size limit)';
+
+// Cuts an oversized reply to the limit, keeping the trailing REPLY_MARKER so
+// the cut reply is still recognized as babysit's own and never triaged
+export function fitCommentBody(body, max = MAX_COMMENT_CHARS) {
+  if (typeof body !== 'string' || body.length <= max) return body;
+  const suffix = `${TRUNCATION_NOTE}\n\n${REPLY_MARKER}`;
+  let text = body.endsWith(REPLY_MARKER) ? body.slice(0, -REPLY_MARKER.length).trimEnd() : body;
+  text = text.slice(0, Math.max(0, max - suffix.length));
+  // Do not leave half of a surrogate pair (an emoji) at the cut
+  if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
+  return `${text}${suffix}`;
 }
 
 const ACTION_STATES = { fix: 'addressed', defer: 'deferred', wontfix: 'wontfix', note: 'noted' };
@@ -89,7 +107,10 @@ export function getBabysitExitCode(result) {
 const terminalLine = (text) => String(text ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
 
 // The terminal lines `babysit` prints for one per-PR result, each with the
-// stream it goes to (`error: true` for stderr). Every entry is one line.
+// stream it goes to (`error: true` for stderr). Every entry is one line. A
+// processed PR also lists the comments left for the next run and the reason a
+// delivery or reconcile pass gives: without them a "failed N" count, or a line
+// of zero counts, would come with no explanation.
 export function describeBabysitResult(r) {
   const name = `${r.owner}/${r.repo}${r.number !== undefined ? `#${r.number}` : ''}`;
   if (r.error) return [{ error: true, text: `❌ ${name}: ${terminalLine(r.error)}` }];
@@ -104,13 +125,15 @@ export function describeBabysitResult(r) {
       ...(r.undecided || []).map(id => ({ error: false, text: `   ???     ${id}: no triage decision` }))
     ];
   }
-  const c = r.counts;
+  const c = r.counts || {};
   return [
     {
       error: false,
-      text: `🔧 ${name}: addressed ${c.addressed}, deferred ${c.deferred}, wontfix ${c.wontfix}, noted ${c.noted}, failed ${c.failed}${r.commitSha ? ` (pushed ${r.commitSha.slice(0, 12)})` : ''}`
+      text: `🔧 ${name}: addressed ${c.addressed ?? 0}, deferred ${c.deferred ?? 0}, wontfix ${c.wontfix ?? 0}, noted ${c.noted ?? 0}, failed ${c.failed ?? 0}${r.commitSha ? ` (pushed ${r.commitSha.slice(0, 12)})` : ''}`
     },
-    ...(r.failures || []).map(f => ({ error: true, text: `   ❌ ${f.id}: ${terminalLine(f.error)}` }))
+    ...(r.reason ? [{ error: false, text: `   ${terminalLine(r.reason)}` }] : []),
+    ...(r.failures || []).map(f => ({ error: true, text: `   ❌ ${f.id}: ${terminalLine(f.error)}` })),
+    ...(r.retrying || []).map(f => ({ error: true, text: `   ↻  ${f.id}: ${terminalLine(f.error)} (retried next run)` }))
   ];
 }
 
@@ -240,7 +263,7 @@ export function inlineReplyBody(comment, decision, fix, { reReview = true } = {}
     default:
       text = `${lead}Noted. ${decision.reasoning}${decision.plan ? `\n\nSee: ${decision.plan}` : ''}`;
   }
-  return redactSecrets(`${text}\n\n${REPLY_MARKER}`);
+  return fitCommentBody(redactSecrets(`${text}\n\n${REPLY_MARKER}`));
 }
 
 function giveUpText(error) {
@@ -249,7 +272,7 @@ function giveUpText(error) {
 
 function giveUpReplyBody(comment, error) {
   const mention = mentionFor(comment.user);
-  return redactSecrets(`${mention ? `${mention} ` : ''}${giveUpText(error)}\n\n${REPLY_MARKER}`);
+  return fitCommentBody(redactSecrets(`${mention ? `${mention} ` : ''}${giveUpText(error)}\n\n${REPLY_MARKER}`));
 }
 
 // One PR comment covering review bodies and issue comments, which (unlike
@@ -284,7 +307,7 @@ export function summaryCommentBody(entries, fix, asked = new Set()) {
     parts.push('', `${reReview.join(' ')} please re-review the latest changes.`);
   }
   parts.push('', REPLY_MARKER);
-  return redactSecrets(parts.join('\n'));
+  return fitCommentBody(redactSecrets(parts.join('\n')));
 }
 
 function forkNoticeBody(pr, label) {
@@ -723,7 +746,9 @@ export class Babysitter {
           reasoning: decision.reasoning,
           plan: decision.plan
         })),
-        undecided: failures.map(f => f.comment.id)
+        // A comment whose triage batch could not start has no decision either;
+        // leaving it out would make the plan look complete
+        undecided: [...failures, ...retrying].map(f => f.comment.id)
       };
     }
 
@@ -926,7 +951,7 @@ export class Babysitter {
       await git(['init', '-q', '--bare', pushDir], { cwd: pushDir });
       // Runs with the untrusted clone config, but without any credential
       await git(['push', '-q', pushDir, `${sha}:refs/heads/${headRef}`]);
-      if (!isFreshPushConfig(await run(['config', '--file', path.join(pushDir, 'config'), '--name-only', '--list'], { cwd: pushDir }))) {
+      if (!isFreshPushConfig(await run(pushConfigListArgs(pushDir), { cwd: pushDir }))) {
         return { ok: false, error: 'push repository config tampered' };
       }
 
@@ -1104,9 +1129,11 @@ export class Babysitter {
   async deliver(ctx, delivery, counts) {
     const { client, ledger } = ctx;
     const { owner, repo, pr: number } = delivery;
+    // Pending replies recorded before bodies were capped are cut here as well
+    const body = fitCommentBody(delivery.body);
     const reply = delivery.kind === 'inline'
-      ? await client.replyToReviewComment(owner, repo, number, delivery.replyToId, delivery.body)
-      : await client.createIssueComment(owner, repo, number, delivery.body);
+      ? await client.replyToReviewComment(owner, repo, number, delivery.replyToId, body)
+      : await client.createIssueComment(owner, repo, number, body);
     if (reply.success) {
       ledger.completeDelivery(delivery.id, reply.data.id);
       for (const key of delivery.keys) {

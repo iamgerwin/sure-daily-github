@@ -38,7 +38,7 @@ runs a babysit scan after the regular commit/issue execution, on the same cron.
 ```yaml
 babysit:
   enabled: false              # scheduler opt-in (the CLI command works regardless)
-  label: babysit              # label that marks a PR for babysitting
+  label: babysit              # label that marks a PR (one name, no commas, max 50 chars)
   engine: opencode            # opencode | claude
   model: openai/gpt-6.1-sol   # engine model
   ownPRsOnly: true            # only PRs authored by the token's user
@@ -204,7 +204,7 @@ interpreter gap completely requires running the engine in a container.
    detected the same way as `fix-conflicts` (`npm test` after installing
    from the npm, pnpm, yarn or bun lockfile, `yarn test` for a yarn one, or with `npm install` when
    dependencies are declared but no lockfile is committed, a `Makefile`
-   `test` target, a `composer.json` `test` script after `composer install`,
+   `test` target (always run as if declared `.PHONY`), a `composer.json` `test` script after `composer install`,
    `go test ./...` for a `go.mod`, `cargo test` for a `Cargo.toml`,
    `swift test` for a `Package.swift`, or
    `mvn -B test` / `gradle test` for a Maven or Gradle build, via its
@@ -243,6 +243,11 @@ interpreter gap completely requires running the engine in a container.
    (`sk-ant-`) of 20 or more characters after the prefix. The engine reads
    PR code and command output, so its reasoning can quote a key; the reply is
    still posted, without it.
+
+   GitHub rejects a comment over 65,536 characters, so a reply or summary
+   that would exceed it (long engine reasoning, many summarized comments) is
+   cut to fit, with a truncation note, and keeps the `<!-- sdg-babysit -->`
+   marker at the end.
 
 ## Reply delivery
 
@@ -296,7 +301,8 @@ change the work tree after the engine is done.
 
 ## Per-comment memory (ledger)
 
-`data/babysitter-state.json` (override with `SDG_BABYSITTER_STATE_FILE`)
+`data/babysitter-state.json` (override with `SDG_BABYSITTER_STATE_FILE`; a
+relative value is resolved against the project root, not the working directory)
 records each comment, keyed by repository, PR, and comment id. Each entry
 holds its state, the PR head SHA at handling time, the action, the reply id,
 and the commit SHA. Writes are atomic (write, then rename). A corrupt or

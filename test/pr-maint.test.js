@@ -209,6 +209,25 @@ test('recordEscalation: the third escalation in 7 days sticks as flapping; an ac
   assert.equal(third.history.length, 3);
 });
 
+test('recordEscalation: escalations stamped ahead of a clock stepped back do not make a new one flapping', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  // Two past escalations recorded before the clock was stepped back 30 days
+  // (an unsynced RTC after a reboot); before, they counted for 37 days
+  const escalations = { 5: { reason: 'attempts', active: false, history: [NOW + 30 * DAY, NOW + 31 * DAY], clears: [] } };
+  const next = recordEscalation(escalations, 5, { reason: 'attempts', headSha: 'x', now: NOW });
+  assert.equal(next.reason, 'attempts');
+  assert.deepEqual(next.history, [NOW]);
+
+  // Escalations stamped within the window either side still count
+  const near = { 6: { reason: 'attempts', active: false, history: [NOW - 1000, NOW + 1000], clears: [] } };
+  assert.equal(recordEscalation(near, 6, { reason: 'attempts', headSha: 'x', now: NOW }).reason, 'flapping');
+  const edge = NEEDS_HUMAN_WINDOW_MS;
+  const atEdge = { 7: { reason: 'attempts', active: false, history: [NOW - 1000, NOW + edge], clears: [] } };
+  assert.equal(recordEscalation(atEdge, 7, { reason: 'attempts', headSha: 'x', now: NOW }).reason, 'attempts');
+  const insideEdge = { 8: { reason: 'attempts', active: false, history: [NOW - 1000, NOW + edge - 1], clears: [] } };
+  assert.equal(recordEscalation(insideEdge, 8, { reason: 'attempts', headSha: 'x', now: NOW }).reason, 'flapping');
+});
+
 test('decide: an unchanged fingerprint in the same mode plans nothing; a mode change re-decides', () => {
   const ledger = emptyLedger();
   ledger.prs['1'] = { fingerprint: fingerprint(pr(1)), mode: 'act' };
@@ -305,6 +324,26 @@ test('the waiting status never reports review threads as done when some were not
     '0 unresolved of the first 2 review threads, 1 more not read');
   // Failing checks still come first
   assert.equal(targetLifecycle(pr(1, { checks: 'FAILURE', reviewThreads: resolved, reviewThreadCount: 3 })).next, 'checks are failing');
+});
+
+test('fingerprint sees the base branch, which the sticky names for a conflicting PR', () => {
+  assert.notEqual(fingerprint(pr(1, { baseRefName: 'develop' })), fingerprint(pr(1)));
+});
+
+test('decide: retargeting a still-conflicting PR re-decides it and refreshes the sticky with the new base', () => {
+  const conflicting = (base) => pr(1, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY', labels: ['sdg:conflict'], baseRefName: base, mergePolicy: 'PENDING' });
+  const [first] = only([conflicting('develop')]);
+  const body = first.actions.find(a => a.type === 'comment.upsert').payload.body;
+  assert.match(body, /merge conflicts with `develop`/);
+
+  const ledger = emptyLedger();
+  ledger.prs['1'] = { fingerprint: first.fingerprint, mode: 'act', stickyHash: sha1(body), managedLabels: first.managedLabels };
+  assert.deepEqual(only([conflicting('develop')], ledger)[0].actions, []);
+
+  const [retargeted] = only([conflicting('master')], ledger);
+  assert.equal(retargeted.changed, true);
+  assert.deepEqual(types(retargeted), ['comment.upsert']);
+  assert.match(retargeted.actions[0].payload.body, /merge conflicts with `master`/);
 });
 
 test('fingerprint is stable across label order and unaffected by our own merge-policy status', () => {
