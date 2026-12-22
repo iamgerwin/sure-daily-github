@@ -6,11 +6,12 @@ import config from '../config/loader.js';
 import logger from '../utils/logger.js';
 import { acquireRunLock } from '../utils/run-lock.js';
 import { runGit, gitAuthEnv, scrubEnv } from '../utils/git.js';
-import { detectTestCommand, runTestCommand, killActiveTests, tailLines } from '../utils/test-detector.js';
+import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure } from '../utils/test-detector.js';
 import { BabysitterLedger, MAX_ATTEMPTS, PUSHED_STATE } from '../utils/babysitter-ledger.js';
 import { createReviewEngine } from '../utils/review-engine.js';
 import { killActiveEngines } from '../utils/process.js';
-import { isFreshPushConfig } from './conflict-fixer.js';
+import { tailChars } from '../utils/text-cut.js';
+import { isFreshPushConfig, pushConfigListArgs } from './conflict-fixer.js';
 
 // Threat model: the engine runs inside the PR checkout and may execute PR code
 // (e.g. `npm test`), as does the test gate. From the moment the engine starts,
@@ -25,7 +26,45 @@ const PUSH_BLOCKED_PROTOCOLS = ['ext', 'file', 'git', 'ssh'];
 
 // Appended to every comment babysit posts so its own replies are never triaged
 export const REPLY_MARKER = '<!-- sdg-babysit -->';
-export const ATTRIBUTION_PATTERN = /Co-Authored-By|Generated with/i;
+// An attribution line: a co-author trailer, a "Generated with" footer, the
+// robot emoji such footers start with, or any `*-by:` trailer (Assisted-by,
+// Generated-by, Signed-off-by...) naming Claude or Anthropic. Trailers naming
+// people are kept, and so is a subject or body line that only mentions Claude
+// (a commit fixing a Claude API client). Multiline, so the check of a whole
+// log anchors each trailer at the start of its own line.
+export const ATTRIBUTION_PATTERN = /Co-Authored-By|Generated[ -]with|^[ \t]*[A-Za-z][\w-]*-by:.*(?:\bClaude\b|\bAnthropic\b|@anthropic\.com)|\u{1F916}/imu;
+
+// Credentials a reply must never publish: GitHub classic, OAuth, user, server
+// and refresh tokens, fine-grained PATs, and Anthropic API keys. The engine
+// reads the PR checkout and its own output, so a key from a planted file or a
+// failing command can end up in its reasoning; the length floor leaves bare
+// prefixes and identifiers such as `ghs_token` readable.
+const SECRET_TOKEN_PATTERN = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,})/g;
+export const REDACTED = '[redacted]';
+
+// Replies are queued in the ledger and posted publicly, so engine-written text
+// is redacted rather than refused: the reviewer still gets the reply.
+export function redactSecrets(text) {
+  return String(text).replace(SECRET_TOKEN_PATTERN, REDACTED);
+}
+
+// GitHub rejects a comment body over 65,536 characters with a 422. The body is
+// built from engine reasoning and every summarized comment, so a long one
+// would fail every retry until the reply is abandoned unposted.
+export const MAX_COMMENT_CHARS = 65536;
+const TRUNCATION_NOTE = '\n\n... (truncated to fit GitHub\'s comment size limit)';
+
+// Cuts an oversized reply to the limit, keeping the trailing REPLY_MARKER so
+// the cut reply is still recognized as babysit's own and never triaged
+export function fitCommentBody(body, max = MAX_COMMENT_CHARS) {
+  if (typeof body !== 'string' || body.length <= max) return body;
+  const suffix = `${TRUNCATION_NOTE}\n\n${REPLY_MARKER}`;
+  let text = body.endsWith(REPLY_MARKER) ? body.slice(0, -REPLY_MARKER.length).trimEnd() : body;
+  text = text.slice(0, Math.max(0, max - suffix.length));
+  // Do not leave half of a surrogate pair (an emoji) at the cut
+  if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
+  return `${text}${suffix}`;
+}
 
 const ACTION_STATES = { fix: 'addressed', defer: 'deferred', wontfix: 'wontfix', note: 'noted' };
 const STATE_LABELS = { addressed: 'fixed', deferred: 'deferred', wontfix: "won't fix", noted: 'noted' };
@@ -61,6 +100,41 @@ const sameLogin = (a, b) => typeof a === 'string' && typeof b === 'string' && a.
 export function getBabysitExitCode(result) {
   if (!result?.success) return 1;
   return result.summary?.failed > 0 ? 1 : 0;
+}
+
+// Engine reasoning and git stderr often span several lines; printed raw, the
+// second line starts at column 0 and reads as a new entry in the CLI list
+const terminalLine = (text) => String(text ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+
+// The terminal lines `babysit` prints for one per-PR result, each with the
+// stream it goes to (`error: true` for stderr). Every entry is one line. A
+// processed PR also lists the comments left for the next run and the reason a
+// delivery or reconcile pass gives: without them a "failed N" count, or a line
+// of zero counts, would come with no explanation.
+export function describeBabysitResult(r) {
+  const name = `${r.owner}/${r.repo}${r.number !== undefined ? `#${r.number}` : ''}`;
+  if (r.error) return [{ error: true, text: `❌ ${name}: ${terminalLine(r.error)}` }];
+  if (r.skipped) return [{ error: false, text: `⏭️  ${name}: ${terminalLine(r.reason)}` }];
+  if (r.planned) {
+    return [
+      { error: false, text: `📝 ${name}: ${r.planned.length} planned action(s)` },
+      ...r.planned.map(p => ({
+        error: false,
+        text: `   ${String(p.action).padEnd(7)} ${p.id} by ${p.author}: ${terminalLine(p.reasoning)}`
+      })),
+      ...(r.undecided || []).map(id => ({ error: false, text: `   ???     ${id}: no triage decision` }))
+    ];
+  }
+  const c = r.counts || {};
+  return [
+    {
+      error: false,
+      text: `🔧 ${name}: addressed ${c.addressed ?? 0}, deferred ${c.deferred ?? 0}, wontfix ${c.wontfix ?? 0}, noted ${c.noted ?? 0}, failed ${c.failed ?? 0}${r.commitSha ? ` (pushed ${r.commitSha.slice(0, 12)})` : ''}`
+    },
+    ...(r.reason ? [{ error: false, text: `   ${terminalLine(r.reason)}` }] : []),
+    ...(r.failures || []).map(f => ({ error: true, text: `   ❌ ${f.id}: ${terminalLine(f.error)}` })),
+    ...(r.retrying || []).map(f => ({ error: true, text: `   ↻  ${f.id}: ${terminalLine(f.error)} (retried next run)` }))
+  ];
 }
 
 // Drops Co-Authored-By trailers and "Generated with" footers from a commit message
@@ -107,7 +181,7 @@ export function normalizeComments({ reviewComments = [], reviews = [], issueComm
       ...base('review_comment', raw),
       path: raw.path || null,
       line: raw.line ?? raw.original_line ?? null,
-      diffHunk: raw.diff_hunk ? raw.diff_hunk.slice(-MAX_HUNK_CHARS) : null,
+      diffHunk: raw.diff_hunk ? tailChars(raw.diff_hunk, MAX_HUNK_CHARS) : null,
       // Replies must target the top-level comment of the thread
       replyToId: raw.in_reply_to_id || raw.id
     })),
@@ -189,7 +263,7 @@ export function inlineReplyBody(comment, decision, fix, { reReview = true } = {}
     default:
       text = `${lead}Noted. ${decision.reasoning}${decision.plan ? `\n\nSee: ${decision.plan}` : ''}`;
   }
-  return `${text}\n\n${REPLY_MARKER}`;
+  return fitCommentBody(redactSecrets(`${text}\n\n${REPLY_MARKER}`));
 }
 
 function giveUpText(error) {
@@ -198,13 +272,21 @@ function giveUpText(error) {
 
 function giveUpReplyBody(comment, error) {
   const mention = mentionFor(comment.user);
-  return `${mention ? `${mention} ` : ''}${giveUpText(error)}\n\n${REPLY_MARKER}`;
+  return fitCommentBody(redactSecrets(`${mention ? `${mention} ` : ''}${giveUpText(error)}\n\n${REPLY_MARKER}`));
 }
 
 // One PR comment covering review bodies and issue comments, which (unlike
 // inline threads) cannot be replied to individually. Bots are only asked to
 // re-review when this run pushed a commit (`fix`), and only those not already
 // asked (`asked`) for that head.
+// Each summary entry is one markdown list item. A line break inside it (CRLF
+// or a bare CR from engine output, or the multi-line stderr of a rejected git
+// push in a failure) would end the item early: a following "- ", "#", "---"
+// or fence line renders as its own block and breaks the rest of the list.
+function oneLine(text) {
+  return String(text).replace(/\s*[\r\n]+\s*/g, ' ').trim();
+}
+
 export function summaryCommentBody(entries, fix, asked = new Set()) {
   const bots = new Set();
   const lines = entries.map(({ comment, decision, failed, error }) => {
@@ -213,10 +295,10 @@ export function summaryCommentBody(entries, fix, asked = new Set()) {
     const what = comment.kind === 'review' ? 'review' : 'comment';
     const ref = comment.url ? `[${what}](${comment.url})` : what;
     const prefix = `- ${ref} by \`${comment.author}\``;
-    if (failed) return `${prefix}: **failed**: ${giveUpText(error)}`;
+    if (failed) return `${prefix}: **failed**: ${oneLine(giveUpText(error))}`;
     const state = ACTION_STATES[decision.action];
     const detail = decision.action === 'fix' ? fixDetail(comment, decision, fix) : decision.reasoning;
-    return `${prefix}: **${STATE_LABELS[state]}**: ${detail.replace(/\n+/g, ' ')}`;
+    return `${prefix}: **${STATE_LABELS[state]}**: ${oneLine(detail)}`;
   });
 
   const parts = ['Babysit update for review feedback on this PR:', '', ...lines];
@@ -225,7 +307,7 @@ export function summaryCommentBody(entries, fix, asked = new Set()) {
     parts.push('', `${reReview.join(' ')} please re-review the latest changes.`);
   }
   parts.push('', REPLY_MARKER);
-  return parts.join('\n');
+  return fitCommentBody(redactSecrets(parts.join('\n')));
 }
 
 function forkNoticeBody(pr, label) {
@@ -355,6 +437,10 @@ export class Babysitter {
   async run(cfg, { repos = [], pr = null, dryRun = false } = {}) {
     const settings = cfg.babysit;
     const results = [];
+    // general.dryRun applies here as it does to run and fix-conflicts: the
+    // scheduler starts this scan without options, so a config left in dry
+    // run would otherwise preview commits but still push and reply here
+    dryRun = dryRun || cfg.general?.dryRun === true;
 
     try {
       const selected = selectRepositories(cfg.repositories, repos);
@@ -632,12 +718,16 @@ export class Babysitter {
       // A failed triage batch only affects its own comments, also when every
       // batch failed
       const failedBatch = batchFailureMap(triage.batchFailures);
+      const contradicted = new Set(triage.conflicting || []);
+      const rejected = new Map((triage.invalid || []).map(entry => [entry.id, entry.error]));
       for (const comment of pending) {
         const batch = failedBatch.get(comment.id);
         const decision = byId.get(comment.id);
         if (batch?.infra) retrying.push({ comment, error: `triage failed: ${batch.error}` });
         else if (batch) failures.push({ comment, action: null, error: `triage failed: ${batch.error}` });
         else if (decision) plan.push({ comment, decision });
+        else if (contradicted.has(comment.id)) failures.push({ comment, action: null, error: 'triage gave conflicting actions for this comment' });
+        else if (rejected.has(comment.id)) failures.push({ comment, action: null, error: `triage entry was invalid: ${rejected.get(comment.id)}` });
         else failures.push({ comment, action: null, error: 'triage returned no decision for this comment' });
       }
     }
@@ -656,7 +746,9 @@ export class Babysitter {
           reasoning: decision.reasoning,
           plan: decision.plan
         })),
-        undecided: failures.map(f => f.comment.id)
+        // A comment whose triage batch could not start has no decision either;
+        // leaving it out would make the plan look complete
+        undecided: [...failures, ...retrying].map(f => f.comment.id)
       };
     }
 
@@ -859,7 +951,7 @@ export class Babysitter {
       await git(['init', '-q', '--bare', pushDir], { cwd: pushDir });
       // Runs with the untrusted clone config, but without any credential
       await git(['push', '-q', pushDir, `${sha}:refs/heads/${headRef}`]);
-      if (!isFreshPushConfig(await run(['config', '--file', path.join(pushDir, 'config'), '--name-only', '--list'], { cwd: pushDir }))) {
+      if (!isFreshPushConfig(await run(pushConfigListArgs(pushDir), { cwd: pushDir }))) {
         return { ok: false, error: 'push repository config tampered' };
       }
 
@@ -933,12 +1025,15 @@ export class Babysitter {
 
     for (const { command, label } of steps) {
       const result = await this.runCommand(command, { cwd: dir, env, timeoutMs });
+      // What a hung command printed last shows where it stopped, so a timeout
+      // logs the output tail just as a failure does (fix-conflicts keeps both)
       if (result.timedOut) {
+        logger.warn('Babysit test gate timed out', { command, output: tailLines(result.output, OUTPUT_TAIL_LINES) });
         return { ok: false, error: `${label} timed out after ${ctx.settings.testTimeoutMinutes} minutes (${command})` };
       }
       if (result.code !== 0) {
-        logger.warn('Babysit test gate failed', { command, output: tailLines(result.output, OUTPUT_TAIL_LINES) });
-        return { ok: false, error: `${label} failed (${command})` };
+        logger.warn('Babysit test gate failed', { command, signal: result.signal ?? null, output: tailLines(result.output, OUTPUT_TAIL_LINES) });
+        return { ok: false, error: describeStepFailure(label, command, result) };
       }
     }
     return { ok: true };
@@ -969,7 +1064,8 @@ export class Babysitter {
         pr: number,
         headSha,
         action: decision.action,
-        reasoning: decision.reasoning,
+        // The ledger is kept on disk (and copied to .bak when unreadable)
+        reasoning: decision.reasoning == null ? decision.reasoning : redactSecrets(decision.reasoning),
         commitSha: decision.action === 'fix' ? fix.commitSha : null
       }, { save: false });
       if (comment.kind !== 'review_comment') {
@@ -1033,9 +1129,11 @@ export class Babysitter {
   async deliver(ctx, delivery, counts) {
     const { client, ledger } = ctx;
     const { owner, repo, pr: number } = delivery;
+    // Pending replies recorded before bodies were capped are cut here as well
+    const body = fitCommentBody(delivery.body);
     const reply = delivery.kind === 'inline'
-      ? await client.replyToReviewComment(owner, repo, number, delivery.replyToId, delivery.body)
-      : await client.createIssueComment(owner, repo, number, delivery.body);
+      ? await client.replyToReviewComment(owner, repo, number, delivery.replyToId, body)
+      : await client.createIssueComment(owner, repo, number, body);
     if (reply.success) {
       ledger.completeDelivery(delivery.id, reply.data.id);
       for (const key of delivery.keys) {
