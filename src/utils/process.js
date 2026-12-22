@@ -19,9 +19,19 @@ export function clampTimerMs(ms) {
 // so the set never holds more than the groups that are actually alive.
 const activeGroups = new Set();
 
+// Keeps the last `max` UTF-16 code units of text. A cut that lands inside a
+// surrogate pair (an emoji or other astral character) would leave a lone low
+// surrogate at the start, which renders as U+FFFD once posted to GitHub, so
+// that half is dropped too.
+export function keepTail(text, max) {
+  if (text.length <= max) return text;
+  const tail = text.slice(-max);
+  const first = tail.charCodeAt(0);
+  return first >= 0xdc00 && first <= 0xdfff ? tail.slice(1) : tail;
+}
+
 function appendTail(buffer, chunk) {
-  const next = buffer + chunk;
-  return next.length > MAX_OUTPUT_CHARS ? next.slice(-MAX_OUTPUT_CHARS) : next;
+  return keepTail(buffer + chunk, MAX_OUTPUT_CHARS);
 }
 
 function signalGroup(pid, signal) {
@@ -63,7 +73,8 @@ export async function killActiveEngines({ graceMs = KILL_GRACE_MS } = {}) {
 
 // Spawns a command without a shell and resolves (never rejects) with
 // { code, signal, stdout, stderr, timedOut, error }. On timeout the whole
-// process group is killed so `npm test` grandchildren cannot linger. `input`
+// process group is killed so `npm test` grandchildren cannot linger, and when
+// the command exits, whatever it left running in its group is killed. `input`
 // is written to stdin (prompts go there, not into argv).
 export function runProcess(cmd, args = [], { cwd, env = process.env, timeoutMs = 0, input = null } = {}) {
   return new Promise((resolve) => {
@@ -108,6 +119,14 @@ export function runProcess(cmd, args = [], { cwd, env = process.env, timeoutMs =
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk) => { stdout = appendTail(stdout, chunk); });
     child.stderr.on('data', (chunk) => { stderr = appendTail(stderr, chunk); });
+    // Once the command itself exits, anything it left running in its group
+    // (a backgrounded server or watcher) is an orphan: kill it, as the test
+    // gate does, so it cannot hold stdout open and stall 'close' until the
+    // timeout (reporting a finished engine run as timed out, or hanging for
+    // good without one), or change the work tree after the engine is done
+    child.on('exit', () => {
+      if (detached) signalGroup(child.pid, 'SIGKILL');
+    });
     child.on('error', (error) => finish({ code: null, error }));
     child.on('close', (code, signal) => finish({ code, signal }));
     if (input !== null) {
