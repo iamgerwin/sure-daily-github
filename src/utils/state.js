@@ -6,14 +6,40 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import '../config/env.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_STATE_FILE = path.join(__dirname, '../../data/state.json');
+const PROJECT_ROOT = path.join(__dirname, '../..');
+const DEFAULT_STATE_FILE = path.join(PROJECT_ROOT, 'data/state.json');
+
+// A relative override is anchored to the project root like the default:
+// resolved against the working directory, the scheduler service and a manual
+// `cli.js run` started elsewhere would read two different state files, and the
+// second would repeat every commit and issue the first already counted today.
+// Surrounding whitespace (a systemd Environment= line) is ignored, and a blank
+// value keeps the default.
+export function stateFilePath() {
+  const text = String(process.env.SDG_STATE_FILE ?? '').trim();
+  return text ? path.resolve(PROJECT_ROOT, text) : DEFAULT_STATE_FILE;
+}
+
+// A leading UTF-8 byte order mark, which JSON.parse does not accept
+export const stripBom = (text) => (text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text);
 
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const isCount = (value) => Number.isInteger(value) && value >= 0;
 
+// Year, month, day and hour of `now` in `timezone`. hourCycle h23 pins
+// midnight to "00": `hour12: false` may resolve to h24 and render it as "24",
+// which would key the first hour of a day apart from what template-date.js
+// (already h23) and every other runtime produce.
+function zonedHourParts(timezone, now) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23'
+  }).formatToParts(now);
+  return Object.fromEntries(parts.map(p => [p.type, p.value]));
+}
+
 export class StateManager {
   constructor(options = {}) {
-    this.filePath = options.filePath || process.env.SDG_STATE_FILE || DEFAULT_STATE_FILE;
+    this.filePath = options.filePath || stateFilePath();
     this.state = this.load();
   }
 
@@ -21,7 +47,10 @@ export class StateManager {
     try {
       if (fs.existsSync(this.filePath)) {
         const data = fs.readFileSync(this.filePath, 'utf8');
-        const parsed = JSON.parse(data);
+        // An editor that saves UTF-8 with a byte order mark (Notepad, some
+        // Windows tools) leaves valid JSON that JSON.parse rejects; resetting
+        // it would zero every counter and repeat today's commits and issues
+        const parsed = JSON.parse(stripBom(data));
         // Valid JSON of the wrong shape is replaced on the next save, so it is
         // backed up like unparseable state. Only a malformed repositories
         // section is reset; the rest (e.g. the round-robin cursor) is kept.
@@ -44,11 +73,19 @@ export class StateManager {
     return { repositories: {}, meta: { version: 2 } };
   }
 
+  // The next save replaces the file with the reset state, so the message says
+  // whether the original survived: a file that cannot be read (permissions)
+  // cannot be copied either, and keeping quiet about it would hide that every
+  // counter is about to be lost
   backup(message) {
+    const backupFile = `${this.filePath}.bak`;
+    let kept = `the original is kept at ${backupFile}`;
     try {
-      fs.copyFileSync(this.filePath, `${this.filePath}.bak`);
-    } catch (_) {}
-    console.error(message);
+      fs.copyFileSync(this.filePath, backupFile);
+    } catch (error) {
+      kept = `the original could not be copied to ${backupFile} (${error.message}) and the next save replaces it`;
+    }
+    console.error(`${message}; ${kept}`);
   }
 
   // Throws on failure: a commit or issue whose count cannot be persisted would
@@ -110,18 +147,11 @@ export class StateManager {
 
   // Compute period keys respecting timezone
   getPeriodKeys(timezone = 'UTC', now = new Date()) {
-    // Use Intl to format parts in timezone
-    const fmt = (opts) => new Intl.DateTimeFormat('en-CA', { timeZone: timezone, ...opts });
-    const parts = Object.fromEntries(fmt({ year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hour12: false }).formatToParts(now).map(p => [p.type, p.value]));
-    const y = parts.year;
-    const m = parts.month;
-    const d = parts.day;
-    const H = parts.hour;
+    const { year: y, month: m, day: d, hour: H } = zonedHourParts(timezone, now);
 
-    // ISO week number
-    const tzNowStr = fmt({ year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
-    const [yy, mm, dd] = tzNowStr.split('-').map(Number);
-    const date = new Date(Date.UTC(yy, mm - 1, dd));
+    // ISO week number, from the same parts: a formatted date string's layout
+    // depends on the ICU locale data Node ships with, so splitting it is fragile
+    const date = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)));
     // Thursday in current week decides the year
     date.setUTCDate(date.getUTCDate() + 4 - (date.getUTCDay() || 7));
     const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
@@ -156,9 +186,7 @@ export class StateManager {
     for (const deltaMin of [-60, -30, 30, 60]) {
       const other = new Date(now.getTime() + deltaMin * 60 * 1000);
       if (this.getUtcOffset(timezone, other) === offset) continue;
-      const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
-        timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hour12: false
-      }).formatToParts(other).map(p => [p.type, p.value]));
+      const parts = zonedHourParts(timezone, other);
       if (`${parts.year}-${parts.month}-${parts.day}T${parts.hour}` === hourKey) return true;
     }
     return false;
@@ -269,7 +297,10 @@ export class StateManager {
     const repoState = this.getRepoState(owner, repo);
     const day = this.getPeriodKeys(timezone, now).daily;
     const saved = repoState.dailyTarget;
-    if (saved?.day === day && saved.min === min && saved.max === max && Number.isInteger(saved.value)) {
+    // A value outside its own range (hand edit, older schema) is re-rolled: 0
+    // would block the repository all day and a huge one would lift the cap
+    if (saved?.day === day && saved.min === min && saved.max === max
+      && Number.isInteger(saved.value) && saved.value >= min && saved.value <= max) {
       return saved.value;
     }
     const value = crypto.randomInt(min, max + 1);
@@ -290,9 +321,20 @@ export class StateManager {
     return Number.isInteger(index) && index >= 0 ? index : 0;
   }
 
+  // A failed save leaves the cursor where it was: the scheduler keeps this
+  // state in memory across ticks, so a moved but unsaved cursor would skip
+  // repositories on the next tick and be persisted by the next successful save
   setRoundRobinIndex(index) {
+    const hadCursor = Object.hasOwn(this.state, 'roundRobin');
+    const previous = this.state.roundRobin;
     this.state.roundRobin = { index };
-    this.save();
+    try {
+      this.save();
+    } catch (error) {
+      if (hadCursor) this.state.roundRobin = previous;
+      else delete this.state.roundRobin;
+      throw error;
+    }
   }
 
   // Backward compatible methods

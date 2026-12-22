@@ -152,7 +152,7 @@ To pull latest changes:
 ```bash
 cd /opt/sure-daily-github
 sudo su - suredaily
-git pull origin main
+git pull origin master
 npm install
 exit
 sudo systemctl restart sure-daily-github
