@@ -104,19 +104,6 @@ test('a corrupt ledger is backed up and replaced with an empty one', (t) => {
   }
 });
 
-test('a corrupt ledger report names the .bak copy holding the original', (t) => {
-  const filePath = tmpLedgerPath();
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, '{"comments": ');
-  const errors = [];
-  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
-
-  new BabysitterLedger({ filePath });
-  assert.equal(errors.length, 1);
-  assert.match(errors[0], /Error loading babysitter ledger/);
-  assert.match(errors[0], /the original is kept at .*\.json\.bak/);
-});
-
 test('a corrupt ledger reports that the original was kept at .bak', (t) => {
   const filePath = tmpLedgerPath();
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -127,7 +114,7 @@ test('a corrupt ledger reports that the original was kept at .bak', (t) => {
   new BabysitterLedger({ filePath });
 
   assert.equal(errors.length, 1);
-  assert.match(errors[0], /babysitter ledger/);
+  assert.match(errors[0], /Error loading babysitter ledger/);
   assert.ok(errors[0].includes(`the original is kept at ${filePath}.bak`), errors[0]);
 });
 
