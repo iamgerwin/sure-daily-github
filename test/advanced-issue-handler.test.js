@@ -501,8 +501,9 @@ test('status reports unparseable stored times as absent instead of throwing', as
   const { lastDailyReset, repositories: [status] } = await handler.getStatus([repo()], 'UTC');
 
   assert.equal(lastDailyReset, null);
-  assert.equal(status.lastIssueTime, 'Never');
-  assert.equal(status.nextIssueTime, 'Any time');
+  // Present but unreadable is not the same as never set; 1e20 still holds the run back
+  assert.equal(status.lastIssueTime, 'Unknown');
+  assert.equal(status.nextIssueTime, 'Unknown');
 });
 
 test('status reports today\'s progress when state is from the current day', async () => {
@@ -1198,6 +1199,26 @@ test('a template label that repeats a repository label is sent once', async () =
   await handler.processRepositories([repo({ labels: ['automated', 'BUG'] })], null, false, cfg);
   assert.equal(created.length, 1);
   assert.deepEqual(created[0].labels, ['Automated', 'bug']);
+});
+
+test('status reports unreadable stored issue times instead of throwing', async () => {
+  const { handler } = createHandler();
+  writeState(handler, {
+    lastDailyReset: new Date().toISOString(),
+    repositories: {
+      // A hand-edited string and a number past the Date range (which still holds the run back)
+      'me/demo': { issuesCreatedToday: 1, lastIssueTime: 'yesterday', todayTarget: 3, nextIssueTime: 1e20 },
+      'me/other': { issuesCreatedToday: 1, lastIssueTime: 1e20, todayTarget: 3, nextIssueTime: 'soon' }
+    }
+  });
+
+  const { repositories: [demo, other] } = await handler.getStatus([repo(), repo({ repo: 'other' })], 'UTC');
+
+  assert.equal(demo.lastIssueTime, 'Unknown');
+  assert.equal(demo.nextIssueTime, 'Unknown');
+  assert.equal(other.lastIssueTime, 'Unknown');
+  // A non-numeric value never makes the run wait (now < 'soon' is false)
+  assert.equal(other.nextIssueTime, 'Any time');
 });
 
 // A run started just before midnight crosses it during the pause between

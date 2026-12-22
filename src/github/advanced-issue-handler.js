@@ -585,7 +585,7 @@ class AdvancedIssueHandler {
         : todayState.nextIssueTime;
       // An elapsed interval no longer holds the repo back (processRepositories
       // only waits while now < nextIssueTime), so it must not read as a future time
-      const nextIssueAt = nextIssueTime && now < nextIssueTime ? toIsoOrNull(nextIssueTime) : null;
+      const waiting = nextIssueTime && now < nextIssueTime;
       // A target rolled for a dailyTarget that has since been edited is
       // replaced by the next run, so it is not the target that run works to
       const targetApplies = !repo.dailyTarget || this.keepsTodayTarget(todayState, repo.dailyTarget);
@@ -593,16 +593,20 @@ class AdvancedIssueHandler {
         repo: `${repo.owner}/${repo.repo}`,
         issuesCreatedToday: todayState.issuesCreatedToday || 0,
         todayTarget: (targetApplies && todayState.todayTarget) || 'Not set',
-        lastIssueTime: toIsoOrNull(repoState.lastIssueTime) || 'Never',
-        nextIssueTime: nextIssueAt || 'Any time'
+        // A stored time that is no instant reads as Unknown, not as absent
+        lastIssueTime: repoState.lastIssueTime ? (toIsoOrNull(repoState.lastIssueTime) ?? 'Unknown') : 'Never',
+        // A pending value that is no instant still holds the run back
+        nextIssueTime: waiting ? (toIsoOrNull(nextIssueTime) ?? 'Unknown') : 'Any time'
       });
     }
     
     // The CLI renders these instants in the configured timezone, not the host's
-    // An unparseable reset time is treated as no reset (shouldResetDaily does
-    // the same), so the CLI omits the line instead of failing after the table
+    // An unparseable reset time is reported as null (shouldResetDaily starts a
+    // new day on it), flagged so the CLI can say so instead of failing after the table
+    const lastDailyReset = toIsoOrNull(state.lastDailyReset);
     return {
-      lastDailyReset: toIsoOrNull(state.lastDailyReset),
+      lastDailyReset,
+      lastDailyResetUnreadable: Boolean(state.lastDailyReset) && lastDailyReset === null,
       timezone,
       repositories: statuses
     };
