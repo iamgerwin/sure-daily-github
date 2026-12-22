@@ -96,6 +96,35 @@ test('StateManager persists the round-robin cursor', () => {
   assert.equal(new StateManager({ filePath }).getRoundRobinIndex(), 0);
 });
 
+test('a round-robin cursor whose save fails stays where it was', (t) => {
+  const filePath = tmpStateFile();
+  const sm = new StateManager({ filePath });
+  sm.setRoundRobinIndex(2);
+
+  t.mock.method(fs, 'renameSync', () => { throw new Error('disk full'); });
+  assert.throws(() => sm.setRoundRobinIndex(3), /Could not save state to .*: disk full/);
+  fs.renameSync.mock.restore();
+
+  // The same process (a long-running scheduler) still starts the next tick at 2,
+  // and a later successful save does not persist the unsaved move
+  assert.equal(sm.getRoundRobinIndex(), 2);
+  sm.recordAction('me', 'demo', { type: 'commit', timezone: 'UTC' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(filePath, 'utf8')).roundRobin, { index: 2 });
+});
+
+test('a first round-robin cursor whose save fails leaves no cursor behind', (t) => {
+  const filePath = tmpStateFile();
+  const sm = new StateManager({ filePath });
+
+  t.mock.method(fs, 'renameSync', () => { throw new Error('disk full'); });
+  assert.throws(() => sm.setRoundRobinIndex(1), /disk full/);
+  fs.renameSync.mock.restore();
+
+  assert.equal(sm.getRoundRobinIndex(), 0);
+  sm.recordAction('me', 'demo', { type: 'commit', timezone: 'UTC' });
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(filePath, 'utf8')), 'roundRobin'), false);
+});
+
 test('save writes atomically and leaves no temp file behind', () => {
   const filePath = tmpStateFile();
   const sm = new StateManager({ filePath });
@@ -246,6 +275,32 @@ test('getDailyTarget keeps a saved target on either end of the range', () => {
   }
 });
 
+test('getDailyTarget re-rolls a saved target outside its own range', () => {
+  const filePath = tmpStateFile();
+  const now = new Date('2026-10-18T10:00:00Z');
+  const range = { min: 2, max: 3 };
+
+  for (const value of [0, -1, 4, 1000000]) {
+    const sm = new StateManager({ filePath });
+    sm.getRepoState('me', 'demo').dailyTarget = { day: '2026-10-18', ...range, value };
+    sm.save();
+
+    const target = new StateManager({ filePath }).getDailyTarget('me', 'demo', range, 'UTC', now);
+    assert.ok(target === 2 || target === 3, `saved value ${value} gave ${target}`);
+    const reloaded = new StateManager({ filePath }).getRepoState('me', 'demo').dailyTarget;
+    assert.deepEqual(reloaded, { day: '2026-10-18', ...range, value: target });
+  }
+});
+
+test('getDailyTarget keeps a saved target at either end of its range', () => {
+  const sm = new StateManager({ filePath: tmpStateFile() });
+  const now = new Date('2026-10-18T10:00:00Z');
+  for (const value of [2, 5]) {
+    sm.getRepoState('me', 'demo').dailyTarget = { day: '2026-10-18', min: 2, max: 5, value };
+    assert.equal(sm.getDailyTarget('me', 'demo', { min: 2, max: 5 }, 'UTC', now), value);
+  }
+});
+
 test('a repository re-cased in the config keeps its counters', () => {
   const filePath = tmpStateFile();
   const now = new Date(Date.UTC(2025, 0, 6, 10, 0, 0));
@@ -310,6 +365,59 @@ test('getPeriodKeys keeps the repeated fall-back hour as two hourly windows', ()
   assert.equal(sm.getPeriodKeys(tz, new Date('2026-11-01T07:00:00Z')).hourly, '2026-11-01T02');
 });
 
+// Emulates Node 18's ICU data, where an hour without an explicit hourCycle (or
+// with hour12: false) resolves to h24 and renders midnight as "24". Newer Node
+// defaults to h23, so without this the test would pass even if state.js lost
+// its explicit hourCycle and regressed to T24 keys on Node 18.
+function withH24DefaultHourCycle(fn) {
+  const Original = Intl.DateTimeFormat;
+  function H24DateTimeFormat(locales, options) {
+    if (options && options.hour !== undefined && options.hourCycle === undefined) {
+      const { hour12, ...rest } = options;
+      if (hour12 !== true) options = { ...rest, hourCycle: 'h24' };
+    }
+    return new Original(locales, options);
+  }
+  H24DateTimeFormat.prototype = Original.prototype;
+  H24DateTimeFormat.supportedLocalesOf = Original.supportedLocalesOf;
+  Intl.DateTimeFormat = H24DateTimeFormat;
+  try {
+    return fn();
+  } finally {
+    Intl.DateTimeFormat = Original;
+  }
+}
+
+test('h24 emulation renders midnight as 24 unless hourCycle h23 is explicit', () => {
+  const midnight = new Date('2026-10-15T00:10:00Z');
+  withH24DefaultHourCycle(() => {
+    const hourOf = (options) => new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC', hour: '2-digit', ...options })
+      .formatToParts(midnight).find(p => p.type === 'hour').value;
+    assert.equal(hourOf({ hour12: false }), '24');
+    assert.equal(hourOf({ hourCycle: 'h23' }), '00');
+  });
+});
+
+test('getPeriodKeys names the midnight hour 00 even when the runtime defaults to h24', () => {
+  withH24DefaultHourCycle(() => {
+    const sm = new StateManager({ filePath: tmpStateFile() });
+    assert.equal(sm.getPeriodKeys('UTC', new Date('2026-10-15T00:10:00Z')).hourly, '2026-10-15T00');
+    assert.equal(sm.getPeriodKeys('Asia/Manila', new Date('2026-10-14T16:30:00Z')).hourly, '2026-10-15T00');
+  });
+});
+
+test('getPeriodKeys names the midnight hour 00', () => {
+  const sm = new StateManager({ filePath: tmpStateFile() });
+  assert.deepEqual(sm.getPeriodKeys('UTC', new Date('2026-10-15T00:10:00Z')), {
+    hourly: '2026-10-15T00',
+    daily: '2026-10-15',
+    weekly: '2026-W42'
+  });
+  // Local midnight in a non-UTC timezone (16:30Z is 00:30 on Oct 15 in Asia/Manila)
+  assert.equal(sm.getPeriodKeys('Asia/Manila', new Date('2026-10-14T16:30:00Z')).hourly, '2026-10-15T00');
+  assert.equal(sm.getPeriodKeys('UTC', new Date('2026-10-14T23:59:59Z')).hourly, '2026-10-14T23');
+});
+
 test('getPeriodKeys leaves spring-forward and offset-free hours unchanged', () => {
   const sm = new StateManager({ filePath: tmpStateFile() });
   // 2026-03-08: 02:00 EST jumps to 03:00 EDT, no hour repeats
@@ -331,4 +439,103 @@ test('hourly cap applies to each real hour when clocks fall back', () => {
   const later = sm.isWithinLimits('me', 'demo', { hourlyMax: 1 }, tz, secondPass);
   assert.equal(later.allowed, true);
   assert.deepEqual(later.counts, { hourly: 0, daily: 1, weekly: 1 });
+});
+
+// The weekly cap is keyed by ISO 8601 week, whose year is the year of the
+// week's Thursday: the days around New Year belong to the neighboring year's
+// week, and a calendar-year key would reset the weekly count mid-week
+test('getPeriodKeys names ISO weeks that cross a calendar year boundary', () => {
+  const sm = new StateManager({ filePath: tmpStateFile() });
+  const week = (iso, tz = 'UTC') => sm.getPeriodKeys(tz, new Date(iso)).weekly;
+
+  // Monday Dec 30 2024 opens 2025's first week
+  assert.equal(week('2024-12-30T12:00:00Z'), '2025-W01');
+  assert.equal(week('2008-12-29T00:00:00Z'), '2009-W01');
+  // Sunday Jan 3 2021 still closes 2020's 53rd week
+  assert.equal(week('2020-12-31T12:00:00Z'), '2020-W53');
+  assert.equal(week('2021-01-03T12:00:00Z'), '2020-W53');
+  // 2026 has 53 weeks; the last ends Sunday Jan 3 2027, the next starts Monday
+  assert.equal(week('2026-12-31T12:00:00Z'), '2026-W53');
+  assert.equal(week('2027-01-03T23:59:59Z'), '2026-W53');
+  assert.equal(week('2027-01-04T00:00:00Z'), '2027-W01');
+});
+
+test('getPeriodKeys takes the week from the configured timezone, not UTC', () => {
+  const sm = new StateManager({ filePath: tmpStateFile() });
+
+  // Sunday 17:00 UTC is already Monday 01:00 in Manila: a new week there
+  const sundayEvening = new Date('2026-12-06T17:00:00Z');
+  assert.equal(sm.getPeriodKeys('UTC', sundayEvening).weekly, '2026-W49');
+  assert.equal(sm.getPeriodKeys('Asia/Manila', sundayEvening).weekly, '2026-W50');
+
+  // New Year's Day 05:00 UTC is still Dec 31 in Los Angeles
+  const newYearUtc = new Date('2027-01-01T05:00:00Z');
+  const la = sm.getPeriodKeys('America/Los_Angeles', newYearUtc);
+  assert.equal(la.daily, '2026-12-31');
+  assert.equal(la.weekly, '2026-W53');
+});
+
+test('the weekly cap carries over New Year and resets on the ISO week Monday', () => {
+  const sm = new StateManager({ filePath: tmpStateFile() });
+  const limits = { weeklyMax: 2 };
+  const record = iso => sm.recordAction('me', 'demo', { type: 'issue', timezone: 'UTC', now: new Date(iso) });
+  const check = iso => sm.isWithinLimits('me', 'demo', limits, 'UTC', new Date(iso));
+
+  record('2026-12-30T10:00:00Z');
+  record('2026-12-31T10:00:00Z');
+
+  // Jan 2 2027 is the same ISO week (2026-W53): the cap still holds
+  const sameWeek = check('2027-01-02T10:00:00Z');
+  assert.equal(sameWeek.allowed, false);
+  assert.equal(sameWeek.counts.weekly, 2);
+  assert.equal(sameWeek.counts.daily, 0);
+
+  // Monday Jan 4 2027 opens 2027-W01
+  const nextWeek = check('2027-01-04T00:00:00Z');
+  assert.equal(nextWeek.allowed, true);
+  assert.equal(nextWeek.counts.weekly, 0);
+});
+
+// Emulates ICU data that renders en-CA dates as M/D/YYYY and resolves
+// `hour12: false` to h24 (midnight as "24"); hourCycle h23 is honored
+function withQuirkyDateFormat(fn) {
+  const Original = Intl.DateTimeFormat;
+  function Quirky(locale, options = {}) {
+    const inner = new Original(locale, options);
+    const h24 = options.hour12 === false && !options.hourCycle;
+    return {
+      resolvedOptions: () => inner.resolvedOptions(),
+      formatToParts: (date) => inner.formatToParts(date)
+        .map(p => (h24 && p.type === 'hour' && p.value === '00' ? { ...p, value: '24' } : p)),
+      format: (date) => {
+        const parts = Object.fromEntries(inner.formatToParts(date).map(p => [p.type, p.value]));
+        return parts.year && parts.month && parts.day && !parts.hour
+          ? `${Number(parts.month)}/${Number(parts.day)}/${parts.year}`
+          : inner.format(date);
+      }
+    };
+  }
+  Intl.DateTimeFormat = Quirky;
+  try {
+    return fn();
+  } finally {
+    Intl.DateTimeFormat = Original;
+  }
+}
+
+test('getPeriodKeys does not depend on the formatted date layout', () => {
+  const sm = new StateManager({ filePath: tmpStateFile() });
+  const now = new Date('2026-12-13T10:00:00Z');
+  const expected = sm.getPeriodKeys('UTC', now);
+  assert.deepEqual(expected, { hourly: '2026-12-13T10', daily: '2026-12-13', weekly: '2026-W50' });
+  assert.deepEqual(withQuirkyDateFormat(() => sm.getPeriodKeys('UTC', now)), expected);
+  // Year boundary: 2027-01-01 is a Friday, so it still belongs to 2026-W53
+  assert.equal(withQuirkyDateFormat(() => sm.getPeriodKeys('UTC', new Date('2027-01-01T12:00:00Z'))).weekly, '2026-W53');
+});
+
+test('getPeriodKeys keys the midnight hour as 00 even where hour12:false means h24', () => {
+  const sm = new StateManager({ filePath: tmpStateFile() });
+  const keys = withQuirkyDateFormat(() => sm.getPeriodKeys('Asia/Manila', new Date('2026-12-12T16:30:00Z')));
+  assert.equal(keys.hourly, '2026-12-13T00');
+  assert.equal(keys.daily, '2026-12-13');
 });

@@ -1,18 +1,22 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import CommitHandler from '../github/commit-handler.js';
 import IssueHandler from '../github/issue-handler.js';
 import AdvancedIssueHandler from '../github/advanced-issue-handler.js';
+import { authFailureMessage } from '../github/client.js';
 import logger from '../utils/logger.js';
 import { acquireRunLock } from '../utils/run-lock.js';
+import { ledgerFilePath } from '../utils/ledger-file.js';
 import config from '../config/loader.js';
 import { check as policyCheck, downgradeMode, MODES, DEFAULT_CAPS } from './policy.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_DECISIONS_FILE = path.join(__dirname, '../../data/pr-maint-decisions.jsonl');
 export const BREAKER_MS = 24 * 60 * 60 * 1000;
+// The decisions log gains lines on every tick and is never read back by the
+// tool, so it would grow without bound on a long-running install. Once it
+// reaches this size it is moved to `<file>.1` (replacing an older one) and a
+// fresh log is started, keeping between one and two sizes of history.
+export const DECISIONS_MAX_BYTES = 10 * 1024 * 1024;
 const HOUR_MS = 60 * 60 * 1000;
 
 // The config loader normalizes every dailyTarget to { min, max }, so a plain
@@ -40,6 +44,15 @@ export function randomizationCountsIgnoredReason(cfg) {
     return 'repositories with a dailyTarget range or intervalMinutes use the advanced issue handler, which follows each repository dailyTarget';
   }
   return null;
+}
+
+// No handler reads contentTemplate.labels: simple issue mode labels issues
+// from each repository's labels, and advanced issue mode takes only the title
+// and body from contentTemplate (labels come from contentTemplates[].labels).
+// A config that sets them would otherwise validate and silently drop them.
+export function contentTemplateLabelsIgnored(cfg) {
+  const labels = cfg?.contentTemplate?.labels;
+  return labels !== undefined && labels !== null;
 }
 
 // A run that completes but fails some repositories must still exit non-zero,
@@ -144,7 +157,7 @@ class Executor {
       // Validate authentication
       const authResult = await handler.init();
       if (!authResult.success) {
-        throw new Error('GitHub authentication failed');
+        throw new Error(authFailureMessage(authResult));
       }
 
       logger.info('Authenticated with GitHub', { user: authResult.user, mode });
@@ -206,14 +219,28 @@ class Executor {
   }
 }
 
+// Resolved like the pr-maint ledger beside it: a relative override is
+// anchored to the project root, not the working directory, so the scheduler
+// service and a manual run append to one decisions log instead of two
 export function decisionsFilePath() {
-  return process.env.SDG_PR_MAINT_DECISIONS_FILE || DEFAULT_DECISIONS_FILE;
+  return ledgerFilePath('SDG_PR_MAINT_DECISIONS_FILE', 'data/pr-maint-decisions.jsonl');
 }
 
 // The mode a tick runs in: a tripped breaker caps the configured mode
 export function effectiveMode(configured, breaker, now = Date.now()) {
   if (!breaker || now >= breaker.until) return configured;
   return MODES[Math.min(MODES.indexOf(configured), MODES.indexOf(breaker.to))] || 'shadow';
+}
+
+// A trip lasts BREAKER_MS, so a breaker with more time left than that was not
+// set on this clock: the clock was stepped back after the trip (e.g. a reboot
+// before NTP sync) or the ledger was edited. Left alone it would hold the mode
+// down until the clock caught up, days or years later. Its remaining time is
+// capped at BREAKER_MS from now instead, so the downgrade still applies for at
+// most one full window. Returns the breaker unchanged when it is within bounds.
+export function boundBreaker(breaker, now = Date.now()) {
+  if (!breaker || !(breaker.until - now > BREAKER_MS)) return breaker;
+  return { ...breaker, until: now + BREAKER_MS };
 }
 
 // Same action, same key: a denial is never retried in the same tick
@@ -249,7 +276,7 @@ const isDashboardWrite = (action) => action.scope === 'dashboard' && action.type
 // - ctx: { owner, authors, caps } for the policy; repo: "owner/repo" for the log
 // - dryRun: evaluate and simulate only; nothing is written, not even the log
 export class ActionExecutor {
-  constructor({ mode, handlers = {}, fresh = null, state, ctx = {}, repo = null, dryRun = false, now = Date.now, decisionsFile = null, policy = policyCheck }) {
+  constructor({ mode, handlers = {}, fresh = null, state, ctx = {}, repo = null, dryRun = false, now = Date.now, decisionsFile = null, decisionsMaxBytes = DECISIONS_MAX_BYTES, policy = policyCheck }) {
     this.mode = mode;
     this.handlers = handlers;
     this.fresh = fresh;
@@ -259,6 +286,7 @@ export class ActionExecutor {
     this.dryRun = dryRun;
     this.now = now;
     this.decisionsFile = decisionsFile || decisionsFilePath();
+    this.decisionsMaxBytes = decisionsMaxBytes;
     this.policy = policy;
     this.denied = new Set();
     this.working = new Map();
@@ -267,9 +295,13 @@ export class ActionExecutor {
     this.decisions = [];
   }
 
+  // Writes within an hour of now, measured as distance: a write stamped more
+  // than an hour ahead (the clock was stepped back, e.g. a reboot before NTP
+  // sync) would otherwise count until the clock caught up with it, holding the
+  // hourly cap (and tripping the breaker) long after the hour it was made in
   hourWrites() {
-    const since = this.now() - HOUR_MS;
-    this.state.writes = (this.state.writes || []).filter(at => at > since);
+    const now = this.now();
+    this.state.writes = (this.state.writes || []).filter(at => Math.abs(now - at) < HOUR_MS);
     return this.state.writes.length;
   }
 
@@ -279,9 +311,30 @@ export class ActionExecutor {
     if (this.dryRun) return;
     try {
       fs.mkdirSync(path.dirname(this.decisionsFile), { recursive: true });
+      this.rotateDecisions();
       fs.appendFileSync(this.decisionsFile, `${JSON.stringify(record)}\n`);
     } catch (error) {
       logger.error('Failed to record pr-maint decision', { error: error.message });
+    }
+  }
+
+  // Moves a full decisions log to `<file>.1` before the next line is appended.
+  // A failed rotation is reported and the line still goes to the current log:
+  // losing the audit trail is worse than a log that stays too large.
+  rotateDecisions() {
+    let size;
+    try {
+      size = fs.statSync(this.decisionsFile).size;
+    } catch (_) {
+      return false;
+    }
+    if (size < this.decisionsMaxBytes) return false;
+    try {
+      fs.renameSync(this.decisionsFile, `${this.decisionsFile}.1`);
+      return true;
+    } catch (error) {
+      logger.error('Failed to rotate pr-maint decisions log', { file: this.decisionsFile, error: error.message });
+      return false;
     }
   }
 
