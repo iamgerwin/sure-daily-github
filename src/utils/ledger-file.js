@@ -1,4 +1,20 @@
 import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const PROJECT_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+// The ledger path from an environment override, or `defaultFile` (relative to
+// the project root) when it is unset. A relative override is anchored to the
+// project root like the default, not the working directory: otherwise the
+// scheduler service and a manual run started elsewhere keep two ledgers, and
+// the second repeats the writes, replies and fix attempts the first recorded.
+// Surrounding whitespace (a systemd Environment= line) is ignored, and a blank
+// value keeps the default.
+export function ledgerFilePath(envName, defaultFile) {
+  const text = String(process.env[envName] ?? '').trim();
+  return path.resolve(PROJECT_ROOT, text || defaultFile);
+}
 
 // Contents already copied to .bak, per file, so the repeated loads of one run
 // (scan, start, finish) report and copy the same broken file only once
@@ -8,7 +24,9 @@ const backedUp = new Map();
 // is missing or unreadable. An unreadable ledger is replaced by the next save,
 // which would silently drop every cooldown, budget and breaker it held, so the
 // original is first copied to `<file>.bak` and reported, as state.js and the
-// babysitter ledger do.
+// babysitter ledger do. A leading UTF-8 byte order mark (left by an editor that
+// saved a hand edit) is skipped: JSON.parse rejects it, and treating the file
+// as unreadable would reset every round budget and breaker it holds.
 export function readLedgerObject(filePath, label) {
   let raw;
   try {
@@ -20,7 +38,7 @@ export function readLedgerObject(filePath, label) {
 
   let parsed;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(raw.charCodeAt(0) === 0xFEFF ? raw.slice(1) : raw);
   } catch (error) {
     backupUnreadable(filePath, raw, label, error.message);
     return null;

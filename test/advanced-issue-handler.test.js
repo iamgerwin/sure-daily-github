@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import AdvancedIssueHandler, { uniqueLabels } from '../src/github/advanced-issue-handler.js';
 import { describeFailures } from '../src/core/executor.js';
 import loader, { DEFAULT_CONTENT_TEMPLATE } from '../src/config/loader.js';
+import logger from '../src/utils/logger.js';
 
 const config = { general: { timezone: 'UTC' }, randomization: {}, contentTemplates: [] };
 
@@ -44,6 +45,51 @@ function createHandler() {
 function readState(handler) {
   return JSON.parse(fs.readFileSync(handler.stateFile, 'utf8'));
 }
+
+test('legacy state lookup ignores inherited repository names', () => {
+  const handler = new AdvancedIssueHandler('ghp_test');
+  for (const name of ['__proto__', 'constructor', 'toString']) {
+    const state = { repositories: {} };
+    const target = repo({ repo: name });
+    assert.equal(handler.findRepoKey(state, target), `me/${name}`);
+    assert.equal(handler.getRepoState(state, target), undefined);
+    assert.deepEqual(Object.keys(state.repositories), []);
+  }
+});
+
+test('legacy state lookup preserves own entries with prototype-like names', () => {
+  const handler = new AdvancedIssueHandler('ghp_test');
+  for (const name of ['__proto__', 'constructor', 'toString']) {
+    const entry = { issuesCreatedToday: 2, todayTarget: 3 };
+    // JSON can contain an own "__proto__" key, unlike an object literal.
+    const state = { repositories: JSON.parse(JSON.stringify({ [name]: entry })) };
+    const target = repo({ repo: name });
+    const saved = state.repositories[name];
+    assert.equal(handler.findRepoKey(state, target), name);
+    assert.equal(handler.getRepoState(state, target), saved);
+    assert.equal(Object.hasOwn(state.repositories, name), false);
+    assert.equal(state.repositories[`me/${name}`], saved);
+    assert.equal(saved.issuesCreatedToday, 2);
+  }
+});
+
+test('prototype-like repository names persist independent daily limits', async () => {
+  const { handler, created } = createHandler();
+  const before = Object.getOwnPropertyDescriptors(Object.prototype);
+  const repositories = ['__proto__', 'constructor', 'toString'].map(name =>
+    repo({ repo: name, dailyTarget: { min: 1, max: 1 } }));
+
+  await handler.processRepositories(repositories, {}, false, config);
+  await handler.processRepositories(repositories, {}, false, config);
+
+  assert.deepEqual(created.map(issue => issue.repo), repositories.map(target => target.repo));
+  const saved = readState(handler).repositories;
+  for (const target of repositories) {
+    assert.equal(saved[`me/${target.repo}`].issuesCreatedToday, 1);
+    assert.equal(saved[`me/${target.repo}`].todayTarget, 1);
+  }
+  assert.deepEqual(Object.getOwnPropertyDescriptors(Object.prototype), before);
+});
 
 test('persists state when the data directory does not exist yet', async () => {
   const { handler, created } = createHandler();
@@ -264,6 +310,123 @@ test('backs up a corrupt state file instead of silently discarding it', async ()
   assert.ok(fs.readdirSync(dir).some(f => f.startsWith('issue-state.json.corrupt-')));
 });
 
+test('names the corrupt-state backup in the error log when the copy is kept', async (t) => {
+  const { handler } = createHandler();
+  fs.mkdirSync(path.dirname(handler.stateFile), { recursive: true });
+  fs.writeFileSync(handler.stateFile, 'not json');
+  const errors = t.mock.method(logger, 'error', () => {});
+
+  await handler.loadState();
+
+  assert.equal(errors.mock.callCount(), 1);
+  const [message, meta] = errors.mock.calls[0].arguments;
+  assert.equal(message, 'Failed to load issue state, starting fresh');
+  assert.ok(fs.existsSync(meta.backup), 'the logged backup path exists');
+  assert.equal(fs.readFileSync(meta.backup, 'utf8'), 'not json');
+  assert.equal(meta.backupError, undefined);
+});
+
+test('says the issue state could not be backed up instead of naming a backup that was never written', async (t) => {
+  const { handler } = createHandler();
+  // A directory at the state path fails both the read (EISDIR) and the copy,
+  // like an unreadable file does, without depending on the user's permissions
+  fs.mkdirSync(handler.stateFile, { recursive: true });
+  const errors = t.mock.method(logger, 'error', () => {});
+
+  const state = await handler.loadState();
+
+  assert.deepEqual(state.repositories, {});
+  assert.equal(errors.mock.callCount(), 1);
+  const [message, meta] = errors.mock.calls[0].arguments;
+  assert.match(message, /could not be backed up and the next save replaces it/);
+  assert.equal(meta.backup, undefined);
+  assert.ok(meta.backupError);
+  assert.ok(!fs.readdirSync(path.dirname(handler.stateFile)).some(f => f.startsWith('issue-state.json.corrupt-')));
+});
+
+test('reads a state file saved with a UTF-8 byte order mark instead of resetting it', async () => {
+  const { handler } = createHandler();
+  const dir = path.dirname(handler.stateFile);
+  fs.mkdirSync(dir, { recursive: true });
+  const saved = { lastDailyReset: '2025-01-06', repositories: { 'me/demo': { issuesCreatedToday: 2 } } };
+  fs.writeFileSync(handler.stateFile, `\uFEFF${JSON.stringify(saved)}`);
+
+  const state = await handler.loadState();
+
+  assert.deepEqual(state, saved);
+  assert.equal(fs.readdirSync(dir).some(f => f.startsWith('issue-state.json.corrupt-')), false);
+});
+
+// status and dry runs load without saving, so the corrupt file stays in place
+test('keeps one backup when the same corrupt state file is loaded again', async () => {
+  const { handler } = createHandler();
+  const dir = path.dirname(handler.stateFile);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(handler.stateFile, '{"repositories": {');
+  const backups = () => fs.readdirSync(dir).filter(f => f.startsWith('issue-state.json.corrupt-'));
+
+  await handler.loadState();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await handler.loadState();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  // A later process (the next `status` or scheduled dry run) reuses it too
+  const nextProcess = new AdvancedIssueHandler('ghp_test');
+  nextProcess.stateFile = handler.stateFile;
+  await nextProcess.loadState();
+
+  assert.equal(backups().length, 1);
+  assert.equal(fs.readFileSync(path.join(dir, backups()[0]), 'utf8'), '{"repositories": {');
+
+  // Different corrupt content is new information and gets its own copy
+  fs.writeFileSync(handler.stateFile, 'not json');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await handler.loadState();
+
+  assert.equal(backups().length, 2);
+  assert.ok(backups().some(f => fs.readFileSync(path.join(dir, f), 'utf8') === 'not json'));
+});
+
+function captureErrors(t) {
+  const calls = [];
+  const original = logger.error;
+  logger.error = (message, meta) => calls.push({ message, meta });
+  t.after(() => { logger.error = original; });
+  return calls;
+}
+
+test('names the backup of a corrupt state file in the load error', async (t) => {
+  const { handler } = createHandler();
+  const dir = path.dirname(handler.stateFile);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(handler.stateFile, 'not json');
+  const errors = captureErrors(t);
+
+  await handler.loadState();
+
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].message, 'Failed to load issue state, starting fresh');
+  assert.match(errors[0].meta.backup, /issue-state\.json\.corrupt-\d+$/);
+  assert.equal(fs.readFileSync(errors[0].meta.backup, 'utf8'), 'not json');
+});
+
+test('does not name a backup when the unreadable state file cannot be copied', async (t) => {
+  const { handler } = createHandler();
+  const dir = path.dirname(handler.stateFile);
+  // A directory in place of the file: reading and copying both fail, as for
+  // a file without read permission (which root could still read)
+  fs.mkdirSync(handler.stateFile, { recursive: true });
+  const errors = captureErrors(t);
+
+  const state = await handler.loadState();
+
+  assert.deepEqual(state.repositories, {});
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /could not be backed up and the next save replaces it/);
+  assert.equal(errors[0].meta.backup, undefined);
+  assert.ok(errors[0].meta.backupError);
+  assert.ok(!fs.readdirSync(dir).some(f => f.startsWith('issue-state.json.corrupt-')));
+});
+
 function writeState(handler, state) {
   fs.mkdirSync(path.dirname(handler.stateFile), { recursive: true });
   fs.writeFileSync(handler.stateFile, JSON.stringify(state));
@@ -324,6 +487,23 @@ test('keeps a valid count from an existing entry', async () => {
   }
 
   assert.equal(created.length, 1);
+});
+
+test('status reports unparseable stored times as absent instead of throwing', async () => {
+  const { handler } = createHandler();
+  writeState(handler, {
+    lastDailyReset: 'not-a-date',
+    repositories: {
+      'me/demo': { issuesCreatedToday: 1, lastIssueTime: 'garbage', todayTarget: 3, nextIssueTime: 1e20 }
+    }
+  });
+
+  const { lastDailyReset, repositories: [status] } = await handler.getStatus([repo()], 'UTC');
+
+  assert.equal(lastDailyReset, null);
+  // Present but unreadable is not the same as never set; 1e20 still holds the run back
+  assert.equal(status.lastIssueTime, 'Unknown');
+  assert.equal(status.nextIssueTime, 'Unknown');
 });
 
 test('status reports today\'s progress when state is from the current day', async () => {
@@ -414,6 +594,43 @@ test('status does not report a legacy target outside the configured dailyTarget 
   assert.equal(status.todayTarget, 'Not set');
 });
 
+test('re-rolls a stored target outside its recorded and configured range', async () => {
+  for (const todayTarget of [0, -1, 1, 5, 1000]) {
+    const { handler, created } = createHandler();
+    writeState(handler, {
+      lastDailyReset: new Date().toISOString(),
+      repositories: {
+        'me/demo': { issuesCreatedToday: 0, lastIssueTime: null, todayTarget, targetRange: { min: 2, max: 4 }, nextIssueTime: null }
+      }
+    });
+    const ranged = repo({ dailyTarget: { min: 2, max: 4 } });
+
+    const { repositories: [status] } = await handler.getStatus([ranged], 'UTC');
+    assert.equal(status.todayTarget, 'Not set', `stored ${todayTarget}`);
+
+    await handler.processRepositories([ranged], {}, false, config);
+    const saved = readState(handler).repositories['me/demo'];
+    assert.ok(saved.todayTarget >= 2 && saved.todayTarget <= 4, `stored ${todayTarget} gave ${saved.todayTarget}`);
+    assert.deepEqual(saved.targetRange, { min: 2, max: 4 });
+    assert.equal(created.length, 1, `stored ${todayTarget}`);
+  }
+});
+
+test('keeps a stored target on either end of its recorded range', async () => {
+  for (const todayTarget of [2, 4]) {
+    const { handler } = createHandler();
+    writeState(handler, {
+      lastDailyReset: new Date().toISOString(),
+      repositories: {
+        'me/demo': { issuesCreatedToday: 0, lastIssueTime: null, todayTarget, targetRange: { min: 2, max: 4 }, nextIssueTime: null }
+      }
+    });
+
+    await handler.processRepositories([repo({ dailyTarget: { min: 2, max: 4 } })], {}, false, config);
+    assert.equal(readState(handler).repositories['me/demo'].todayTarget, todayTarget);
+  }
+});
+
 test('status keeps reporting a rolled target while its dailyTarget range is unchanged', async () => {
   const { handler } = createHandler();
   writeState(handler, {
@@ -479,10 +696,7 @@ for (const [label, remainingMs, minutes] of [
 
 test('a stored interval past the configured maximum is capped and persisted', async () => {
   const { handler, created } = createHandler();
-  const realNow = Date.now;
-  const now = realNow();
-  Date.now = () => now;
-  try {
+  await withFrozenNow(async (now) => {
     // Rolled under an old 180-240 minute interval (or while the clock was ahead)
     writeState(handler, {
       lastDailyReset: new Date(now).toISOString(),
@@ -501,20 +715,15 @@ test('a stored interval past the configured maximum is capped and persisted', as
     assert.equal(readState(handler).repositories['me/demo'].nextIssueTime, now + 10 * 60 * 1000);
 
     // Once the capped wait has elapsed the repository takes an issue again
-    Date.now = () => now + 10 * 60 * 1000;
+    mock.timers.setTime(now + 10 * 60 * 1000);
     await handler.processRepositories([shortened], {}, false, config);
     assert.equal(created.length, 1);
-  } finally {
-    Date.now = realNow;
-  }
+  });
 });
 
 test('a stored interval within the configured maximum is kept as is', async () => {
   const { handler } = createHandler();
-  const realNow = Date.now;
-  const now = realNow();
-  Date.now = () => now;
-  try {
+  await withFrozenNow(async (now) => {
     const next = now + 45 * 60 * 1000;
     writeState(handler, {
       lastDailyReset: new Date(now).toISOString(),
@@ -526,9 +735,109 @@ test('a stored interval within the configured maximum is kept as is', async () =
     const [result] = await handler.processRepositories([repo({ intervalMinutes: { min: 30, max: 60 } })], {}, false, config);
     assert.equal(result.reason, 'Waiting for interval (45 minutes remaining)');
     assert.equal(readState(handler).repositories['me/demo'].nextIssueTime, next);
+  });
+});
+
+// Freezes Date.now so the capped wait can be compared exactly
+async function withFrozenNow(fn) {
+  // Freezes new Date() too, which processRepositories uses for its clock
+  const now = Date.now();
+  mock.timers.enable({ apis: ['Date'], now });
+  try {
+    return await fn(now);
   } finally {
-    Date.now = realNow;
+    mock.timers.reset();
   }
+}
+
+test('a next issue time written while the clock ran ahead waits at most intervalMinutes.max and is saved capped', async () => {
+  const { handler, created } = createHandler();
+  await withFrozenNow(async (now) => {
+    writeState(handler, {
+      lastDailyReset: new Date(now).toISOString(),
+      repositories: {
+        'me/demo': { issuesCreatedToday: 1, lastIssueTime: now + 365 * 24 * 60 * 60 * 1000, todayTarget: 3, targetRange: { min: 3, max: 3 }, nextIssueTime: now + 366 * 24 * 60 * 60 * 1000 }
+      }
+    });
+
+    const [result] = await handler.processRepositories([repo({ intervalMinutes: { min: 30, max: 90 } })], {}, false, config);
+
+    assert.equal(created.length, 0);
+    assert.equal(result.reason, 'Waiting for interval (90 minutes remaining)');
+    assert.equal(readState(handler).repositories['me/demo'].nextIssueTime, now + 90 * 60 * 1000);
+  });
+});
+
+test('a pending wait longer than a shortened intervalMinutes is cut to the new max', async () => {
+  const { handler } = createHandler();
+  await withFrozenNow(async (now) => {
+    writeState(handler, {
+      lastDailyReset: new Date(now).toISOString(),
+      repositories: {
+        'me/demo': { issuesCreatedToday: 1, lastIssueTime: now, todayTarget: 3, targetRange: { min: 3, max: 3 }, nextIssueTime: now + 600 * 60 * 1000 }
+      }
+    });
+
+    const [result] = await handler.processRepositories([repo({ intervalMinutes: { min: 5, max: 10 } })], {}, false, config);
+
+    assert.equal(result.reason, 'Waiting for interval (10 minutes remaining)');
+    assert.equal(readState(handler).repositories['me/demo'].nextIssueTime, now + 10 * 60 * 1000);
+  });
+});
+
+test('a pending wait is dropped once intervalMinutes is removed from the repository', async () => {
+  const { handler, created } = createHandler();
+  await withFrozenNow(async (now) => {
+    writeState(handler, {
+      lastDailyReset: new Date(now).toISOString(),
+      repositories: {
+        'me/demo': { issuesCreatedToday: 1, lastIssueTime: now, todayTarget: 3, targetRange: { min: 3, max: 3 }, nextIssueTime: now + 60 * 60 * 1000 }
+      }
+    });
+
+    const [result] = await handler.processRepositories([repo({ intervalMinutes: null })], {}, false, config);
+
+    assert.equal(created.length, 1);
+    assert.equal(result.success, true);
+    assert.equal(readState(handler).repositories['me/demo'].nextIssueTime, null);
+  });
+});
+
+test('a pending wait within intervalMinutes.max is kept unchanged', async () => {
+  const { handler, created } = createHandler();
+  await withFrozenNow(async (now) => {
+    const next = now + 45 * 60 * 1000;
+    writeState(handler, {
+      lastDailyReset: new Date(now).toISOString(),
+      repositories: {
+        'me/demo': { issuesCreatedToday: 1, lastIssueTime: now, todayTarget: 3, targetRange: { min: 3, max: 3 }, nextIssueTime: next }
+      }
+    });
+
+    const [result] = await handler.processRepositories([repo({ intervalMinutes: { min: 30, max: 60 } })], {}, false, config);
+
+    assert.equal(created.length, 0);
+    assert.equal(result.reason, 'Waiting for interval (45 minutes remaining)');
+    assert.equal(readState(handler).repositories['me/demo'].nextIssueTime, next);
+  });
+});
+
+test('a dry run caps a stale wait in memory only and leaves the state file alone', async () => {
+  const { handler } = createHandler();
+  await withFrozenNow(async (now) => {
+    const stale = now + 30 * 24 * 60 * 60 * 1000;
+    writeState(handler, {
+      lastDailyReset: new Date(now).toISOString(),
+      repositories: {
+        'me/demo': { issuesCreatedToday: 1, lastIssueTime: now, todayTarget: 3, targetRange: { min: 3, max: 3 }, nextIssueTime: stale }
+      }
+    });
+
+    const [result] = await handler.processRepositories([repo({ intervalMinutes: { min: 10, max: 20 } })], {}, true, config);
+
+    assert.equal(result.reason, 'Waiting for interval (20 minutes remaining)');
+    assert.equal(readState(handler).repositories['me/demo'].nextIssueTime, stale);
+  });
 });
 
 test('the daily reset clears counts so a new day starts from zero', async () => {
@@ -812,6 +1121,16 @@ test('keeps the dated default title when the config has no contentTemplate', () 
   assert.match(issue.body, /^# Automated Issue/);
 });
 
+test('fills ${owner} with the repository owner', () => {
+  const { handler } = createHandler();
+  const config = { contentTemplates: [{ title: '${owner}/${repo}', body: 'Owned by ${owner}' }] };
+
+  const { title, body } = handler.generateIssueContent(repo({ owner: 'acme-org', repo: 'shop' }), config);
+
+  assert.equal(title, 'acme-org/shop');
+  assert.equal(body, 'Owned by acme-org');
+});
+
 test('leaves unknown placeholders as written', () => {
   const { handler } = createHandler();
   const config = { contentTemplates: [{ title: '${unknown} ${repo}', body: '${constructor} ${toString}' }] };
@@ -820,6 +1139,22 @@ test('leaves unknown placeholders as written', () => {
 
   assert.equal(title, '${unknown} shop');
   assert.equal(body, '${constructor} ${toString}');
+});
+
+test('caps a title filled from a long randomization title list entry at 256 characters', () => {
+  const { handler } = createHandler();
+  const config = {
+    randomization: { bugTitles: ['Crash '.repeat(60)] },
+    contentTemplates: [{ title: 'Bug: ${randomBugTitle}', body: `${'Details '.repeat(9000)}` }]
+  };
+
+  const { title, body } = handler.generateIssueContent(repo(), config);
+
+  assert.ok(title.length <= 256);
+  assert.ok(title.startsWith('Bug: Crash Crash'));
+  assert.ok(title.endsWith('...'));
+  assert.ok(body.length <= 65536);
+  assert.match(body, /truncated to fit GitHub's issue size limit\)$/);
 });
 
 test('waits between repositories that create issues but not after the last one', async () => {
@@ -908,4 +1243,134 @@ test('a template label that repeats a repository label is sent once', async () =
   await handler.processRepositories([repo({ labels: ['automated', 'BUG'] })], null, false, cfg);
   assert.equal(created.length, 1);
   assert.deepEqual(created[0].labels, ['Automated', 'bug']);
+});
+
+test('status reports unreadable stored issue times instead of throwing', async () => {
+  const { handler } = createHandler();
+  writeState(handler, {
+    lastDailyReset: new Date().toISOString(),
+    repositories: {
+      // A hand-edited string and a number past the Date range (which still holds the run back)
+      'me/demo': { issuesCreatedToday: 1, lastIssueTime: 'yesterday', todayTarget: 3, nextIssueTime: 1e20 },
+      'me/other': { issuesCreatedToday: 1, lastIssueTime: 1e20, todayTarget: 3, nextIssueTime: 'soon' }
+    }
+  });
+
+  const { repositories: [demo, other] } = await handler.getStatus([repo(), repo({ repo: 'other' })], 'UTC');
+
+  assert.equal(demo.lastIssueTime, 'Unknown');
+  assert.equal(demo.nextIssueTime, 'Unknown');
+  assert.equal(other.lastIssueTime, 'Unknown');
+  // A non-numeric value never makes the run wait (now < 'soon' is false)
+  assert.equal(other.nextIssueTime, 'Any time');
+});
+
+// A run started just before midnight crosses it during the pause between
+// repositories; every issue it creates is counted in the day the run reset to,
+// so each one must also be dated in that day
+test('dates every issue of a run from the clock reading that counts it', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-23T23:59:59.000Z') });
+  const { handler, created } = createHandler();
+  handler.delay = async () => t.mock.timers.tick(2000);
+  const cfg = {
+    ...config,
+    contentTemplates: [{ title: 'Daily ${repo} ${date}', body: 'At ${date} ${time} (${timestamp})' }]
+  };
+
+  await handler.processRepositories([repo({ repo: 'one' }), repo({ repo: 'two' })], null, false, cfg);
+
+  assert.equal(created.length, 2);
+  assert.deepEqual(created.map(issue => issue.title), ['Daily one 2026-11-23', 'Daily two 2026-11-23']);
+  assert.equal(created[1].body, 'At 2026-11-23 23:59:59 (2026-11-23T23:59:59.000Z)');
+
+  const state = readState(handler);
+  assert.equal(state.lastDailyReset, '2026-11-23T23:59:59.000Z');
+  assert.equal(state.repositories['me/two'].lastIssueTime, Date.parse('2026-11-23T23:59:59.000Z'));
+});
+
+test('processRepositories takes its clock reading from the caller', async () => {
+  const { handler, created } = createHandler();
+  const at = new Date('2026-03-01T08:30:00.000Z');
+  const cfg = { ...config, general: { timezone: 'Asia/Manila' }, contentTemplates: [{ title: '${date} ${time}', body: 'B' }] };
+
+  await handler.processRepositories([repo()], null, false, cfg, at);
+
+  assert.equal(created[0].title, '2026-03-01 16:30:00');
+  const state = readState(handler);
+  assert.equal(state.lastDailyReset, at.toISOString());
+  assert.equal(state.repositories['me/demo'].lastIssueTime, at.getTime());
+});
+
+test('a created issue schedules the next one within intervalMinutes', async () => {
+  const { handler } = createHandler();
+  const before = Date.now();
+
+  const [result] = await handler.processRepositories([repo({ intervalMinutes: { min: 30, max: 90 } })], {}, false, config);
+  const after = Date.now();
+
+  assert.equal(result.success, true);
+  assert.equal(result.skipped, undefined);
+  const saved = readState(handler).repositories['me/demo'];
+  assert.ok(saved.lastIssueTime >= before && saved.lastIssueTime <= after);
+  const waitMs = saved.nextIssueTime - saved.lastIssueTime;
+  assert.equal(waitMs % 60000, 0, 'the interval is a whole number of minutes');
+  assert.ok(waitMs >= 30 * 60000 && waitMs <= 90 * 60000, `wait of ${waitMs / 60000} minutes is outside 30-90`);
+});
+
+test('the run after a created issue waits out its interval instead of creating another', async () => {
+  const { handler, created } = createHandler();
+  const spaced = repo({ intervalMinutes: { min: 45, max: 45 } });
+
+  await handler.processRepositories([spaced], {}, false, config);
+  const [result] = await handler.processRepositories([spaced], {}, false, config);
+
+  assert.equal(created.length, 1);
+  assert.equal(result.skipped, true);
+  assert.match(result.reason, /^Waiting for interval \((44|45) minutes remaining\)$/);
+  assert.equal(readState(handler).repositories['me/demo'].issuesCreatedToday, 1);
+});
+
+test('the run after an elapsed interval creates the next issue and schedules a new wait', async () => {
+  const { handler, created } = createHandler();
+  const spaced = repo({ intervalMinutes: { min: 45, max: 45 } });
+
+  await handler.processRepositories([spaced], {}, false, config);
+  const state = readState(handler);
+  const firstNext = Date.now() - 1000;
+  state.repositories['me/demo'].nextIssueTime = firstNext;
+  writeState(handler, state);
+
+  const [result] = await handler.processRepositories([spaced], {}, false, config);
+
+  assert.equal(created.length, 2);
+  assert.equal(result.skipped, undefined);
+  const saved = readState(handler).repositories['me/demo'];
+  assert.equal(saved.issuesCreatedToday, 2);
+  assert.equal(saved.nextIssueTime - saved.lastIssueTime, 45 * 60000);
+  assert.ok(saved.nextIssueTime > firstNext);
+});
+
+test('without intervalMinutes a created issue sets no wait for the next run', async () => {
+  const { handler, created } = createHandler();
+
+  await handler.processRepositories([repo()], {}, false, config);
+  await handler.processRepositories([repo()], {}, false, config);
+
+  assert.equal(created.length, 2);
+  assert.equal(readState(handler).repositories['me/demo'].nextIssueTime, null);
+});
+
+test('a dry run with intervalMinutes does not hold back the next real run', async () => {
+  const { handler, created } = createHandler();
+  const spaced = repo({ intervalMinutes: { min: 45, max: 45 } });
+
+  const [preview] = await handler.processRepositories([spaced], {}, true, config);
+  assert.equal(preview.dryRun, true);
+  assert.equal(preview.progress, '1/3');
+
+  const [result] = await handler.processRepositories([spaced], {}, false, config);
+
+  assert.equal(created.length, 1);
+  assert.equal(result.skipped, undefined);
+  assert.equal(readState(handler).repositories['me/demo'].issuesCreatedToday, 1);
 });
