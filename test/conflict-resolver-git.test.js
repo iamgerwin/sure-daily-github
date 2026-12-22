@@ -25,6 +25,7 @@ async function commit(cwd, files, date, message = 'change') {
     if (content === null) {
       await git(cwd, ['rm', '-q', file]);
     } else {
+      fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
       fs.writeFileSync(path.join(cwd, file), content);
       await git(cwd, ['add', file]);
     }
@@ -123,6 +124,75 @@ test('resolveConflicts refuses delete/modify conflicts', async (t) => {
   assert.match(result.reason, /deleted on one side/);
 });
 
+// numbered() without the given 1-based line numbers
+function numberedWithout(...lines) {
+  return numbered().split('\n').filter((_, i) => !lines.includes(i + 1)).join('\n');
+}
+
+test('resolveConflicts keeps a newer edit over an older deletion of the same lines', async (t) => {
+  const dir = await conflictedRepo(t, {
+    base: { 'app.txt': numbered() },
+    master: [[{ 'app.txt': numberedWithout(5, 6) }, '2026-01-01T00:00:00Z']],
+    feature: [[{ 'app.txt': numbered({ 5: 'feature 5', 6: 'feature 6' }) }, '2026-02-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file: 'app.txt', hunks: ['ours'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, 'app.txt'), 'utf8'), numbered({ 5: 'feature 5', 6: 'feature 6' }));
+  assert.equal((await runGit(['ls-files', '-u'], { cwd: dir })).stdout, '');
+});
+
+test('resolveConflicts keeps a newer deletion over an older edit of the same lines', async (t) => {
+  const dir = await conflictedRepo(t, {
+    base: { 'app.txt': numbered() },
+    master: [[{ 'app.txt': numberedWithout(5, 6) }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'app.txt': numbered({ 5: 'feature 5', 6: 'feature 6' }) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file: 'app.txt', hunks: ['theirs'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, 'app.txt'), 'utf8'), numberedWithout(5, 6));
+  assert.equal((await runGit(['ls-files', '-u'], { cwd: dir })).stdout, '');
+});
+
+// The deleting side has no lines to blame, so its time is its newest commit to
+// the file since the merge base: a later edit elsewhere in the file counts
+test('resolveConflicts dates a deleted hunk by the deleting side\'s newest commit to the file', async (t) => {
+  const dir = await conflictedRepo(t, {
+    base: { 'app.txt': numbered() },
+    master: [
+      [{ 'app.txt': numberedWithout(5, 6) }, '2026-01-01T00:00:00Z'],
+      [{ 'app.txt': numberedWithout(5, 6).replace('line 12\n', 'master 12\n') }, '2026-03-01T00:00:00Z']
+    ],
+    feature: [[{ 'app.txt': numbered({ 5: 'feature 5', 6: 'feature 6' }) }, '2026-02-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file: 'app.txt', hunks: ['theirs'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, 'app.txt'), 'utf8'), numberedWithout(5, 6).replace('line 12\n', 'master 12\n'));
+});
+
+test('resolveConflicts leaves a deletion and an edit made at the same time for review', async (t) => {
+  const date = '2026-01-01T00:00:00Z';
+  const dir = await conflictedRepo(t, {
+    base: { 'app.txt': numbered() },
+    master: [[{ 'app.txt': numberedWithout(5, 6) }, date]],
+    feature: [[{ 'app.txt': numbered({ 5: 'feature 5', 6: 'feature 6' }) }, date]]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.match(result.reason, /app\.txt: conflict hunk 1 changed at the same time on both sides/);
+  assert.notEqual((await runGit(['ls-files', '-u'], { cwd: dir })).stdout, '');
+});
+
 test('resolveConflicts refuses binary conflicts', async (t) => {
   const dir = await conflictedRepo(t, {
     base: { 'blob.bin': 'a\0base\n' },
@@ -178,6 +248,23 @@ test('resolveConflicts keeps tests added on both sides of a test file, ours befo
   assert.deepEqual(result.files, [{ file: 'app.test.js', hunks: ['union'] }, { file: 'app.txt', hunks: ['theirs'] }]);
   assert.equal(fs.readFileSync(path.join(dir, 'app.test.js'), 'utf8'), testFile('base', 'feature', 'master'));
   assert.equal(fs.readFileSync(path.join(dir, 'app.txt'), 'utf8'), numbered({ 2: 'master 2' }));
+});
+
+// Jest's default layout: a source file outside __tests__ would keep only the
+// newer side (master's), dropping the test the feature branch added
+test('resolveConflicts keeps tests added on both sides of a nested __tests__ file', async (t) => {
+  const file = 'src/components/__tests__/button.js';
+  const dir = await conflictedRepo(t, {
+    base: { [file]: testFile('base') },
+    master: [[{ [file]: testFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ [file]: testFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), testFile('base', 'feature', 'master'));
 });
 
 test('resolveConflicts escalates a test hunk where a side modified existing lines', async (t) => {
@@ -330,6 +417,243 @@ test('resolveConflicts refuses a resolution that still contains markers', async 
     base: { 'app.txt': numbered() },
     master: [[{ 'app.txt': numbered({ 2: '=======' }) }, '2026-02-01T00:00:00Z']],
     feature: [[{ 'app.txt': numbered({ 2: 'feature 2' }) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.match(result.reason, /conflict markers left/);
+});
+
+// TypeScript and ESM test files are test files too: newer-wins on them dropped
+// the older side's tests, as it once did for .test.js
+test('resolveConflicts keeps tests added on both sides of .test.ts and .spec.mjs files', async (t) => {
+  for (const file of ['app.test.ts', 'app.spec.mjs', 'view.test.tsx']) {
+    const dir = await conflictedRepo(t, {
+      base: { [file]: testFile('base') },
+      master: [[{ [file]: testFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+      feature: [[{ [file]: testFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+    });
+
+    const result = await resolveConflicts({ cwd: dir });
+
+    assert.equal(result.resolved, true, result.reason);
+    assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+    assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), testFile('base', 'feature', 'master'));
+  }
+});
+
+// A root tests/ directory is a test directory like test/: newer-wins there
+// dropped the tests the older side added
+test('resolveConflicts keeps tests added on both sides of a file under tests/', async (t) => {
+  const file = 'tests/app.js';
+  const dir = await conflictedRepo(t, {
+    base: { [file]: testFile('base') },
+    master: [[{ [file]: testFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ [file]: testFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), testFile('base', 'feature', 'master'));
+});
+
+test('resolveConflicts runs the test-count guard on a file under tests/', async (t) => {
+  const file = 'tests/app.js';
+  const filler = Array.from({ length: 6 }, (_, i) => `// spacer ${i + 1}\n`).join('');
+  const content = (top, bottom) => [
+    "import test from 'node:test';\n",
+    ...top.map(name => `test('${name}', () => {});\n`),
+    filler,
+    "test('three', () => {});\n",
+    ...bottom.map(name => `test('${name}', () => {});\n`)
+  ].join('');
+  // master cleanly deletes two tests at the top; both sides add one at the end
+  const dir = await conflictedRepo(t, {
+    base: { [file]: content(['one', 'two'], []) },
+    master: [[{ [file]: content([], ['master']) }, '2026-02-01T00:00:00Z']],
+    feature: [[{ [file]: content(['one', 'two'], ['feature']) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.equal(result.file, file);
+  assert.match(result.reason, /keeps 3 tests, fewer than the 4 on one side/);
+});
+
+test('resolveConflicts merges a .test.ts conflict as a test file even when source hunks escalate', async (t) => {
+  const dir = await conflictedRepo(t, {
+    base: { 'app.test.ts': testFile('base') },
+    master: [[{ 'app.test.ts': testFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'app.test.ts': testFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.equal(fs.readFileSync(path.join(dir, 'app.test.ts'), 'utf8'), testFile('base', 'feature', 'master'));
+});
+
+test('resolveConflicts runs the test-count guard on a .test.ts file', async (t) => {
+  const filler = Array.from({ length: 6 }, (_, i) => `// spacer ${i + 1}\n`).join('');
+  const file = (top, bottom) => [
+    "import { test } from 'vitest';\n",
+    ...top.map(name => `test('${name}', () => {});\n`),
+    filler,
+    "test('three', () => {});\n",
+    ...bottom.map(name => `test('${name}', () => {});\n`)
+  ].join('');
+  const dir = await conflictedRepo(t, {
+    base: { 'app.test.ts': file(['one', 'two'], []) },
+    // master cleanly deletes two tests at the top; both sides add one at the end
+    master: [[{ 'app.test.ts': file([], ['master']) }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'app.test.ts': file(['one', 'two'], ['feature']) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.equal(result.file, 'app.test.ts');
+  assert.match(result.reason, /keeps 3 tests, fewer than the 4 on one side/);
+});
+
+const denoTestFile = (...names) => [
+  "import { assertEquals } from 'jsr:@std/assert';\n",
+  ...names.map(name => `Deno.test('${name}', () => assertEquals(1, 1));\n`)
+].join('');
+
+test('resolveConflicts keeps Deno tests added on both sides of a _test.ts file', async (t) => {
+  const file = 'src/handler_test.ts';
+  const dir = await conflictedRepo(t, {
+    base: { [file]: denoTestFile('base') },
+    // master's test is newer; newer-wins used to drop the feature's test
+    master: [[{ [file]: denoTestFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ [file]: denoTestFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), denoTestFile('base', 'feature', 'master'));
+});
+
+const goTestFile = (...names) => [
+  'package app\n',
+  '\n',
+  'import "testing"\n',
+  ...names.flatMap(name => ['\n', `func Test${name}(t *testing.T) {\n`, `\tif ${name.toLowerCase()}() != 1 {\n`, '\t\tt.Fatal("unexpected")\n', '\t}\n', '}\n'])
+].join('');
+
+test('resolveConflicts keeps Go test functions added on both sides of a _test.go file', async (t) => {
+  const dir = await conflictedRepo(t, {
+    base: { 'app_test.go': goTestFile('Base') },
+    // master's test is newer; newer-wins used to drop the feature's TestFeature
+    master: [[{ 'app_test.go': goTestFile('Base', 'Master') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'app_test.go': goTestFile('Base', 'Feature') }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file: 'app_test.go', hunks: ['union'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, 'app_test.go'), 'utf8'), goTestFile('Base', 'Feature', 'Master'));
+});
+
+test('resolveConflicts rejects a _test.go resolution with fewer Go tests than a parent', async (t) => {
+  const filler = Array.from({ length: 6 }, (_, i) => `// spacer ${i + 1}\n`).join('');
+  const file = (top, bottom) => [
+    'package app\n',
+    ...top.map(name => `func Test${name}(t *testing.T) {}\n`),
+    filler,
+    'func TestThree(t *testing.T) {}\n',
+    ...bottom.map(name => `func Test${name}(t *testing.T) {}\n`)
+  ].join('');
+  const dir = await conflictedRepo(t, {
+    base: { 'pkg/app_test.go': file(['One', 'Two'], []) },
+    // master cleanly deletes two tests at the top; both sides add one at the end
+    master: [[{ 'pkg/app_test.go': file([], ['Master']) }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'pkg/app_test.go': file(['One', 'Two'], ['Feature']) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.equal(result.file, 'pkg/app_test.go');
+  assert.match(result.reason, /keeps 3 tests, fewer than the 4 on one side/);
+});
+
+function pyTestFile(...names) {
+  const parts = ['import pytest\n'];
+  for (const name of names) parts.push(`\n\ndef test_${name}():\n    assert True\n`);
+  return parts.join('');
+}
+
+// pytest files were source files: newer-wins kept only one side's functions
+test('resolveConflicts keeps Python test functions added on both sides', async (t) => {
+  for (const file of ['test_app.py', 'pkg_test.py']) {
+    const dir = await conflictedRepo(t, {
+      base: { [file]: pyTestFile('base') },
+      master: [[{ [file]: pyTestFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+      feature: [[{ [file]: pyTestFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+    });
+
+    const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+    assert.equal(result.resolved, true, result.reason);
+    assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+    assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), pyTestFile('base', 'feature', 'master'));
+  }
+});
+
+test('resolveConflicts runs the test-count guard on a Python test file', async (t) => {
+  const filler = Array.from({ length: 6 }, (_, i) => `# spacer ${i + 1}\n`).join('');
+  const file = (top, bottom) => [
+    'import pytest\n',
+    ...top.map(name => `def test_${name}(): pass\n`),
+    filler,
+    'def test_three(): pass\n',
+    ...bottom.map(name => `def test_${name}(): pass\n`)
+  ].join('');
+  // master deletes test_three cleanly; both sides add a test at the top
+  const dir = await conflictedRepo(t, {
+    base: { 'test_app.py': file([], ['four']) },
+    master: [[{ 'test_app.py': file(['master'], []).replace('def test_three(): pass\n', '') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'test_app.py': file(['feature'], ['four']) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.equal(result.file, 'test_app.py');
+  assert.match(result.reason, /resolution keeps \d+ tests, fewer than/);
+});
+
+test('resolveConflicts resolves a file that already had a marker-like line outside the hunks', async (t) => {
+  // A Markdown heading underlined with exactly seven "=" reads like a separator
+  const readme = (overrides) => `License\n=======\n\n${numbered(overrides)}`;
+  const dir = await conflictedRepo(t, {
+    base: { 'README.md': readme() },
+    master: [[{ 'README.md': readme({ 10: 'master 10' }) }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'README.md': readme({ 10: 'feature 10' }) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file: 'README.md', hunks: ['theirs'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, 'README.md'), 'utf8'), readme({ 10: 'master 10' }));
+});
+
+test('resolveConflicts refuses a winning side that adds a marker-like line to a file that had one', async (t) => {
+  const readme = (overrides) => `License\n=======\n\n${numbered(overrides)}`;
+  const dir = await conflictedRepo(t, {
+    base: { 'README.md': readme() },
+    master: [[{ 'README.md': readme({ 10: '=======' }) }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'README.md': readme({ 10: 'feature 10' }) }, '2026-01-01T00:00:00Z']]
   });
 
   const result = await resolveConflicts({ cwd: dir });

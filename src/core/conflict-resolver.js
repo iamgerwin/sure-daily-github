@@ -13,17 +13,21 @@ const CONTEXT_LINES = 3;
 // Same window git uses to decide whether a blob is binary
 const BINARY_SNIFF_CHARS = 8000;
 // Conflicts in these files keep both sides instead of the newer one, so tests
-// added on the older side are never dropped
-const TEST_FILE_PATTERNS = [/^test\//, /^__tests__\//, /\.test\.js$/, /\.spec\.js$/];
+// added on the older side are never dropped. A root tests/ directory (pytest,
+// Cargo integration tests, PHPUnit) is as common as test/ and is treated alike.
+// __tests__ matches at any depth, as in Jest's default testMatch
+// (src/components/__tests__/button.js)
+const TEST_FILE_PATTERNS = [/^tests?\//, /(?:^|\/)__tests__\//, /\.test\.js$/, /\.spec\.js$/];
 // A test(...) or it(...) registration at the start of a line: optionally
 // awaited, optionally on a receiver (t.test, suite.it), including chained
 // modifiers (.only/.skip/.todo) and the parameterized and conditional forms
 // of Jest, Vitest and Playwright (test.each(table)(...), test.each`table`,
-// it.concurrent, test.skip.each, test.skipIf(cond)(...), test.fixme), each
-// counted once. Without them a resolution that drops a parameterized block
-// from a file that also has plain test(...) calls keeps the same count.
+// it.concurrent, test.skip.each, test.skipIf(cond)(...), test.fixme) and
+// Deno's Deno.test.ignore, each counted once. Without them a resolution that
+// drops a parameterized or ignored block from a file that also has plain
+// test(...) calls keeps the same count.
 // Hooks and groups (test.describe, test.beforeEach) are not tests.
-const TEST_MODIFIERS = 'only|skip|todo|each|concurrent|sequential|failing|fails|fixme|skipIf|runIf';
+const TEST_MODIFIERS = 'only|skip|todo|each|concurrent|sequential|failing|fails|fixme|skipIf|runIf|ignore';
 const TEST_CALL = new RegExp(
   `^[ \\t]*(?:await[ \\t]+)?(?:[A-Za-z_$][\\w$]*\\.)?(?:test|it)(?:\\.(?:${TEST_MODIFIERS}))*[ \\t]*[(\`]`,
   'gm'
@@ -31,6 +35,10 @@ const TEST_CALL = new RegExp(
 // Any test(...) or it(...) call, wherever it sits; seeing one when TEST_CALL
 // counts nothing means the file registers tests in a form we cannot count
 const ANY_TEST_CALL = /\b(?:test|it)\b(?:\.\w+)*[ \t]*\(/;
+// A pytest or unittest test function or method: `def test...(` at the start
+// of a line, optionally async. pytest collects `test`-prefixed functions and
+// methods by default, and unittest runs `test`-prefixed methods.
+const PYTHON_TEST_DEF = /^[ \t]*(?:async[ \t]+)?def[ \t]+test\w*[ \t]*\(/gm;
 export const SOURCE_HUNK_STRATEGIES = ['push', 'claude', 'escalate'];
 
 // Raised for anything the newer-wins rule must not guess at; the PR is then
@@ -117,26 +125,91 @@ export function pickNewer(oursTime, theirsTime) {
 const normalize = (line) => line.replace(/\r?\n$/, '');
 const sameLines = (a, b) => a.length === b.length && a.every((line, i) => normalize(line) === normalize(b[i]));
 
+// The .test/.spec suffixes Jest and Vitest find by default beyond .js
+// (`*.{test,spec}.?(c|m)[jt]s?(x)`): ESM, CommonJS, JSX and TypeScript test
+// files. Without them a conflict in foo.test.ts kept only the newer side,
+// dropping the tests the older side added, and skipped the test-count guard.
+const TEST_FILE_SUFFIX = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+// Go keeps its tests in *_test.go files, and the test gate runs `go test` for a
+// Go module. Resolved newer-wins, a conflict there dropped the test functions
+// the older side added, and `go test` passed without them.
+const GO_TEST_FILE = /_test\.go$/;
+
+// The file names pytest collects by default (`python_files = test_*.py
+// *_test.py`), at any depth. Resolved newer-wins, a conflict there dropped the
+// test functions the older side added, and the suite still passed without them.
+const PYTHON_TEST_FILE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/;
+
+// Deno's default test glob (`{*_,*.,}test.{ts,tsx,mts,js,mjs,jsx}`) also takes
+// `*_test.*` files, and the test gate runs `deno test` for a Deno project.
+// Resolved newer-wins, a conflict there dropped the Deno.test(...) calls the
+// older side added. Deno.test registrations are counted like test(...) calls.
+const DENO_TEST_FILE = /_test\.(?:ts|tsx|mts|js|mjs|jsx)$/;
+
 export function isTestFile(file) {
-  return TEST_FILE_PATTERNS.some(pattern => pattern.test(file));
+  return TEST_FILE_PATTERNS.some(pattern => pattern.test(file))
+    || TEST_FILE_SUFFIX.test(file)
+    || GO_TEST_FILE.test(file)
+    || PYTHON_TEST_FILE.test(file)
+    || DENO_TEST_FILE.test(file);
 }
 
 const blankOut = (text) => text.replace(/[^\n]/g, ' ');
 
-// `text` with comments, '...'/"..." strings and the literal text of `...`
-// templates blanked out (newlines kept), so a test( mentioned there is inert
-// and not mistaken for a registration. ${...} inside a template is code and is
-// kept. An unclosed comment, string or template stops the stripping, so a
+// A `/` after one of these (or at the start) begins a regex literal, since a
+// division needs an operand on its left. `)`, `]`, `}` and `<` are left out:
+// a division after them is plausible, and a closing JSX tag starts with `</`.
+const REGEX_AFTER_PUNCTUATOR = new Set(['(', ',', '=', ':', '[', '!', '&', '|', '?', '{', ';', '*', '%', '>', '~', '^']);
+const REGEX_AFTER_KEYWORD = /(?:^|[^\w$])(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await)$/;
+// Stands for a just-closed string, template or regex: an operand, so a `/`
+// after it divides
+const LITERAL = '"';
+
+function startsRegex(prev, out) {
+  if (prev === null || REGEX_AFTER_PUNCTUATOR.has(prev)) return true;
+  return /[\w$]/.test(prev) && REGEX_AFTER_KEYWORD.test(out.trimEnd());
+}
+
+// Index of the `/` closing the regex literal opened at `start`, or -1 when the
+// line ends first. A `/` inside a [...] class does not close it.
+function regexEnd(text, start) {
+  let inClass = false;
+  for (let j = start + 1; j < text.length && text[j] !== '\n'; j++) {
+    if (text[j] === '\\') j++;
+    else if (text[j] === '[') inClass = true;
+    else if (text[j] === ']') inClass = false;
+    else if (text[j] === '/' && !inClass) return j;
+  }
+  return -1;
+}
+
+// `text` with comments, '...'/"..." strings, regex literals and the literal
+// text of `...` templates blanked out (newlines kept), so a test( mentioned
+// there is inert and not mistaken for a registration, and a quote, backtick or
+// `/*` inside a regex (/`/, /[/*]/) cannot open a phantom string, template or
+// comment that hides real code. ${...} inside a template is code and is kept.
+// An unclosed comment, string, template or regex stops the stripping, so a
 // misread keeps the text and fails closed.
 function stripCommentsAndStrings(text) {
   let out = '';
   // Brace depth inside each open ${...}, innermost last
   const interpolations = [];
+  // Last significant code character, which tells a regex from a division
+  let prev = null;
   let i = 0;
   while (i < text.length) {
     const ch = text[i];
     const next = text[i + 1];
-    if (ch === '/' && next === '/') {
+    if (ch === '/' && next !== '/' && next !== '*' && startsRegex(prev, out)) {
+      const end = regexEnd(text, i);
+      if (end === -1) return out + text.slice(i);
+      let j = end + 1;
+      while (j < text.length && /[a-z]/i.test(text[j])) j++;
+      out += blankOut(text.slice(i, j));
+      prev = LITERAL;
+      i = j;
+    } else if (ch === '/' && next === '/') {
       const newline = text.indexOf('\n', i);
       const end = newline === -1 ? text.length : newline;
       out += blankOut(text.slice(i, end));
@@ -151,6 +224,7 @@ function stripCommentsAndStrings(text) {
       while (j < text.length && text[j] !== ch && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1;
       if (j >= text.length || text[j] !== ch) return out + text.slice(i);
       out += blankOut(text.slice(i, j + 1));
+      prev = LITERAL;
       i = j + 1;
     } else if (ch === '`' || (ch === '}' && interpolations.at(-1) === 0)) {
       // Opening a template, or closing a ${...} and resuming its template
@@ -162,15 +236,18 @@ function stripCommentsAndStrings(text) {
       if (j >= text.length) return out + text.slice(i);
       if (text[j] === '`') {
         out += blankOut(text.slice(i, j + 1));
+        prev = LITERAL;
         i = j + 1;
       } else {
         out += blankOut(text.slice(i, j + 2));
         interpolations.push(0);
+        prev = '{';
         i = j + 2;
       }
     } else {
       if (interpolations.length && ch === '{') interpolations[interpolations.length - 1]++;
       if (interpolations.length && ch === '}') interpolations[interpolations.length - 1]--;
+      if (!/\s/.test(ch)) prev = ch;
       out += ch;
       i++;
     }
@@ -178,8 +255,18 @@ function stripCommentsAndStrings(text) {
   return out;
 }
 
-// Number of test registrations in `text`, or null when it cannot be told
-export function countTests(text) {
+// A top-level Go test, benchmark, fuzz target or example, including a method
+// on a suite type (`func (s *Suite) TestX(`), as `go test` and testify find them
+const GO_TEST_FUNC = /^func[ \t]+(?:\([^)\n]*\)[ \t]*)?(?:Test|Benchmark|Fuzz|Example)\w*[ \t]*\(/gm;
+
+// Number of test registrations in `text`, or null when it cannot be told.
+// `file` picks the language: a *_test.go file counts Go test functions, a
+// Python file (`file` ending in .py, wherever it sits) counts `def test...(`
+// functions and methods, and anything else counts JavaScript test(...)/it(...)
+// registrations.
+export function countTests(text, file = '') {
+  if (GO_TEST_FILE.test(file)) return (text.match(GO_TEST_FUNC) || []).length;
+  if (/\.py$/.test(file)) return (text.match(PYTHON_TEST_DEF) || []).length;
   const count = (text.match(TEST_CALL) || []).length;
   return count === 0 && ANY_TEST_CALL.test(stripCommentsAndStrings(text)) ? null : count;
 }
@@ -203,20 +290,30 @@ function blockKey(block) {
 // Splits added lines into top-level blocks (a whole test(...) call with its
 // body and closing line). A block starts at a least-indented line that does not
 // close a bracket and is not inside a template literal, and takes the blank
-// lines just before it.
+// lines just before it. Decorators (`@pytest.mark.slow`, `@Test()`) stay in the
+// block of the definition they decorate: as blocks of their own, a decorator
+// both sides added identically was kept once, so one side's function lost it.
 function splitBlocks(lines) {
   const filled = lines.filter(line => !isBlank(line));
   const minIndent = Math.min(...filled.map(indentOf));
   const blocks = [];
   let blanks = [];
   let inTemplate = false;
+  // The current block so far holds only decorators (and their arguments)
+  let decorating = false;
   for (const line of lines) {
     if (isBlank(line) && !inTemplate) {
       blanks.push(line);
       continue;
     }
-    if (blocks.length === 0 || (!inTemplate && indentOf(line) === minIndent && !/^[ \t]*[)\]}]/.test(line))) {
+    const topLevel = !inTemplate && indentOf(line) === minIndent && !/^[ \t]*[)\]}]/.test(line);
+    const decorator = topLevel && /^[ \t]*@/.test(line);
+    if (blocks.length === 0 || (topLevel && !decorating)) {
       blocks.push([...blanks, line]);
+      decorating = decorator;
+    } else if (topLevel) {
+      blocks[blocks.length - 1].push(...blanks, line);
+      decorating = decorator;
     } else {
       blocks[blocks.length - 1].push(...blanks, line);
     }
@@ -449,14 +546,17 @@ async function resolveFile(git, cwd, file, info, mergeBase, sourceHunks) {
   }
 
   const resolved = renderResolution(segments, winners, kept);
-  if (hasConflictMarkers(resolved)) {
+  // Only the lines taken from a conflict side can carry a leftover marker; the
+  // text outside the hunks was already in the file (a Markdown heading
+  // underlined with exactly seven "=") and git's --check skips it as well
+  if (kept.some(lines => hasConflictMarkers(lines.join('')))) {
     throw new ManualReviewError(`${file}: conflict markers left after resolution`);
   }
   // Safety net for the union: the merged file must keep at least as many tests
   // as either parent. Fails, for example, when one side cleanly deleted tests.
   // A count we cannot establish fails closed.
   if (testFile) {
-    const counts = [ours, theirs, resolved].map(countTests);
+    const counts = [ours, theirs, resolved].map(text => countTests(text, file));
     if (counts.includes(null)) {
       throw new ManualReviewError(`${file}: could not count tests reliably, left for review`, { file });
     }
