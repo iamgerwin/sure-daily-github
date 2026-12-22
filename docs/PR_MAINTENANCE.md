@@ -34,9 +34,9 @@ The tick is meant to run from cron every 5 minutes on the host that holds the Gi
 |---|---|
 | `--mode shadow\|act\|autonomous` | Overrides `prMaint.mode` for this tick |
 | `--repo <owner/repo>` | Restricts the tick to a configured repository (repeatable) |
-| `--pr <N>` | Only PR N gets actions; the dashboard still lists every PR. Needs exactly one `--repo` |
+| `--pr <N>` | Only PR N gets actions and appears in the output and its counts (which say so when N is not an open pull request); the dashboard still lists every PR. Needs exactly one `--repo` |
 | `--once` | Runs one tick and exits. This is also the default |
-| `--dry-run` | Decides and prints the planned actions and policy verdicts. Writes nothing: no GitHub writes, no state file, no decisions log |
+| `--dry-run` | Decides and prints the planned actions and policy verdicts. Writes nothing: no GitHub writes, no state file, no decisions log. `general.dryRun: true` has the same effect on an enabled tick |
 
 A tick takes its own lock, `data/pr-maint.lock`, separate from the `run.lock` that `run`, `babysit` and `fix-conflicts`
 share. A tick still running when cron fires again makes the new one exit 0 without doing anything.
@@ -87,14 +87,19 @@ dashboard handler. Shadow mode also never creates labels, and never re-reads PRs
 ```
 
 **Fingerprint.** A PR is only decided again when
-`sha1(headSha, mergeable, mergeStateStatus, checks, thread ids + last comment ids, review ids, labels − managed labels)`
-changes, the mode changes, or its managed labels differ from what the ledger recorded after our own last writes (so a
+`sha1(headSha, base branch, mergeable, mergeStateStatus, checks, thread ids + last comment ids, review ids, labels − managed labels)`
+(plus the number of review threads past the first 100 the snapshot reads, only when there are any, so a new thread
+there still wakes the PR and its status comment says those threads could not be read) changes, the mode changes, or its managed labels differ from what the ledger recorded after our own last writes (so a
 managed label someone else added or removed is reconciled). `checks` is computed from the check contexts *without*
 `sdg/merge-policy`, and the sticky comment isn't part of the snapshot, so none of our own writes wake a PR. `checks` is
 `SUCCESS` only when every context passes the way a required status check does (`SUCCESS`, `NEUTRAL` or `SKIPPED`); a
-failed one makes it `FAILURE`, and anything else (in progress, `STALE`, or a value GitHub adds later) `PENDING`. Only the
-first 100 contexts of the head commit are read; when GitHub has more, `checks` is never `SUCCESS` (a failure among the
-first 100 is still `FAILURE`, otherwise `PENDING`), because an unread context may have failed. An idle tick
+failed one makes it `FAILURE`, and anything else (in progress, `STALE`, or a value GitHub adds later) `PENDING`. Check contexts of the head commit are read 100 at a time; past the
+first page they are paged by commit (up to 1,000 in all, stopping early once one has failed). If contexts are still
+unread after that, or GitHub gave no cursor or no `totalCount` for a full page, `checks` can never be `SUCCESS` (it is
+`FAILURE` when a read context failed, `PENDING` otherwise) and a warning names the PR, so a failing check past them
+cannot mark the PR ready or clear `tests-red`, and the hold is not silent. Only the first (oldest) 100 review threads are read,
+together with their total count; on a PR with more, the count joins the fingerprint, so a thread added past them still
+wakes the PR, and the waiting status says how many threads were not read instead of reporting them done. An idle tick
 costs one GraphQL query, one dashboard read, and no writes.
 
 **Idempotency.** GitHub is the source of truth. Labels are compared against the snapshot. The status is only posted when
@@ -114,10 +119,14 @@ copied (for example it cannot be read at all), the report says so instead of nam
 | `data/pr-maint.lock` (tick lock) | `SDG_PR_MAINT_LOCK_FILE` |
 | `data/pr-maint-decisions.jsonl` (decisions log) | `SDG_PR_MAINT_DECISIONS_FILE` |
 
+A relative `SDG_PR_MAINT_LOCK_FILE` is resolved against the project root (like `SDG_RUN_LOCK_FILE`, see [STATE.md](STATE.md#concurrent-runs)), so ticks started from different working directories still exclude each other. A relative `SDG_PR_MAINT_STATE_FILE` or `SDG_PR_MAINT_DECISIONS_FILE` is resolved against the project root too (surrounding whitespace is ignored and a blank value keeps the default), so those ticks also share one ledger and one decisions log.
+
 ### Label state machine
 
 Labels are created (or repaired, for the AI-owned ones) on the first `act` tick. Each of those writes is admitted like an
-action (hourly cap, breaker, decisions log as `type: setup`); a setup cut short is finished on a later tick:
+action (hourly cap, breaker, decisions log as `type: setup`); a setup cut short is finished on a later tick. GitHub label
+names are case-insensitive, so a label that already exists in another case (`Automation-Paused`) is kept, not renamed,
+and is read as its canonical name below:
 
 | Label | Added by | Removed by | Meaning |
 |---|---|---|---|
@@ -135,6 +144,7 @@ Transitions in this release:
 ```
 [automation-paused] on the PR                  ⇒ skipped, no actions
 fork head branch / author not in prMaint.authors ⇒ skipped
+more than 100 labels on the PR                 ⇒ skipped (a label past the 100 read could be the kill switch)
 mergeable CONFLICTING or mergeState DIRTY      ⇒ sdg:conflict (other lifecycle labels removed first)
 sdg:conflict, no longer conflicting (a push)   ⇒ sdg:waiting
 no lifecycle label, not conflicting            ⇒ sdg:waiting
@@ -180,22 +190,28 @@ retried in the same tick. `head-pin` and `rate` denials leave the PR to be decid
 
 **Circuit breaker.** An *impossible* denial escalates the PR (`needs-human`, reason `policy-denial`) and trips the breaker.
 So does a `rate` denial, which doesn't escalate. A trip drops the mode one level (autonomous → act → shadow) for 24
-hours, effective immediately for the rest of the tick. The dashboard shows it.
+hours, effective immediately for the rest of the tick. The dashboard shows it. A stored breaker that ends more than 24
+hours ahead (the clock was stepped back after the trip, or the ledger was edited) is capped at 24 hours from the next
+tick, with a warning in the log, so it cannot hold the mode down until the clock catches up.
 
 **Decisions log.** `data/pr-maint-decisions.jsonl` gets one line per planned action: time, repository, PR, type, head,
 mode, verdict, rule, reason and outcome. Comment bodies are stored only as a SHA-1 and a byte count. In shadow mode this
-log is the dataset you review before promoting to `act`.
+log is the dataset you review before promoting to `act`. Once the log reaches 10 MB it is moved to
+`pr-maint-decisions.jsonl.1` (replacing an older one) and a fresh log is started, so it keeps one previous generation
+and never grows without bound. A rotation that fails is logged as an error and the line is still appended.
 
 ### Dashboard and sticky comment
 
 - **Dashboard issue** "sdg: PR automation", marker `<!-- sdg:dashboard -->`, pinned when created. It shows the mode (and
   the configured mode if the breaker lowered it), the rate caps, the breaker state, and one row per open PR: state, next
-  step, blocker and pending label changes. To pause everything, label this issue `automation-paused`. It is capped at
+  step, blocker and pending label changes. To pause everything, label this issue `automation-paused` (it is found
+  however many other open issues carry that label). It is capped at
   50 rows and 8 KB (UTF-8), with the number of PRs left out and a link to the PR list. A dashboard that can't be
   published fails the tick (exit 1), is logged as an error, and gets a `dashboard.publish` line in the decisions log.
 - **Sticky comment** per PR, marker `<!-- sdg:status -->`: lifecycle state, why, next step, mode, head, priority, and the
   escalation with its `<!-- sdg:escalation reason=… clear=… n=… -->` record. It has no timestamps, so it's only edited
-  when something changed.
+  when something changed. The comment id cached in the ledger is used only when that comment is still ours, carries the
+  marker, and is on the same pull request; otherwise the PR's comments are listed to find the sticky.
 
 ## CI workflow
 
