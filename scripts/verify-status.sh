@@ -57,7 +57,31 @@ CONFIG_FILE="$(app_path CONFIG_PATH config/config.yaml)"
 # (range targets or intervalMinutes) keeps its own issue-state.json
 COUNTER_STATE_FILE="$(app_path SDG_STATE_FILE data/state.json)"
 ISSUE_STATE_FILE="$(app_path SDG_ISSUE_STATE_FILE data/issue-state.json)"
-HEARTBEAT_FILE="$(app_path SDG_HEARTBEAT_FILE data/scheduler-heartbeat.json)"
+
+# Sets HEARTBEAT_FILE from $1 the way heartbeatFilePath() in
+# src/utils/heartbeat.js does: an absolute value is used exactly as given;
+# otherwise surrounding whitespace is dropped, a blank value keeps the default
+# and a relative path is anchored to the install directory, so a run from
+# another working directory still finds the service's heartbeat.
+# Kept in step with the same function in health-check.sh.
+set_heartbeat_file() {
+  local value="$1" text
+  case "$value" in /*) HEARTBEAT_FILE="$value"; return ;; esac
+  text="${value#"${value%%[![:space:]]*}"}"
+  text="${text%"${text##*[![:space:]]}"}"
+  case "$text" in
+    "") HEARTBEAT_FILE="$APP_DIR/data/scheduler-heartbeat.json" ;;
+    /*) HEARTBEAT_FILE="$text" ;;
+    *) HEARTBEAT_FILE="$APP_DIR/$text" ;;
+  esac
+}
+
+# The heartbeat path is read the same way, except that an absolute value is
+# used exactly as given, as the scheduler uses it
+if [ -z "${SDG_HEARTBEAT_FILE+set}" ]; then
+  SDG_HEARTBEAT_FILE="$(dotenv_value SDG_HEARTBEAT_FILE)"
+fi
+set_heartbeat_file "${SDG_HEARTBEAT_FILE:-}"
 LOG_DIR="$APP_DIR/logs"
 
 echo "=========================================="
