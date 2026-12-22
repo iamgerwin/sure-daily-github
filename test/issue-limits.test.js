@@ -54,6 +54,27 @@ test('fitIssueTitle does not split a grapheme cluster at the cut', () => {
   assert.equal(kept, `${'a'.repeat(253 - family.length)}${family}...`);
 });
 
+test('fitIssueTitle cuts a degenerate long grapheme cluster instead of dropping the whole title', () => {
+  // One base letter followed by 400 combining marks is a single grapheme
+  // cluster starting at index 0; backing off to its start would leave '...'
+  const zalgo = `x${'\u0301'.repeat(400)}`;
+  const title = fitIssueTitle(zalgo);
+  assert.equal(title.length, MAX_ISSUE_TITLE_CHARS);
+  assert.equal(title, `x${'\u0301'.repeat(252)}...`);
+
+  // Same after a short prefix: the prefix and part of the run are kept
+  const prefixed = fitIssueTitle(`Bug: ${zalgo}`);
+  assert.equal(prefixed, `Bug: x${'\u0301'.repeat(247)}...`);
+});
+
+test('fitIssueTitle still backs off over a realistic long emoji cluster', () => {
+  // Family with skin tones: 19 UTF-16 units, within the back-off allowance
+  const family = '👨🏻‍👩🏻‍👧🏻‍👦🏻';
+  assert.equal(family.length, 19);
+  const title = fitIssueTitle(`${'a'.repeat(250)}${family}${'b'.repeat(20)}`);
+  assert.equal(title, `${'a'.repeat(250)}...`);
+});
+
 test('fitIssueBody cuts an oversized body with a truncation note', () => {
   const body = fitIssueBody('line\n'.repeat(MAX_ISSUE_BODY_CHARS));
   assert.ok(body.length <= MAX_ISSUE_BODY_CHARS);
