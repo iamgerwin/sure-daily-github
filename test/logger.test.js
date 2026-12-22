@@ -92,7 +92,10 @@ test('a valid or unset LOG_LEVEL is not warned about', () => {
       withLogLevel('', () => fileLogger.info('blank'));
       withLogLevel(' INFO ', () => fileLogger.info('padded'));
     });
+    // Warnings go to stderr (console.error); check both streams
+    assert.equal([...lines.log, ...lines.error].filter(line => /Ignoring LOG_LEVEL/.test(line)).length, 0);
     // The warning would land on stderr, so checking stdout alone proves nothing
+    assert.equal(lines.error.filter(line => /Ignoring LOG_LEVEL/.test(line)).length, 0);
     assert.equal(lines.error.length, 0);
     assert.equal(lines.log.length, 3);
   } finally {

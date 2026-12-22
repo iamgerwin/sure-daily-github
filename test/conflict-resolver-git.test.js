@@ -520,6 +520,27 @@ test('resolveConflicts runs the test-count guard on a .test.ts file', async (t) 
   assert.match(result.reason, /keeps 3 tests, fewer than the 4 on one side/);
 });
 
+const denoTestFile = (...names) => [
+  "import { assertEquals } from 'jsr:@std/assert';\n",
+  ...names.map(name => `Deno.test('${name}', () => assertEquals(1, 1));\n`)
+].join('');
+
+test('resolveConflicts keeps Deno tests added on both sides of a _test.ts file', async (t) => {
+  const file = 'src/handler_test.ts';
+  const dir = await conflictedRepo(t, {
+    base: { [file]: denoTestFile('base') },
+    // master's test is newer; newer-wins used to drop the feature's test
+    master: [[{ [file]: denoTestFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ [file]: denoTestFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), denoTestFile('base', 'feature', 'master'));
+});
+
 const goTestFile = (...names) => [
   'package app\n',
   '\n',

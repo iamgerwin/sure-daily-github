@@ -5,7 +5,7 @@ import { dirname, join } from 'path';
 import { readFileSync } from 'fs';
 import executor, { describeFailures, describeRunMode, getRunExitCode, randomizationCountsIgnoredReason, contentTemplateLabelsIgnored } from './core/executor.js';
 import scheduler, { scheduleTimezone } from './core/scheduler.js';
-import ConflictFixer, { distinctRepoCount, parseScanTimeout, unmatchedGateEntries } from './core/conflict-fixer.js';
+import ConflictFixer, { describeFixerResult, distinctRepoCount, parseScanTimeout, unmatchedGateEntries } from './core/conflict-fixer.js';
 import babysitter, { describeBabysitResult, getBabysitExitCode } from './core/babysitter.js';
 import prMaint, { getPrMaintExitCode } from './core/pr-maint.js';
 import config, { PR_MAINT_MODES, defaultConfigPath, readGitHubToken } from './config/loader.js';
@@ -283,7 +283,11 @@ program
             let nextIssue = 'Any time';
             
             if (repo.nextIssueTime && repo.nextIssueTime !== 'Any time') {
-              nextIssue = formatNextIssueTime(timezone, new Date(repo.nextIssueTime));
+              const next = new Date(repo.nextIssueTime);
+              // 'Unknown' (an unreadable stored time) is shown as is
+              nextIssue = Number.isFinite(next.getTime())
+                ? formatNextIssueTime(timezone, next)
+                : String(repo.nextIssueTime);
             }
             
             nextIssue = nextIssue.padStart(20);
@@ -293,9 +297,15 @@ program
 
           console.log(`└${bar}┴────────────┴───────┴──────────────────────┘\n`);
           
-          if (result.status.lastDailyReset) {
-            const { date, time } = getTemplateDateParts(timezone, new Date(result.status.lastDailyReset));
-            console.log(`Last daily reset: ${date} ${time} (${timezone})\n`);
+          if (result.status.lastDailyReset || result.status.lastDailyResetUnreadable) {
+            const lastReset = new Date(result.status.lastDailyReset ?? NaN);
+            if (Number.isFinite(lastReset.getTime())) {
+              const { date, time } = getTemplateDateParts(timezone, lastReset);
+              console.log(`Last daily reset: ${date} ${time} (${timezone})\n`);
+            } else {
+              // The run treats an unreadable reset time as a new day (shouldResetDaily)
+              console.log('Last daily reset: unreadable, the next run starts a new day\n');
+            }
           }
         } 
         // Legacy format
@@ -363,13 +373,7 @@ program
         console.log('\n✅ No conflicted pull requests found\n');
       } else {
         console.log('\n🔧 Conflicted Pull Requests\n');
-        result.results.forEach(r => {
-          const target = `${r.owner}/${r.repo}${r.pr ? `#${r.pr}` : ''}`.padEnd(36);
-          console.log(`${target} ${r.status.padEnd(20)} ${r.reason || r.error || ''}`);
-          if (r.output) {
-            console.log(r.output.split('\n').map(line => `    ${line}`).join('\n'));
-          }
-        });
+        result.results.forEach(r => console.log(describeFixerResult(r).join('\n')));
       }
 
       console.log(`\nFixed:               ${result.summary.fixed}`);
@@ -490,10 +494,10 @@ repositories:
     repo: "your-repo"
     enabled: true
     # branch: "main"  # Omit to use the repository's default branch
-    commitMessage: "docs: daily update \${date}"  # Also \${time}, \${timestamp}, \${repo}
+    commitMessage: "docs: daily update \${date}"  # Also \${time}, \${timestamp}, \${repo}, \${owner}
 
 contentTemplate:
-  # Variables: \${date}, \${time} (in general.timezone), \${timestamp} (UTC ISO), \${repo}
+  # Variables: \${date}, \${time} (in general.timezone), \${timestamp} (UTC ISO), \${repo}, \${owner}
   title: "Daily Update"
   body: "Automated update for \${date} at \${timestamp}"
 `;

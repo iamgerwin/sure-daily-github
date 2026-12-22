@@ -22,11 +22,12 @@ const TEST_FILE_PATTERNS = [/^tests?\//, /(?:^|\/)__tests__\//, /\.test\.js$/, /
 // awaited, optionally on a receiver (t.test, suite.it), including chained
 // modifiers (.only/.skip/.todo) and the parameterized and conditional forms
 // of Jest, Vitest and Playwright (test.each(table)(...), test.each`table`,
-// it.concurrent, test.skip.each, test.skipIf(cond)(...), test.fixme), each
-// counted once. Without them a resolution that drops a parameterized block
-// from a file that also has plain test(...) calls keeps the same count.
+// it.concurrent, test.skip.each, test.skipIf(cond)(...), test.fixme) and
+// Deno's Deno.test.ignore, each counted once. Without them a resolution that
+// drops a parameterized or ignored block from a file that also has plain
+// test(...) calls keeps the same count.
 // Hooks and groups (test.describe, test.beforeEach) are not tests.
-const TEST_MODIFIERS = 'only|skip|todo|each|concurrent|sequential|failing|fails|fixme|skipIf|runIf';
+const TEST_MODIFIERS = 'only|skip|todo|each|concurrent|sequential|failing|fails|fixme|skipIf|runIf|ignore';
 const TEST_CALL = new RegExp(
   `^[ \\t]*(?:await[ \\t]+)?(?:[A-Za-z_$][\\w$]*\\.)?(?:test|it)(?:\\.(?:${TEST_MODIFIERS}))*[ \\t]*[(\`]`,
   'gm'
@@ -152,12 +153,19 @@ const PYTHON_TEST_FILE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/;
 // under src/test/ (a JavaScript src/test/a.js, resources) are not matched.
 const JVM_TEST_FILE = /(?:^|\/)src\/test\/(?:java|kotlin)\/.+\.(?:java|kt)$/;
 
+// Deno's default test glob (`{*_,*.,}test.{ts,tsx,mts,js,mjs,jsx}`) also takes
+// `*_test.*` files, and the test gate runs `deno test` for a Deno project.
+// Resolved newer-wins, a conflict there dropped the Deno.test(...) calls the
+// older side added. Deno.test registrations are counted like test(...) calls.
+const DENO_TEST_FILE = /_test\.(?:ts|tsx|mts|js|mjs|jsx)$/;
+
 export function isTestFile(file) {
   return TEST_FILE_PATTERNS.some(pattern => pattern.test(file))
     || TEST_FILE_SUFFIX.test(file)
     || GO_TEST_FILE.test(file)
     || PYTHON_TEST_FILE.test(file)
-    || JVM_TEST_FILE.test(file);
+    || JVM_TEST_FILE.test(file)
+    || DENO_TEST_FILE.test(file);
 }
 
 const blankOut = (text) => text.replace(/[^\n]/g, ' ');
