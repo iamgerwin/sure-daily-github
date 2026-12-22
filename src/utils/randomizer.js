@@ -2,6 +2,28 @@ import crypto from 'crypto';
 import logger from './logger.js';
 import state from './state.js';
 
+// Selection settings the configured strategy never reads. Both validate fine,
+// so a config that sets them (expecting shuffled or weighted picks) would
+// otherwise run with a different selection than intended and no hint why.
+// `repositories` are loader-normalized, where an unset weight reads as 1.
+// Returns one message per ignored setting, for `validate` to print.
+export function ignoredSelectionSettings(selectionConfig, repositories = []) {
+  const strategy = selectionConfig?.strategy || 'sequential';
+  const messages = [];
+  if (selectionConfig?.randomizeOrder === true && strategy !== 'sequential') {
+    messages.push(`repositorySelection.randomizeOrder has no effect with the "${strategy}" strategy (only "sequential" uses it)`);
+  }
+  if (strategy !== 'weighted') {
+    const weighted = (repositories || [])
+      .filter(repo => repo.weight !== undefined && repo.weight !== null && repo.weight !== 1)
+      .map(repo => `${repo.owner}/${repo.repo}`);
+    if (weighted.length > 0) {
+      messages.push(`repository weight has no effect with the "${strategy}" strategy (only "weighted" uses it): ${weighted.join(', ')}`);
+    }
+  }
+  return messages;
+}
+
 class Randomizer {
   /**
    * Generate a random integer between min and max (inclusive)
@@ -170,23 +192,24 @@ class Randomizer {
       ? maxCount
       : repositories.length;
 
-    // Calculate total weight
-    const totalWeight = repositories.reduce((sum, repo) => sum + (repo.weight || 1), 0);
-
-    // Make a pool of repositories (can be selected multiple times if maxCount > repos.length)
+    // Draw without replacement from a copy of the candidates
     const pool = [...repositories];
 
     for (let i = 0; i < count && pool.length > 0; i++) {
-      // Weighted random selection
-      const currentTotalWeight = pool.reduce((sum, repo) => sum + (repo.weight || 1), 0);
+      // Scaling preserves relative odds and keeps the sum finite even when
+      // individually valid weights would overflow it. Recompute for each draw
+      // so small weights become selectable after the largest ones are removed.
+      const scale = pool.reduce((max, repo) => Math.max(max, repo.weight || 1), 0);
+      const weights = pool.map(repo => (repo.weight || 1) / scale);
+      const currentTotalWeight = weights.reduce((sum, weight) => sum + weight, 0);
       let random = Math.random() * currentTotalWeight;
 
       // Floating-point rounding can leave a tiny remainder after subtracting
       // every weight; that draw belongs to the last repo, not the first
       let selectedIndex = pool.length - 1;
       for (let j = 0; j < pool.length; j++) {
-        random -= (pool[j].weight || 1);
-        if (random <= 0) {
+        random -= weights[j];
+        if (weights[j] > 0 && random <= 0) {
           selectedIndex = j;
           break;
         }
@@ -225,28 +248,6 @@ class Randomizer {
     }
 
     return { selected, nextIndex: (lastPosition + 1) % ring.length };
-  }
-
-  /**
-   * Select repositories in round-robin fashion
-   * Starting at currentIndex, each repository is picked at most once per call
-   */
-  selectRoundRobinRepositories(repositories, maxCount, currentIndex = 0) {
-    if (!repositories || repositories.length === 0) {
-      return [];
-    }
-
-    const selected = [];
-    const count = maxCount && maxCount < repositories.length
-      ? maxCount
-      : repositories.length;
-
-    for (let i = 0; i < count; i++) {
-      const index = (currentIndex + i) % repositories.length;
-      selected.push(repositories[index]);
-    }
-
-    return selected;
   }
 }
 
