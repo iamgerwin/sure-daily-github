@@ -101,12 +101,12 @@ test('init template lists every placeholder the commit and issue handlers fill',
   const issues = new IssueHandler(null);
   const now = new Date('2026-03-04T05:06:07Z');
 
-  for (const name of ['date', 'time', 'timestamp', 'repo']) {
+  for (const name of ['date', 'time', 'timestamp', 'repo', 'owner']) {
     const placeholder = `\${${name}}`;
     // Each documented placeholder is one the handlers really replace
-    assert.ok(!commits.generateCommitMessage(placeholder, 'r', 'UTC', now).includes(placeholder), name);
-    assert.ok(!commits.generateContent({ body: placeholder }, 'UTC', now, 'r').includes(placeholder), name);
-    assert.ok(!issues.generateIssueContent({ title: placeholder, body: placeholder }, 'UTC', now, 'r').body.includes(placeholder), name);
+    assert.ok(!commits.generateCommitMessage(placeholder, 'r', 'UTC', now, 'o').includes(placeholder), name);
+    assert.ok(!commits.generateContent({ body: placeholder }, 'UTC', now, 'r', 'o').includes(placeholder), name);
+    assert.ok(!issues.generateIssueContent({ title: placeholder, body: placeholder }, 'UTC', now, 'r', 'o').body.includes(placeholder), name);
 
     // ...and the generated config names it for both the commit message and contentTemplate
     const commitLine = text.split('\n').find(line => line.trim().startsWith('commitMessage:'));
@@ -114,4 +114,28 @@ test('init template lists every placeholder the commit and issue handlers fill',
     assert.ok(commitLine.includes(placeholder), `commitMessage comment lacks ${placeholder}`);
     assert.ok(variablesLine.includes(placeholder), `contentTemplate comment lacks ${placeholder}`);
   }
+});
+
+test('init refuses a dangling symlink instead of writing through it', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-cli-init-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-cli-init-outside-'));
+  const target = path.join(outside, 'elsewhere.yaml');
+  const configFile = path.join(dir, 'config.yaml');
+  fs.symlinkSync(target, configFile);
+
+  const result = runCli(['init', '--config', configFile], { cwd: dir });
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /already exists/);
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(fs.lstatSync(configFile).isSymbolicLink(), true);
+});
+
+test('init refuses a directory at the config path', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-cli-init-'));
+  const configFile = path.join(dir, 'config.yaml');
+  fs.mkdirSync(configFile);
+
+  const result = runCli(['init', '--config', configFile], { cwd: dir });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /already exists/);
 });

@@ -183,6 +183,74 @@ test('verify-status honors SDG_HEARTBEAT_FILE', (t) => {
   assert.match(output, /Last tick: 2026-11-04T02:00:00\.000Z \(0 minutes ago\)/);
 });
 
+test('verify-status resolves a relative SDG_HEARTBEAT_FILE against the app tree', (t) => {
+  const appDir = makeAppDir();
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-verify-cwd-'));
+  t.after(() => {
+    fs.rmSync(appDir, { recursive: true, force: true });
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+  });
+
+  fs.mkdirSync(path.join(appDir, 'run'));
+  fs.writeFileSync(path.join(appDir, 'run/heartbeat.json'), JSON.stringify({ lastTickAt: '2026-11-04T02:00:00.000Z', pid: 1 }));
+
+  const output = run(appDir, { SDG_HEARTBEAT_FILE: 'run/heartbeat.json' }, { cwd: elsewhere });
+
+  assert.match(output, /Last tick: 2026-11-04T02:00:00\.000Z/);
+  assert.doesNotMatch(output, /No scheduler heartbeat/);
+});
+
+test('verify-status reads SDG_HEARTBEAT_FILE from the app .env when the environment does not set it', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+
+  fs.mkdirSync(path.join(appDir, 'run'));
+  fs.writeFileSync(path.join(appDir, 'run/tick.json'), JSON.stringify({ lastTickAt: '2026-11-04T02:00:00.000Z', pid: 1 }));
+  fs.writeFileSync(path.join(appDir, '.env'), "GITHUB_TOKEN=ghp_x\nexport SDG_HEARTBEAT_FILE='run/tick.json'\n");
+
+  const output = run(appDir);
+
+  assert.match(output, /Last tick: 2026-11-04T02:00:00\.000Z/);
+  assert.doesNotMatch(output, /No scheduler heartbeat/);
+});
+
+test('verify-status prefers SDG_HEARTBEAT_FILE from the environment over .env', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+
+  fs.writeFileSync(path.join(appDir, 'data/scheduler-heartbeat.json'), JSON.stringify({ lastTickAt: '2026-11-04T02:00:00.000Z', pid: 1 }));
+  fs.writeFileSync(path.join(appDir, '.env'), 'SDG_HEARTBEAT_FILE=run/missing.json\n');
+
+  const output = run(appDir, { SDG_HEARTBEAT_FILE: 'data/scheduler-heartbeat.json' });
+
+  assert.match(output, /Last tick: 2026-11-04T02:00:00\.000Z/);
+});
+
+test('verify-status drops whitespace around a relative SDG_HEARTBEAT_FILE, as the scheduler does', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+
+  fs.mkdirSync(path.join(appDir, 'run'));
+  fs.writeFileSync(path.join(appDir, 'run/heartbeat.json'), JSON.stringify({ lastTickAt: '2026-11-04T02:00:00.000Z', pid: 1 }));
+
+  const output = run(appDir, { SDG_HEARTBEAT_FILE: ' run/heartbeat.json ' });
+
+  assert.match(output, /Last tick: 2026-11-04T02:00:00\.000Z/);
+  assert.doesNotMatch(output, /No scheduler heartbeat/);
+});
+
+test('verify-status keeps the default heartbeat for a blank SDG_HEARTBEAT_FILE, as the scheduler does', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+
+  fs.writeFileSync(path.join(appDir, 'data/scheduler-heartbeat.json'), JSON.stringify({ lastTickAt: '2026-11-04T02:00:00.000Z', pid: 1 }));
+
+  const output = run(appDir, { SDG_HEARTBEAT_FILE: '   ' });
+
+  assert.match(output, /Last tick: 2026-11-04T02:00:00\.000Z/);
+  assert.doesNotMatch(output, /No scheduler heartbeat/);
+});
+
 test('verify-status anchors relative state file overrides to the app root, not the working directory', (t) => {
   const appDir = makeAppDir();
   const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-verify-cwd-'));
@@ -300,4 +368,61 @@ test('verify-status resolves relative paths against the app directory, not the c
   assert.match(output, /cron: "1 2 \* \* \*"/);
   assert.match(output, /Last reset: 2026-11-03T16:00:00\.000Z/);
   assert.match(output, /Last tick: 2026-11-04T04:00:00\.000Z/);
+});
+
+// The scheduler runs the cron in schedule.timezone || general.timezone || UTC;
+// general comes first in the file, so the first timezone: is the wrong one
+test('verify-status reports the timezone the cron fires in, not the first one in the file', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(appDir, 'config/config.yaml'), [
+    'general:',
+    '  timezone: "UTC"',
+    'schedule:',
+    '  enabled: true',
+    '  # timezone: "Europe/Berlin"',
+    '  cron: "0 9 * * *"',
+    '  timezone: "Asia/Manila"',
+    ''
+  ].join('\n'));
+
+  const output = run(appDir);
+
+  assert.match(output, /Cron Schedule: +cron: "0 9 \* \* \*"/);
+  assert.match(output, /Timezone: +timezone: "Asia\/Manila"/);
+  assert.doesNotMatch(output, /timezone: "UTC"/);
+  assert.doesNotMatch(output, /Europe\/Berlin/);
+});
+
+test('verify-status ignores cron and timezone keys outside their sections', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(appDir, 'config/config.yaml'), [
+    'babysit:',
+    '  cron: "1 1 * * *"',
+    '  timezone: "America/New_York"',
+    'general:',
+    '  timezone: "Asia/Tokyo"',
+    'schedule:',
+    '  cron: "*/30 * * * *"',
+    ''
+  ].join('\n'));
+
+  const output = run(appDir);
+
+  assert.match(output, /Cron Schedule: +cron: "\*\/30 \* \* \* \*"/);
+  // No schedule.timezone: the scheduler falls back to general.timezone
+  assert.match(output, /Timezone: +timezone: "Asia\/Tokyo"/);
+  assert.doesNotMatch(output, /1 1 \* \* \*|America\/New_York/);
+});
+
+test('verify-status says when cron and timezone are not set', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(appDir, 'config/config.yaml'), 'repositories: []\n');
+
+  const output = run(appDir);
+
+  assert.match(output, /Cron Schedule: +not set/);
+  assert.match(output, /Timezone: +not set \(UTC\)/);
 });

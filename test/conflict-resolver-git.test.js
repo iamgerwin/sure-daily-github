@@ -250,6 +250,23 @@ test('resolveConflicts keeps tests added on both sides of a test file, ours befo
   assert.equal(fs.readFileSync(path.join(dir, 'app.txt'), 'utf8'), numbered({ 2: 'master 2' }));
 });
 
+// Jest's default layout: a source file outside __tests__ would keep only the
+// newer side (master's), dropping the test the feature branch added
+test('resolveConflicts keeps tests added on both sides of a nested __tests__ file', async (t) => {
+  const file = 'src/components/__tests__/button.js';
+  const dir = await conflictedRepo(t, {
+    base: { [file]: testFile('base') },
+    master: [[{ [file]: testFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ [file]: testFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), testFile('base', 'feature', 'master'));
+});
+
 test('resolveConflicts escalates a test hunk where a side modified existing lines', async (t) => {
   const dir = await conflictedRepo(t, {
     base: { 'app.test.js': testFile('base') },
@@ -501,6 +518,27 @@ test('resolveConflicts runs the test-count guard on a .test.ts file', async (t) 
   assert.equal(result.resolved, false);
   assert.equal(result.file, 'app.test.ts');
   assert.match(result.reason, /keeps 3 tests, fewer than the 4 on one side/);
+});
+
+const denoTestFile = (...names) => [
+  "import { assertEquals } from 'jsr:@std/assert';\n",
+  ...names.map(name => `Deno.test('${name}', () => assertEquals(1, 1));\n`)
+].join('');
+
+test('resolveConflicts keeps Deno tests added on both sides of a _test.ts file', async (t) => {
+  const file = 'src/handler_test.ts';
+  const dir = await conflictedRepo(t, {
+    base: { [file]: denoTestFile('base') },
+    // master's test is newer; newer-wins used to drop the feature's test
+    master: [[{ [file]: denoTestFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ [file]: denoTestFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), denoTestFile('base', 'feature', 'master'));
 });
 
 const goTestFile = (...names) => [

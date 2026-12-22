@@ -5,12 +5,13 @@ import { dirname, join } from 'path';
 import { readFileSync } from 'fs';
 import executor, { describeFailures, describeRunMode, getRunExitCode, randomizationCountsIgnoredReason, contentTemplateLabelsIgnored } from './core/executor.js';
 import scheduler, { scheduleTimezone } from './core/scheduler.js';
-import ConflictFixer, { distinctRepoCount, parseScanTimeout, unmatchedGateEntries } from './core/conflict-fixer.js';
+import ConflictFixer, { describeFixerResult, distinctRepoCount, parseScanTimeout, unmatchedGateEntries } from './core/conflict-fixer.js';
 import babysitter, { describeBabysitResult, getBabysitExitCode } from './core/babysitter.js';
 import prMaint, { getPrMaintExitCode } from './core/pr-maint.js';
 import config, { PR_MAINT_MODES, defaultConfigPath, readGitHubToken } from './config/loader.js';
 import { getTemplateDateParts, formatNextIssueTime } from './utils/template-date.js';
 import logger from './utils/logger.js';
+import { ignoredSelectionSettings } from './utils/randomizer.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -282,7 +283,11 @@ program
             let nextIssue = 'Any time';
             
             if (repo.nextIssueTime && repo.nextIssueTime !== 'Any time') {
-              nextIssue = formatNextIssueTime(timezone, new Date(repo.nextIssueTime));
+              const next = new Date(repo.nextIssueTime);
+              // 'Unknown' (an unreadable stored time) is shown as is
+              nextIssue = Number.isFinite(next.getTime())
+                ? formatNextIssueTime(timezone, next)
+                : String(repo.nextIssueTime);
             }
             
             nextIssue = nextIssue.padStart(20);
@@ -292,9 +297,15 @@ program
 
           console.log(`└${bar}┴────────────┴───────┴──────────────────────┘\n`);
           
-          if (result.status.lastDailyReset) {
-            const { date, time } = getTemplateDateParts(timezone, new Date(result.status.lastDailyReset));
-            console.log(`Last daily reset: ${date} ${time} (${timezone})\n`);
+          if (result.status.lastDailyReset || result.status.lastDailyResetUnreadable) {
+            const lastReset = new Date(result.status.lastDailyReset ?? NaN);
+            if (Number.isFinite(lastReset.getTime())) {
+              const { date, time } = getTemplateDateParts(timezone, lastReset);
+              console.log(`Last daily reset: ${date} ${time} (${timezone})\n`);
+            } else {
+              // The run treats an unreadable reset time as a new day (shouldResetDaily)
+              console.log('Last daily reset: unreadable, the next run starts a new day\n');
+            }
           }
         } 
         // Legacy format
@@ -362,13 +373,7 @@ program
         console.log('\n✅ No conflicted pull requests found\n');
       } else {
         console.log('\n🔧 Conflicted Pull Requests\n');
-        result.results.forEach(r => {
-          const target = `${r.owner}/${r.repo}${r.pr ? `#${r.pr}` : ''}`.padEnd(36);
-          console.log(`${target} ${r.status.padEnd(20)} ${r.reason || r.error || ''}`);
-          if (r.output) {
-            console.log(r.output.split('\n').map(line => `    ${line}`).join('\n'));
-          }
-        });
+        result.results.forEach(r => console.log(describeFixerResult(r).join('\n')));
       }
 
       console.log(`\nFixed:               ${result.summary.fixed}`);
@@ -440,6 +445,9 @@ program
       if (cfg.repositorySelection?.strategy) {
         console.log(`   Strategy: ${cfg.repositorySelection.strategy}`);
       }
+      for (const message of ignoredSelectionSettings(cfg.repositorySelection, cfg.repositories)) {
+        console.log(`   ⚠️  ${message}`);
+      }
 
       if (contentTemplateLabelsIgnored(cfg)) {
         console.log('   ⚠️  contentTemplate.labels is not used: issues get each repository\'s labels (and contentTemplates[].labels in advanced issue mode)');
@@ -463,15 +471,10 @@ program
   .option('--config <path>', 'Where to write the configuration file')
   .action(async (options) => {
     try {
-      const { existsSync, mkdirSync, writeFileSync } = await import('fs');
+      const { mkdirSync, writeFileSync } = await import('fs');
       // The path every other command reads without --config, not one relative
       // to the working directory, so a global `sure-daily-github init` is found
       const configPath = options.config || defaultConfigPath();
-
-      if (existsSync(configPath)) {
-        console.log('⚠️  Configuration file already exists:', configPath);
-        process.exit(1);
-      }
 
       mkdirSync(dirname(configPath), { recursive: true });
 
@@ -491,15 +494,24 @@ repositories:
     repo: "your-repo"
     enabled: true
     # branch: "main"  # Omit to use the repository's default branch
-    commitMessage: "docs: daily update \${date}"  # Also \${time}, \${timestamp}, \${repo}
+    commitMessage: "docs: daily update \${date}"  # Also \${time}, \${timestamp}, \${repo}, \${owner}
 
 contentTemplate:
-  # Variables: \${date}, \${time} (in general.timezone), \${timestamp} (UTC ISO), \${repo}
+  # Variables: \${date}, \${time} (in general.timezone), \${timestamp} (UTC ISO), \${repo}, \${owner}
   title: "Daily Update"
   body: "Automated update for \${date} at \${timestamp}"
 `;
 
-      writeFileSync(configPath, exampleConfig);
+      // Created exclusively ('wx'): an existence check before a plain write
+      // missed a dangling symlink (and wrote through it to wherever it points)
+      // and overwrote a file created between the check and the write
+      try {
+        writeFileSync(configPath, exampleConfig, { flag: 'wx' });
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        console.log('⚠️  Configuration file already exists:', configPath);
+        process.exit(1);
+      }
       const configFlag = options.config ? ` --config ${options.config}` : '';
       console.log('✅ Configuration file created:', configPath);
       console.log('\nNext steps:');

@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { scrubEnv } from '../src/utils/git.js';
-import { detectTestCommand, runTestCommand, tailLines, describeStepFailure } from '../src/utils/test-detector.js';
+import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure, MAKE_TEST_COMMAND } from '../src/utils/test-detector.js';
 
 function repoDir(t, files = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-detect-'));
@@ -103,7 +104,7 @@ test('detectTestCommand runs npm install without writing a lockfile when depende
     'package.json': JSON.stringify({ name: 'x', devDependencies: { prettier: '^3.0.0' } }),
     Makefile: 'test:\n\techo ok\n'
   });
-  assert.deepEqual(detectTestCommand(makeOnly), { install: null, test: 'make test' });
+  assert.deepEqual(detectTestCommand(makeOnly), { install: null, test: MAKE_TEST_COMMAND });
 });
 
 test('detectTestCommand prefers npm when a repo ships several lockfiles', (t) => {
@@ -139,12 +140,12 @@ test('detectTestCommand runs the test script through yarn only when yarn.lock pi
 
   // No package.json test script: yarn.lock does not stop make test from being picked
   const makeOnly = repoDir(t, { 'yarn.lock': '', Makefile: 'test:\n\t./run\n' });
-  assert.deepEqual(detectTestCommand(makeOnly), { install: null, test: 'make test' });
+  assert.deepEqual(detectTestCommand(makeOnly), { install: null, test: MAKE_TEST_COMMAND });
 });
 
 test('detectTestCommand does not install for a Makefile-only repo with a lockfile', (t) => {
   const dir = repoDir(t, { 'yarn.lock': '', Makefile: 'test:\n\t./run\n' });
-  assert.deepEqual(detectTestCommand(dir), { install: null, test: 'make test' });
+  assert.deepEqual(detectTestCommand(dir), { install: null, test: MAKE_TEST_COMMAND });
 });
 
 test('detectTestCommand reads a package.json that starts with a byte order mark, as npm does', (t) => {
@@ -166,7 +167,7 @@ test('detectTestCommand reads a package.json that starts with a byte order mark,
 // a detected make test target does not
 test('a configured make test gets the lockfile install a detected one skips', (t) => {
   const dir = repoDir(t, { 'package-lock.json': '{}', Makefile: 'test:\n\tnpx jest\n' });
-  assert.deepEqual(detectTestCommand(dir), { install: null, test: 'make test' });
+  assert.deepEqual(detectTestCommand(dir), { install: null, test: MAKE_TEST_COMMAND });
   assert.deepEqual(detectTestCommand(dir, { testCommand: 'make test' }), { install: 'npm ci', test: 'make test' });
   assert.deepEqual(detectTestCommand(dir, { testCommand: 'make test' }, { installDeps: false }), { install: null, test: 'make test' });
 });
@@ -185,13 +186,13 @@ test('detectTestCommand ignores the npm init stub test script', (t) => {
 
 test('detectTestCommand falls back to a Makefile test target', (t) => {
   const dir = repoDir(t, { 'package.json': '{not json', Makefile: 'build:\n\tcc x.c\n\ntest: build\n\t./run\n' });
-  assert.deepEqual(detectTestCommand(dir), { install: null, test: 'make test' });
+  assert.deepEqual(detectTestCommand(dir), { install: null, test: MAKE_TEST_COMMAND });
 });
 
 test('detectTestCommand finds test in a multi-target or double-colon rule', (t) => {
   for (const rule of ['unit test: build', 'test lint:', 'test::', 'test :']) {
     const dir = repoDir(t, { Makefile: `build:\n\tcc x.c\n\n${rule}\n\t./run\n` });
-    assert.deepEqual(detectTestCommand(dir), { install: null, test: 'make test' }, rule);
+    assert.deepEqual(detectTestCommand(dir), { install: null, test: MAKE_TEST_COMMAND }, rule);
   }
 });
 
@@ -207,7 +208,43 @@ test('detectTestCommand reads only the makefile that make itself would use', (t)
   assert.equal(detectTestCommand(shadowed), null);
 
   const gnu = repoDir(t, { GNUmakefile: 'test:\n\t./run\n', Makefile: 'build:\n\tcc x.c\n' });
-  assert.deepEqual(detectTestCommand(gnu), { install: null, test: 'make test' });
+  assert.deepEqual(detectTestCommand(gnu), { install: null, test: MAKE_TEST_COMMAND });
+});
+
+const hasMake = (() => {
+  try {
+    return execFileSync('make', ['--version'], { stdio: 'pipe' }).toString().startsWith('GNU Make');
+  } catch (_) {
+    return false;
+  }
+})();
+
+test('the detected make command runs a non-phony test rule when a test directory exists', { skip: !hasMake && 'GNU make not installed' }, async (t) => {
+  // Without .PHONY, plain `make test` sees the test/ directory, reports it up
+  // to date and exits 0 without running the failing recipe
+  const dir = repoDir(t, { Makefile: 'test:\n\t@echo ran; exit 3\n' });
+  fs.mkdirSync(path.join(dir, 'test'));
+
+  const plain = await runTestCommand('make test', { cwd: dir, env: process.env, timeoutMs: 10000 });
+  assert.equal(plain.code, 0, 'precondition: plain make skips the recipe');
+  assert.doesNotMatch(plain.output, /ran/);
+
+  const { test: command } = detectTestCommand(dir);
+  const failing = await runTestCommand(command, { cwd: dir, env: process.env, timeoutMs: 10000 });
+  assert.notEqual(failing.code, 0);
+  assert.match(failing.output, /ran/);
+
+  // Prerequisites are still built first
+  fs.writeFileSync(path.join(dir, 'Makefile'), 'build:\n\t@echo built\n\ntest: build\n\t@echo tested\n');
+  const withPrereq = await runTestCommand(command, { cwd: dir, env: process.env, timeoutMs: 10000 });
+  assert.equal(withPrereq.code, 0);
+  assert.equal(withPrereq.output, 'built\ntested\n');
+
+  // A makefile that already declares the target phony still passes
+  fs.writeFileSync(path.join(dir, 'Makefile'), '.PHONY: test\ntest:\n\t@echo ok\n');
+  const passing = await runTestCommand(command, { cwd: dir, env: process.env, timeoutMs: 10000 });
+  assert.equal(passing.code, 0);
+  assert.equal(passing.output, 'ok\n');
 });
 
 test('detectTestCommand treats an unreadable first makefile as no make test target', (t) => {
@@ -246,7 +283,7 @@ test('detectTestCommand runs swift test for a Swift package', (t) => {
   const npm = repoDir(t, { 'Package.swift': '', 'package.json': pkg({ test: 'node --test' }) });
   assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
   const make = repoDir(t, { 'Package.swift': '', Makefile: 'test:\n\tswift test --enable-code-coverage\n' });
-  assert.deepEqual(detectTestCommand(make), { install: null, test: 'make test' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
 
   // A lowercase package.swift is not the manifest SwiftPM reads
   const lower = repoDir(t, { 'package.swift': '' });
@@ -261,7 +298,7 @@ test('detectTestCommand prefers testCommand, npm test and make test over Go and 
   assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
 
   const make = repoDir(t, { 'Cargo.toml': '[package]\n', Makefile: 'test:\n\tcargo test --all\n' });
-  assert.deepEqual(detectTestCommand(make), { install: null, test: 'make test' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
 
   // A makefile without a test rule does not hide the manifest
   const noRule = repoDir(t, { 'go.mod': 'module x\n', Makefile: 'build:\n\tgo build\n' });
@@ -318,7 +355,7 @@ test('detectTestCommand prefers testCommand, npm test and make test over a compo
   assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
 
   const make = repoDir(t, { ...files, Makefile: 'test:\n\tcomposer test\n' });
-  assert.deepEqual(detectTestCommand(make), { install: null, test: 'make test' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
 
   const native = repoDir(t, { ...files, 'go.mod': 'module x\n', 'Cargo.toml': '[package]\n' });
   assert.deepEqual(detectTestCommand(native), COMPOSER);
@@ -351,7 +388,7 @@ test('detectTestCommand prefers npm test, make test, Go and Cargo over Maven and
   assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
 
   const make = repoDir(t, { 'build.gradle': '\n', gradlew: '#!/bin/sh\n', Makefile: 'test:\n\t./gradlew check\n' });
-  assert.deepEqual(detectTestCommand(make), { install: null, test: 'make test' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
 
   const go = repoDir(t, { 'go.mod': 'module x\n', 'pom.xml': '<project/>\n' });
   assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
@@ -408,7 +445,7 @@ test('detectTestCommand prefers npm test, make test, Go, Cargo, Maven and Gradle
   assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
 
   const make = repoDir(t, { ...deno, Makefile: 'test:\n\tdeno test -A\n' });
-  assert.deepEqual(detectTestCommand(make), { install: null, test: 'make test' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
 
   const go = repoDir(t, { ...deno, 'go.mod': 'module x\n' });
   assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
@@ -471,7 +508,7 @@ test('detectTestCommand prefers testCommand, npm test, make test, Go and Cargo o
   assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
 
   const make = repoDir(t, { 'App.sln': '', Makefile: 'test:\n\tdotnet test -c Release\n' });
-  assert.deepEqual(detectTestCommand(make), { install: null, test: 'make test' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
 
   const go = repoDir(t, { 'App.csproj': '', 'go.mod': 'module x\n' });
   assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
@@ -480,6 +517,34 @@ test('detectTestCommand prefers testCommand, npm test, make test, Go and Cargo o
 test('detectTestCommand returns null without a runnable suite', (t) => {
   assert.equal(detectTestCommand(repoDir(t, { Makefile: 'build:\n\tcc x.c\n' })), null);
   assert.equal(detectTestCommand(repoDir(t)), null);
+});
+
+test('detectTestCommand skips a makefile or package.json that is not a regular file', (t) => {
+  const dirs = repoDir(t, { 'go.mod': 'module x\n' });
+  fs.mkdirSync(path.join(dirs, 'Makefile'));
+  fs.mkdirSync(path.join(dirs, 'package.json'));
+  assert.deepEqual(detectTestCommand(dirs), { install: null, test: 'go test ./...' });
+
+  // A symlink to a regular file is still read
+  const linked = repoDir(t, { 'real.mk': 'test:\n\techo ok\n' });
+  fs.symlinkSync('real.mk', path.join(linked, 'Makefile'));
+  assert.deepEqual(detectTestCommand(linked), { install: null, test: MAKE_TEST_COMMAND });
+});
+
+test('detectTestCommand does not block on a FIFO or device planted as a makefile or package.json', (t) => {
+  if (process.platform === 'win32') return t.skip('no FIFOs or /dev/zero on Windows');
+  const dir = repoDir(t, { 'Cargo.toml': '[package]\n' });
+  fs.symlinkSync('/dev/zero', path.join(dir, 'Makefile'));
+  const fifo = path.join(dir, 'package.json');
+  const made = spawnSync('mkfifo', [fifo]);
+  if (made.status !== 0) return t.skip('mkfifo unavailable');
+  // Opening the FIFO or reading /dev/zero would hang (or exhaust memory) here
+  assert.deepEqual(detectTestCommand(dir), { install: null, test: 'cargo test' });
+
+  // The Deno config is read for its tasks the same way
+  const deno = repoDir(t);
+  fs.symlinkSync('/dev/zero', path.join(deno, 'deno.json'));
+  assert.deepEqual(detectTestCommand(deno), { install: null, test: 'deno test' });
 });
 
 test('runTestCommand reports exit code and output', async (t) => {
@@ -626,6 +691,15 @@ test('runTestCommand does not kill a command when the timeout exceeds the timer 
   assert.deepEqual(result, { code: 0, signal: null, timedOut: false, output: 'done\n' });
 });
 
+test('runTestCommand runs without a time limit when the timeout is missing, zero or invalid', async (t) => {
+  // setTimeout turns a NaN, zero or negative delay into 1ms, which would kill
+  // the command before it finished and report a timeout
+  for (const timeoutMs of [undefined, 0, -1, NaN, 'abc']) {
+    const result = await runTestCommand('sleep 0.2; echo done', { cwd: repoDir(t), env: process.env, timeoutMs });
+    assert.deepEqual(result, { code: 0, signal: null, timedOut: false, output: 'done\n' }, `timeoutMs: ${String(timeoutMs)}`);
+  }
+});
+
 test('runTestCommand keeps a multibyte character split across two writes intact', async (t) => {
   // "✓" is e2 9c 93; the pause makes the two halves arrive as separate chunks
   const script = 'process.stdout.write(Buffer.from([0xe2, 0x9c])); setTimeout(() => process.stdout.write(Buffer.from([0x93, 0x0a])), 100)';
@@ -648,6 +722,56 @@ test('runTestCommand kills processes the command left running after it exits', a
   assert.deepEqual(result, { code: 0, signal: null, timedOut: false, output: 'done\n' });
   await new Promise(resolve => setTimeout(resolve, 1500));
   assert.equal(fs.existsSync(marker), false);
+});
+
+// The conflict fixer and babysitter call killActiveTests from their signal
+// handlers; a test gate it missed would outlive the interrupted run
+test('killActiveTests stops a running test command and everything in its process group', async (t) => {
+  const dir = repoDir(t);
+  const marker = path.join(dir, 'grandchild-ran');
+  const started = Date.now();
+  const running = runTestCommand(`(sleep 1; touch "${marker}") >/dev/null 2>&1 & sleep 30`, { cwd: dir, env: process.env, timeoutMs: 60000 });
+  await new Promise(resolve => setTimeout(resolve, 200));
+
+  killActiveTests();
+  const result = await running;
+
+  assert.equal(result.code, null, 'killed by a signal, not a normal exit');
+  assert.equal(result.timedOut, false, 'an interrupt is not reported as a timeout');
+  assert.ok(Date.now() - started < 10000, 'resolved without waiting for the command or its timeout');
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  assert.equal(fs.existsSync(marker), false, 'the backgrounded grandchild was killed with the group');
+});
+
+test('killActiveTests leaves no finished command registered, so later commands run normally', async (t) => {
+  const dir = repoDir(t);
+  const first = await runTestCommand('echo first', { cwd: dir, env: process.env, timeoutMs: 10000 });
+  assert.deepEqual(first, { code: 0, signal: null, timedOut: false, output: 'first\n' });
+
+  // Nothing is running: a no-op that must not throw or affect what follows
+  killActiveTests();
+
+  const second = await runTestCommand('echo second', { cwd: dir, env: process.env, timeoutMs: 10000 });
+  assert.deepEqual(second, { code: 0, signal: null, timedOut: false, output: 'second\n' });
+});
+
+test('killActiveTests stops every command running at once', async (t) => {
+  const dir = repoDir(t);
+  const started = Date.now();
+  const runs = [
+    runTestCommand('sleep 30', { cwd: dir, env: process.env, timeoutMs: 60000 }),
+    runTestCommand('sleep 30', { cwd: dir, env: process.env, timeoutMs: 60000 })
+  ];
+  await new Promise(resolve => setTimeout(resolve, 200));
+
+  killActiveTests();
+  const results = await Promise.all(runs);
+
+  for (const result of results) {
+    assert.equal(result.code, null);
+    assert.equal(result.timedOut, false);
+  }
+  assert.ok(Date.now() - started < 10000, 'both resolved without waiting for their timeout');
 });
 
 test('tailLines keeps the last lines of output', () => {
