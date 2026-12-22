@@ -204,7 +204,7 @@ interpreter gap completely requires running the engine in a container.
    detected the same way as `fix-conflicts` (`npm test` after installing
    from the npm, pnpm, yarn or bun lockfile, `yarn test` for a yarn one, or with `npm install` when
    dependencies are declared but no lockfile is committed, a `Makefile`
-   `test` target, a `composer.json` `test` script after `composer install`,
+   `test` target (always run as if declared `.PHONY`), a `composer.json` `test` script after `composer install`,
    `go test ./...` for a `go.mod`, `cargo test` for a `Cargo.toml`,
    `swift test` for a `Package.swift`, or
    `mvn -B test` / `gradle test` for a Maven or Gradle build, via its
@@ -302,7 +302,8 @@ change the work tree after the engine is done.
 
 ## Per-comment memory (ledger)
 
-`data/babysitter-state.json` (override with `SDG_BABYSITTER_STATE_FILE`)
+`data/babysitter-state.json` (override with `SDG_BABYSITTER_STATE_FILE`; a
+relative value is resolved against the project root, not the working directory)
 records each comment, keyed by repository, PR, and comment id. Each entry
 holds its state, the PR head SHA at handling time, the action, the reply id,
 and the commit SHA. Writes are atomic (write, then rename). A corrupt or
