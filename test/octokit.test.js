@@ -1,8 +1,12 @@
 import test from 'node:test';
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createOctokit, attemptSignal, getRetryDelayMs, SECONDARY_RATE_LIMIT_DELAY_MS, MAX_RETRY_DELAY_MS, getRequestRetries, getRequestTimeoutMs, isIdempotentRequest, parseRetryAfterMs, graphqlRateLimitError } from '../src/github/octokit.js';
+import { createOctokit, USER_AGENT, getRetryDelayMs, SECONDARY_RATE_LIMIT_DELAY_MS, MAX_RETRY_DELAY_MS, MAX_REQUEST_RETRIES, getRequestRetries, getRequestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS, isIdempotentRequest, parseRetryAfterMs, graphqlRateLimitError, attemptSignal } from '../src/github/octokit.js';
 import { MAX_TIMER_MS } from '../src/utils/process.js';
+import logger from '../src/utils/logger.js';
+import GitHubClient from '../src/github/client.js';
+import AdvancedIssueHandler from '../src/github/advanced-issue-handler.js';
 
 // Serves the queued responses in order, recording each request method
 async function startServer(responses, retry = {}) {
@@ -43,6 +47,64 @@ test('POST requests are not retried after a 5xx to avoid duplicate writes', asyn
   }
 });
 
+for (const method of ['PUT', 'PATCH', 'DELETE']) {
+  test(`${method} requests are not retried after a 5xx to avoid duplicate writes`, async () => {
+    const srv = await startServer([{ status: 500 }, { status: 200 }]);
+    try {
+      await assert.rejects(srv.octokit.request(`${method} /repos/me/r/contents/daily.md`),
+        error => error.status === 500);
+      assert.deepEqual(srv.requests, [method]);
+    } finally {
+      srv.close();
+    }
+  });
+
+  test(`${method} requests can still retry a rejected rate-limited write`, async () => {
+    const srv = await startServer([{ status: 429, headers: { 'retry-after': '0' } }, { status: 200 }]);
+    try {
+      await srv.octokit.request(`${method} /repos/me/r/contents/daily.md`);
+      assert.deepEqual(srv.requests, [method, method]);
+    } finally {
+      srv.close();
+    }
+  });
+}
+
+for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+  test(`${method} requests are not retried after a network failure`, async () => {
+    let calls = 0;
+    const octokit = createOctokit({
+      retry: { baseDelayMs: 1 },
+      request: { fetch: async () => {
+        calls++;
+        throw new Error('socket disconnected after sending request');
+      } }
+    });
+
+    await assert.rejects(octokit.request(`${method} /repos/me/r/issues/1`),
+      /socket disconnected after sending request/);
+    assert.equal(calls, 1);
+  });
+}
+
+for (const method of ['GET', 'HEAD']) {
+  test(`${method} requests recover from a network failure`, async () => {
+    let calls = 0;
+    const octokit = createOctokit({
+      retry: { baseDelayMs: 1 },
+      request: { fetch: async () => {
+        calls++;
+        if (calls === 1) throw new Error('socket disconnected');
+        return new Response(null, { status: 200 });
+      } }
+    });
+
+    const response = await octokit.request(`${method} /user`);
+    assert.equal(response.status, 200);
+    assert.equal(calls, 2);
+  });
+}
+
 test('POST requests are retried when rate limited with retry-after', async () => {
   const srv = await startServer([{ status: 403, headers: { 'retry-after': '0' } }, { status: 201 }]);
   try {
@@ -74,7 +136,13 @@ test('GraphQL mutations are not retried after a 5xx to avoid duplicate writes', 
 });
 
 const GRAPHQL_QUERY = 'query ($owner: String!) { repository(owner: $owner, name: "r") { id } }';
-const RATE_LIMITED = { status: 200, body: { data: null, errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] } };
+// GitHub sends the spent quota's headers with RATE_LIMITED; a reset already
+// reached lets the retry go at once instead of after the headerless minute
+const RATE_LIMITED = {
+  status: 200,
+  headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '0' },
+  body: { data: null, errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] }
+};
 const GRAPHQL_OK = { status: 200, body: { data: { repository: { id: 'R_1' } } } };
 
 test('GraphQL queries are retried after a RATE_LIMITED response', async () => {
@@ -141,7 +209,8 @@ test('graphqlRateLimitError only flags RATE_LIMITED GraphQL responses', () => {
   assert.equal(graphqlRateLimitError(undefined), null);
   const error = graphqlRateLimitError({ status: 200, headers: {}, data: { errors: [{ type: 'RATE_LIMITED', message: 'slow down' }] } });
   assert.equal(error.message, 'slow down');
-  assert.equal(getRetryDelayMs(error, { method: 'POST', url: '/graphql', query: 'mutation { a }' }, 0, 10), 10);
+  // Without rate limit headers it waits the minute GitHub asks for, not the backoff
+  assert.equal(getRetryDelayMs(error, { method: 'POST', url: '/graphql', query: 'mutation { a }' }, 0, 10), SECONDARY_RATE_LIMIT_DELAY_MS);
 });
 
 test('isIdempotentRequest only treats reads as idempotent', () => {
@@ -276,31 +345,172 @@ test('each retry of a timed-out GET gets a fresh deadline', async () => {
   }
 });
 
-test('a GET with a caller signal still times out a stalled attempt and retries', async () => {
+// The first request stalls; later ones answer immediately
+async function startStallingServer() {
   let calls = 0;
-  // First request stalls past the timeout; the second answers immediately
   const server = http.createServer((req, res) => {
     if (++calls === 1) return;
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ login: 'me' }));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return {
+    calls: () => calls,
+    baseUrl: `http://127.0.0.1:${server.address().port}`,
+    close: () => { server.closeAllConnections(); server.close(); }
+  };
+}
 
-  process.env.GITHUB_REQUEST_TIMEOUT_MS = '200';
+test('a caller signal keeps the per-attempt deadline, so a stalled GET is retried', { skip: typeof AbortSignal.any !== 'function' }, async () => {
+  const srv = await startStallingServer();
   const controller = new AbortController();
+  process.env.GITHUB_REQUEST_TIMEOUT_MS = '200';
   try {
-    const octokit = createOctokit({
-      baseUrl: `http://127.0.0.1:${server.address().port}`,
-      retry: { baseDelayMs: 5 }
-    });
+    const octokit = createOctokit({ baseUrl: srv.baseUrl, retry: { baseDelayMs: 5 } });
+    const started = Date.now();
     const { data } = await octokit.request('GET /user', { request: { signal: controller.signal } });
     assert.equal(data.login, 'me');
-    assert.equal(calls, 2);
+    assert.equal(srv.calls(), 2);
+    assert.ok(Date.now() - started < 5000, 'the stalled attempt should time out quickly');
     assert.equal(controller.signal.aborted, false);
   } finally {
     delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
-    server.closeAllConnections();
-    server.close();
+    srv.close();
+  }
+});
+
+test('a request made after an earlier request\'s deadline still gets its own', async () => {
+  const signals = [];
+  process.env.GITHUB_REQUEST_TIMEOUT_MS = '50';
+  try {
+    const octokit = createOctokit({
+      request: { fetch: async (url, options) => {
+        signals.push(options.signal);
+        return new Response(JSON.stringify({ login: 'me' }), {
+          status: 200, headers: { 'content-type': 'application/json' }
+        });
+      } }
+    });
+    await octokit.request('GET /user');
+    // Past the first request's deadline: reusing its signal would abort at once
+    await new Promise(resolve => setTimeout(resolve, 120));
+    const { data } = await octokit.request('GET /user');
+    assert.equal(data.login, 'me');
+    assert.equal(signals.length, 2);
+    assert.notEqual(signals[0], signals[1]);
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+  }
+});
+
+test('a client without request options keeps later requests alive past the first deadline', async () => {
+  process.env.GITHUB_REQUEST_TIMEOUT_MS = '50';
+  const srv = await startServer([{ status: 200 }]);
+  try {
+    await srv.octokit.request('GET /user');
+    await new Promise(resolve => setTimeout(resolve, 120));
+    const { data } = await srv.octokit.request('GET /user');
+    assert.equal(data.login, 'me');
+    assert.equal(srv.requests.length, 2);
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+    srv.close();
+  }
+});
+
+test('a caller abort during a stalled request still wins over the deadline and is not retried', async () => {
+  const srv = await startStallingServer();
+  const controller = new AbortController();
+  const reason = new Error('scan canceled');
+  const timer = setTimeout(() => controller.abort(reason), 50);
+  try {
+    const octokit = createOctokit({ baseUrl: srv.baseUrl, retry: { baseDelayMs: 5 } });
+    await assert.rejects(octokit.request('GET /user', { request: { signal: controller.signal } }), error => error === reason);
+    assert.equal(srv.calls(), 1);
+  } finally {
+    clearTimeout(timer);
+    srv.close();
+  }
+});
+
+test('a stalled POST with an active caller signal times out without a retry', { skip: typeof AbortSignal.any !== 'function' }, async () => {
+  const srv = await startStallingServer();
+  const controller = new AbortController();
+  process.env.GITHUB_REQUEST_TIMEOUT_MS = '200';
+  try {
+    const octokit = createOctokit({ baseUrl: srv.baseUrl, retry: { baseDelayMs: 5 } });
+    const started = Date.now();
+    await assert.rejects(octokit.request('POST /repos/{owner}/{repo}/issues', {
+      owner: 'me', repo: 'r', title: 't', request: { signal: controller.signal }
+    }));
+    // The write may have been applied, so the timed-out attempt is not repeated
+    assert.equal(srv.calls(), 1);
+    assert.ok(Date.now() - started < 5000, 'the stalled attempt should time out quickly');
+    assert.equal(controller.signal.aborted, false);
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+    srv.close();
+  }
+});
+
+// AbortSignal.timeout's timer does not keep the event loop alive, so waiting on
+// it alone lets the test runner exit before the deadline fires
+function aborted(signal) {
+  return new Promise(resolve => {
+    const keepAlive = setInterval(() => {}, 1000);
+    signal.addEventListener('abort', () => { clearInterval(keepAlive); resolve(); }, { once: true });
+  });
+}
+
+test('attemptSignal combines the caller signal with the deadline', { skip: typeof AbortSignal.any !== 'function' }, async () => {
+  assert.equal(attemptSignal(undefined, 1000).aborted, false);
+
+  const controller = new AbortController();
+  const signal = attemptSignal(controller.signal, 20);
+  assert.notEqual(signal, controller.signal);
+  await aborted(signal);
+  assert.equal(signal.reason.name, 'TimeoutError');
+  assert.equal(controller.signal.aborted, false);
+
+  const caller = new AbortController();
+  const reason = new Error('stop');
+  const combined = attemptSignal(caller.signal, 60000);
+  caller.abort(reason);
+  assert.equal(combined.aborted, true);
+  assert.equal(combined.reason, reason);
+});
+
+test('a caller signal is not left on the client defaults for later requests', async () => {
+  const signals = [];
+  const octokit = createOctokit({
+    request: { fetch: async (url, options) => {
+      signals.push(options.signal);
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+    } }
+  });
+  const controller = new AbortController();
+  await octokit.request('GET /user', { request: { signal: controller.signal } });
+  controller.abort(new Error('scan canceled'));
+  await octokit.request('GET /user');
+  // The first request's signal follows the caller's abort; the next one does not
+  assert.equal(signals[0].aborted, true);
+  assert.notEqual(signals[1], controller.signal);
+  assert.equal(signals[1].aborted, false);
+});
+
+test('a GET with a caller signal still times out a stalled attempt and retries', async () => {
+  const srv = await startStallingServer();
+  process.env.GITHUB_REQUEST_TIMEOUT_MS = '200';
+  const controller = new AbortController();
+  try {
+    const octokit = createOctokit({ baseUrl: srv.baseUrl, retry: { baseDelayMs: 5 } });
+    const { data } = await octokit.request('GET /user', { request: { signal: controller.signal } });
+    assert.equal(data.login, 'me');
+    assert.equal(srv.calls(), 2);
+    assert.equal(controller.signal.aborted, false);
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+    srv.close();
   }
 });
 
@@ -368,6 +578,24 @@ test('getRetryDelayMs waits a minute after a secondary rate limit 429 without he
   assert.equal(getRetryDelayMs({ ...error, message: 'You have triggered an abuse detection mechanism.' }, 'GET', 0), SECONDARY_RATE_LIMIT_DELAY_MS);
 });
 
+test('getRetryDelayMs waits a minute after a 429 without headers or a secondary rate limit message', () => {
+  // A 1-2s backoff would be refused again and spend every retry
+  const error = { status: 429, message: 'Too Many Requests', response: { headers: {} } };
+  assert.equal(getRetryDelayMs(error, 'POST', 0), SECONDARY_RATE_LIMIT_DELAY_MS);
+  assert.equal(getRetryDelayMs(error, 'GET', 1), SECONDARY_RATE_LIMIT_DELAY_MS);
+});
+
+test('getRetryDelayMs waits a minute for a spent primary limit without a reset header', () => {
+  const error = { status: 403, response: { headers: { 'x-ratelimit-remaining': '0' } } };
+  assert.equal(getRetryDelayMs(error, 'GET', 0), SECONDARY_RATE_LIMIT_DELAY_MS);
+});
+
+test('getRetryDelayMs keeps a short retry-after or reached reset below the headerless minute', () => {
+  assert.equal(getRetryDelayMs({ status: 429, response: { headers: { 'retry-after': '2' } } }, 'POST', 0), 2000);
+  const reset = String(Math.floor(Date.now() / 1000) - 1);
+  assert.equal(getRetryDelayMs({ status: 403, response: { headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': reset } } }, 'GET', 0), 0);
+});
+
 test('getRetryDelayMs prefers retry-after over the secondary rate limit default', () => {
   const error = { status: 403, message: SECONDARY_MESSAGE, response: { headers: { 'retry-after': '3' } } };
   assert.equal(getRetryDelayMs(error, 'POST', 0), 3000);
@@ -423,6 +651,43 @@ test('POST requests are retried after a secondary rate limit with retry-after', 
   }
 });
 
+test('getRetryDelayMs waits the retry-after a 5xx asks for on a read', () => {
+  const error = { status: 503, response: { headers: { 'retry-after': '20' } } };
+  assert.equal(getRetryDelayMs(error, 'GET', 0), 20000);
+  const dated = { status: 503, response: { headers: { 'retry-after': new Date(Date.now() + 30000).toUTCString() } } };
+  const delay = getRetryDelayMs(dated, 'GET', 0);
+  assert.ok(delay > 25000 && delay <= 30000, `expected about 30s, got ${delay}`);
+  const passed = { status: 503, response: { headers: { 'retry-after': new Date(Date.now() - 5000).toUTCString() } } };
+  assert.equal(getRetryDelayMs(passed, 'GET', 0), 0);
+});
+
+test('getRetryDelayMs gives up on a 5xx retry-after beyond the maximum wait', () => {
+  const error = { status: 503, response: { headers: { 'retry-after': String(MAX_RETRY_DELAY_MS / 1000 + 1) } } };
+  assert.equal(getRetryDelayMs(error, 'GET', 0), null);
+});
+
+test('getRetryDelayMs keeps the backoff for a 5xx without a usable retry-after', () => {
+  assert.equal(getRetryDelayMs({ status: 502, response: { headers: {} } }, 'GET', 1, 1000), 2000);
+  assert.equal(getRetryDelayMs({ status: 503, response: { headers: { 'retry-after': 'soon' } } }, 'GET', 0, 1000), 1000);
+  assert.equal(getRetryDelayMs({ status: 503 }, 'GET', 0, 1000), 1000);
+});
+
+test('getRetryDelayMs still never retries a 5xx write, even with retry-after', () => {
+  const error = { status: 503, response: { headers: { 'retry-after': '1' } } };
+  assert.equal(getRetryDelayMs(error, 'POST', 0), null);
+});
+
+test('GET requests are retried after a 503 with retry-after', async () => {
+  const srv = await startServer([{ status: 503, headers: { 'retry-after': '0' } }, { status: 200 }]);
+  try {
+    const { data } = await srv.octokit.request('GET /user');
+    assert.equal(data.login, 'me');
+    assert.deepEqual(srv.requests, ['GET', 'GET']);
+  } finally {
+    srv.close();
+  }
+});
+
 test('getRetryDelayMs still treats a 403 permission error as permanent', () => {
   const error = { status: 403, message: 'Resource not accessible by integration', response: { headers: {} } };
   assert.equal(getRetryDelayMs(error, 'POST', 0), null);
@@ -439,6 +704,122 @@ test('getRequestRetries reads GITHUB_REQUEST_RETRIES and falls back on invalid v
   }
 });
 
+// Blank, whitespace, '-1', '0x10', '+3' and similar are covered by the tests
+// below; these are the forms only this test guards
+test('getRequestRetries reads leading zeros and rejects whole-looking non-integers', () => {
+  try {
+    process.env.GITHUB_REQUEST_RETRIES = '05';
+    assert.equal(getRequestRetries(), 5);
+    for (const value of ['1e9', '3.0', '2 3']) {
+      process.env.GITHUB_REQUEST_RETRIES = value;
+      assert.equal(getRequestRetries(), 2, `value ${JSON.stringify(value)}`);
+    }
+  } finally {
+    delete process.env.GITHUB_REQUEST_RETRIES;
+  }
+});
+
+test('getRequestRetries still lets 0 and 00 disable retries', () => {
+  try {
+    for (const value of ['0', '00', ' 0 ']) {
+      process.env.GITHUB_REQUEST_RETRIES = value;
+      assert.equal(getRequestRetries(), 0, JSON.stringify(value));
+    }
+  } finally {
+    delete process.env.GITHUB_REQUEST_RETRIES;
+  }
+});
+
+test('getRequestRetries caps a large count at MAX_REQUEST_RETRIES', () => {
+  try {
+    process.env.GITHUB_REQUEST_RETRIES = String(MAX_REQUEST_RETRIES);
+    assert.equal(getRequestRetries(), MAX_REQUEST_RETRIES);
+    for (const value of [String(MAX_REQUEST_RETRIES + 1), '1000', '999999999']) {
+      process.env.GITHUB_REQUEST_RETRIES = value;
+      assert.equal(getRequestRetries(), MAX_REQUEST_RETRIES, value);
+    }
+  } finally {
+    delete process.env.GITHUB_REQUEST_RETRIES;
+  }
+});
+
+test('getRequestRetries keeps the default for a blank value instead of disabling retries', () => {
+  try {
+    for (const blank of ['', ' ', '\t', ' \n ']) {
+      process.env.GITHUB_REQUEST_RETRIES = blank;
+      assert.equal(getRequestRetries(), 2, JSON.stringify(blank));
+    }
+  } finally {
+    delete process.env.GITHUB_REQUEST_RETRIES;
+  }
+});
+
+test('getRequestRetries ignores surrounding whitespace around a whole number', () => {
+  try {
+    process.env.GITHUB_REQUEST_RETRIES = ' 5 ';
+    assert.equal(getRequestRetries(), 5);
+    process.env.GITHUB_REQUEST_RETRIES = '0\n';
+    assert.equal(getRequestRetries(), 0);
+  } finally {
+    delete process.env.GITHUB_REQUEST_RETRIES;
+  }
+});
+
+test('getRequestRetries rejects values that are not plain whole digits', () => {
+  try {
+    for (const raw of ['-1', '1.5', '0x10', '1e3', '+3', '3 retries', '99999999999999999999']) {
+      process.env.GITHUB_REQUEST_RETRIES = raw;
+      assert.equal(getRequestRetries(), 2, raw);
+    }
+  } finally {
+    delete process.env.GITHUB_REQUEST_RETRIES;
+  }
+});
+
+function captureWarnings(t) {
+  const warnings = [];
+  const original = logger.warn;
+  logger.warn = (message, meta) => warnings.push({ message, meta });
+  t.after(() => { logger.warn = original; });
+  return warnings;
+}
+
+test('getRequestRetries warns once per ignored or capped value', (t) => {
+  // Values no other test uses: the last reported value is module state
+  const warnings = captureWarnings(t);
+  try {
+    process.env.GITHUB_REQUEST_RETRIES = '7.0';
+    assert.equal(getRequestRetries(), 2);
+    assert.equal(getRequestRetries(), 2);
+    assert.equal(warnings.length, 1, 'the same value is reported once');
+    assert.match(warnings[0].message, /Ignoring GITHUB_REQUEST_RETRIES/);
+    assert.equal(warnings[0].meta.value, '7.0');
+
+    process.env.GITHUB_REQUEST_RETRIES = '4096';
+    assert.equal(getRequestRetries(), MAX_REQUEST_RETRIES);
+    assert.equal(warnings.length, 2);
+    assert.match(warnings[1].message, /Capping GITHUB_REQUEST_RETRIES/);
+    assert.equal(warnings[1].meta.value, '4096');
+  } finally {
+    delete process.env.GITHUB_REQUEST_RETRIES;
+  }
+});
+
+test('getRequestRetries does not warn for unset, blank or valid values', (t) => {
+  const warnings = captureWarnings(t);
+  try {
+    delete process.env.GITHUB_REQUEST_RETRIES;
+    getRequestRetries();
+    for (const value of ['', '  ', '0', ' 5 ', String(MAX_REQUEST_RETRIES)]) {
+      process.env.GITHUB_REQUEST_RETRIES = value;
+      getRequestRetries();
+    }
+    assert.deepEqual(warnings, []);
+  } finally {
+    delete process.env.GITHUB_REQUEST_RETRIES;
+  }
+});
+
 test('getRequestTimeoutMs caps GITHUB_REQUEST_TIMEOUT_MS at the timer limit', () => {
   process.env.GITHUB_REQUEST_TIMEOUT_MS = '9999999999';
   try {
@@ -448,6 +829,50 @@ test('getRequestTimeoutMs caps GITHUB_REQUEST_TIMEOUT_MS at the timer limit', ()
     process.env.GITHUB_REQUEST_TIMEOUT_MS = '-1';
     assert.equal(getRequestTimeoutMs(), 30000);
   } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+  }
+});
+
+test('getRequestTimeoutMs keeps the default unless GITHUB_REQUEST_TIMEOUT_MS is whole positive milliseconds', () => {
+  try {
+    // Number() would read these as deadlines of a few milliseconds (or less),
+    // aborting every request before GitHub could answer
+    for (const raw of ['0x10', '1.5', '0.5', '1e1', '+20', '30s', '', '   ', '0', '00']) {
+      process.env.GITHUB_REQUEST_TIMEOUT_MS = raw;
+      assert.equal(getRequestTimeoutMs(), DEFAULT_REQUEST_TIMEOUT_MS, `value ${JSON.stringify(raw)}`);
+    }
+    // Surrounding whitespace from a systemd Environment= or env-file line is ignored
+    process.env.GITHUB_REQUEST_TIMEOUT_MS = ' 45000\n';
+    assert.equal(getRequestTimeoutMs(), 45000);
+    process.env.GITHUB_REQUEST_TIMEOUT_MS = '9'.repeat(400);
+    assert.equal(getRequestTimeoutMs(), MAX_TIMER_MS);
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+  }
+});
+
+test('getRequestTimeoutMs never returns a fractional delay for a fractional GITHUB_REQUEST_TIMEOUT_MS', () => {
+  process.env.GITHUB_REQUEST_TIMEOUT_MS = '1500.7';
+  try {
+    // Whole milliseconds only: a fractional value keeps the default rather than
+    // reaching AbortSignal.timeout, which throws a RangeError for it
+    assert.ok(Number.isInteger(getRequestTimeoutMs()));
+    assert.equal(getRequestTimeoutMs(), DEFAULT_REQUEST_TIMEOUT_MS);
+    process.env.GITHUB_REQUEST_TIMEOUT_MS = '0.5';
+    assert.equal(getRequestTimeoutMs(), 30000);
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+  }
+});
+
+test('a fractional GITHUB_REQUEST_TIMEOUT_MS does not fail every request', async () => {
+  process.env.GITHUB_REQUEST_TIMEOUT_MS = '30000.5';
+  const srv = await startServer([{ status: 200 }]);
+  try {
+    const { data } = await srv.octokit.request('GET /user');
+    assert.equal(data.login, 'me');
+  } finally {
+    srv.close();
     delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
   }
 });
@@ -471,11 +896,68 @@ test('getRetryDelayMs caps the exponential backoff at the maximum retry delay', 
   assert.equal(getRetryDelayMs(transient, 'GET', 6), MAX_RETRY_DELAY_MS);
   assert.equal(getRetryDelayMs(transient, 'GET', 40), MAX_RETRY_DELAY_MS);
   assert.equal(getRetryDelayMs(transient, 'GET', 2000), MAX_RETRY_DELAY_MS);
-  // A rate limit without headers falls back to the same capped backoff
-  // instead of giving up once the uncapped value passes the maximum
+  // A rate limit without headers waits the capped maximum instead of giving
+  // up once the uncapped backoff passes it
   const limited = { status: 429, response: { headers: {} } };
-  assert.equal(getRetryDelayMs(limited, 'POST', 1), 2000);
   assert.equal(getRetryDelayMs(limited, 'POST', 10), MAX_RETRY_DELAY_MS);
   // Non-retryable failures stay non-retryable at any attempt
   assert.equal(getRetryDelayMs(transient, 'POST', 40), null);
+});
+
+// Records the User-Agent of each request and answers 200
+async function startAgentServer() {
+  const agents = [];
+  const server = http.createServer((req, res) => {
+    agents.push(req.headers['user-agent']);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ login: 'me' }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return {
+    agents,
+    baseUrl: `http://127.0.0.1:${server.address().port}`,
+    close: () => { server.closeAllConnections(); server.close(); }
+  };
+}
+
+test('USER_AGENT names the tool at the package.json version', () => {
+  const { version } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(USER_AGENT, `sure-daily-github/${version}`);
+});
+
+test('requests identify the tool and its version by default', async () => {
+  const srv = await startAgentServer();
+  try {
+    await createOctokit({ baseUrl: srv.baseUrl }).request('GET /user');
+    assert.ok(srv.agents[0].startsWith(`${USER_AGENT} `), srv.agents[0]);
+  } finally {
+    srv.close();
+  }
+});
+
+test('a caller-supplied userAgent still overrides the default', async () => {
+  const srv = await startAgentServer();
+  try {
+    await createOctokit({ baseUrl: srv.baseUrl, userAgent: 'custom/9' }).request('GET /user');
+    assert.ok(srv.agents[0].startsWith('custom/9 '), srv.agents[0]);
+    assert.ok(!srv.agents[0].includes('sure-daily-github/'), srv.agents[0]);
+  } finally {
+    srv.close();
+  }
+});
+
+test('GitHubClient and the advanced issue handler send the versioned agent', async (t) => {
+  // Answer every request locally so neither client reaches api.github.com
+  const agents = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    agents.push(new Headers(init.headers).get('user-agent'));
+    return new Response(JSON.stringify({ login: 'me' }), { status: 200, headers: { 'content-type': 'application/json' } });
+  });
+
+  await new GitHubClient('token').validate();
+  const handler = new AdvancedIssueHandler('token');
+  assert.equal((await handler.init()).success, true);
+
+  assert.equal(agents.length, 2);
+  for (const agent of agents) assert.ok(agent.startsWith(`${USER_AGENT} `), agent);
 });
