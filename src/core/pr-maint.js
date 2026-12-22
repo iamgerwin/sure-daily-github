@@ -12,7 +12,7 @@ import { isConflicted, selectRepositories, gateReason } from './conflict-fixer.j
 import {
   LIFECYCLE_LABELS, MANAGED_LABELS, NEEDS_HUMAN, BABYSIT, PAUSED, MARKERS, MERGE_POLICY_CONTEXT,
   NEVER_AUTO_CLEAR, NEEDS_HUMAN_CLEAR_LIMIT, inNeedsHumanWindow, DEFAULT_CAPS, MAX_TEXT_BYTES,
-  CLEAR_CONDITIONS, clearConditionMet, clearsNeedsHuman, unsafeTextReason
+  CLEAR_CONDITIONS, clearConditionMet, clearsNeedsHuman, unsafeTextReason, mentions
 } from './policy.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -39,9 +39,13 @@ const shortSha = (sha) => String(sha || 'none').slice(0, 7);
 // labels, our status context (left out of `checks`), and our sticky comment
 // (an issue comment, which is not part of the snapshot) are excluded. Managed
 // labels are reconciled separately against what we last wrote (managedLabels).
+// The base branch is included because the sticky comment names it: retargeting
+// a still-conflicting PR changes nothing else in the snapshot, so without it the
+// comment would keep naming the old base.
 export function fingerprint(pr) {
   const parts = [
     pr.headRefOid,
+    pr.baseRefName ?? null,
     pr.mergeable,
     pr.mergeStateStatus ?? null,
     pr.checks,
@@ -130,6 +134,23 @@ const LIFECYCLE_WHY = {
   'sdg:ready': 'every merge gate passed'
 };
 
+const CONFLICT_WHY = 'merge conflicts with the base branch';
+
+// The sticky names the base branch only when the name is plain and passes the
+// text policy on its own; any other name keeps the generic wording, so a base
+// like `claude/...` or `fix/@bob` never fails the sticky's policy check.
+function safeBaseName(name) {
+  if (typeof name !== 'string' || !/^[A-Za-z0-9._/-]{1,100}$/.test(name)) return null;
+  if (unsafeTextReason(name) || mentions(name).length || /^\s*\/sdg\b/i.test(name)) return null;
+  return name;
+}
+
+function stickyWhy(pr, row) {
+  if (row.lifecycle !== 'sdg:conflict' || row.why !== CONFLICT_WHY) return row.why;
+  const base = safeBaseName(pr.baseRefName);
+  return base ? `merge conflicts with \`${base}\`` : row.why;
+}
+
 // The lifecycle label a PR should carry. PR2 only moves between conflict and
 // waiting; fixing and ready belong to later flows and are kept as found.
 export function targetLifecycle(pr) {
@@ -140,7 +161,7 @@ export function targetLifecycle(pr) {
       // The base branch name is not ours to write: one like `claude/...` or
       // `fix/@bob` fails the sticky's text policy, which escalates the PR for
       // good and trips the breaker. GitHub already shows the base branch.
-      why: 'merge conflicts with the base branch',
+      why: CONFLICT_WHY,
       next: 'resolve the conflicts (the automatic resolver ships in a later release)'
     };
   }
@@ -173,7 +194,7 @@ export function renderSticky(pr, row, { mode, owner = null }) {
     MARKERS.status,
     `### sdg status: \`${row.lifecycle || 'none'}\``,
     '',
-    `- **Why:** ${row.why}`,
+    `- **Why:** ${stickyWhy(pr, row)}`,
     `- **Next step:** ${row.next}`,
     `- **Mode:** \`${mode}\``,
     `- **Head:** \`${shortSha(pr.headRefOid)}\``
