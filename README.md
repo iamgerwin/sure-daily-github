@@ -178,7 +178,9 @@ file has fewer tests than either parent; `.test`/`.spec` files ending in
 `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts` or `.tsx` are test files too,
 and so are Go `*_test.go` files, whose guard counts `Test`, `Benchmark`,
 `Fuzz` and `Example` functions, and so are Python `test_*.py` and `*_test.py`
-files, whose guard counts `def test...(` functions.
+files, whose guard counts `def test...(` functions, and so are Deno
+`*_test.ts` (and `.tsx`, `.mts`, `.js`, `.mjs`, `.jsx`) files, whose guard
+counts `Deno.test(...)` calls.
 Nothing runs until a repository is
 allowed in the `conflictFixer:` block (default: empty allowlist). Runs are
 idempotent via the run lock and a per-PR head-SHA ledger. See
