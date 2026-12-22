@@ -310,6 +310,40 @@ test('backs up a corrupt state file instead of silently discarding it', async ()
   assert.ok(fs.readdirSync(dir).some(f => f.startsWith('issue-state.json.corrupt-')));
 });
 
+test('names the corrupt-state backup in the error log when the copy is kept', async (t) => {
+  const { handler } = createHandler();
+  fs.mkdirSync(path.dirname(handler.stateFile), { recursive: true });
+  fs.writeFileSync(handler.stateFile, 'not json');
+  const errors = t.mock.method(logger, 'error', () => {});
+
+  await handler.loadState();
+
+  assert.equal(errors.mock.callCount(), 1);
+  const [message, meta] = errors.mock.calls[0].arguments;
+  assert.equal(message, 'Failed to load issue state, starting fresh');
+  assert.ok(fs.existsSync(meta.backup), 'the logged backup path exists');
+  assert.equal(fs.readFileSync(meta.backup, 'utf8'), 'not json');
+  assert.equal(meta.backupError, undefined);
+});
+
+test('says the issue state could not be backed up instead of naming a backup that was never written', async (t) => {
+  const { handler } = createHandler();
+  // A directory at the state path fails both the read (EISDIR) and the copy,
+  // like an unreadable file does, without depending on the user's permissions
+  fs.mkdirSync(handler.stateFile, { recursive: true });
+  const errors = t.mock.method(logger, 'error', () => {});
+
+  const state = await handler.loadState();
+
+  assert.deepEqual(state.repositories, {});
+  assert.equal(errors.mock.callCount(), 1);
+  const [message, meta] = errors.mock.calls[0].arguments;
+  assert.match(message, /could not be backed up and the next save replaces it/);
+  assert.equal(meta.backup, undefined);
+  assert.ok(meta.backupError);
+  assert.ok(!fs.readdirSync(path.dirname(handler.stateFile)).some(f => f.startsWith('issue-state.json.corrupt-')));
+});
+
 test('reads a state file saved with a UTF-8 byte order mark instead of resetting it', async () => {
   const { handler } = createHandler();
   const dir = path.dirname(handler.stateFile);
@@ -464,11 +498,14 @@ test('status reports unparseable stored times as absent instead of throwing', as
     }
   });
 
-  const { lastDailyReset, repositories: [status] } = await handler.getStatus([repo()], 'UTC');
+  // An interval wide enough that 1e20 is not beyond it, so it still holds the run back
+  const wide = repo({ intervalMinutes: { min: 1, max: 2e15 } });
+  const { lastDailyReset, repositories: [status] } = await handler.getStatus([wide], 'UTC');
 
   assert.equal(lastDailyReset, null);
-  assert.equal(status.lastIssueTime, 'Never');
-  assert.equal(status.nextIssueTime, 'Any time');
+  // Present but unreadable is not the same as never set; 1e20 still holds the run back
+  assert.equal(status.lastIssueTime, 'Unknown');
+  assert.equal(status.nextIssueTime, 'Unknown');
 });
 
 test('status reports today\'s progress when state is from the current day', async () => {
@@ -1164,6 +1201,28 @@ test('a template label that repeats a repository label is sent once', async () =
   await handler.processRepositories([repo({ labels: ['automated', 'BUG'] })], null, false, cfg);
   assert.equal(created.length, 1);
   assert.deepEqual(created[0].labels, ['Automated', 'bug']);
+});
+
+test('status reports unreadable stored issue times instead of throwing', async () => {
+  const { handler } = createHandler();
+  writeState(handler, {
+    lastDailyReset: new Date().toISOString(),
+    repositories: {
+      // A hand-edited string and a number past the Date range (which still holds the run back)
+      'me/demo': { issuesCreatedToday: 1, lastIssueTime: 'yesterday', todayTarget: 3, nextIssueTime: 1e20 },
+      'me/other': { issuesCreatedToday: 1, lastIssueTime: 1e20, todayTarget: 3, nextIssueTime: 'soon' }
+    }
+  });
+
+  // demo's interval is wide enough that 1e20 is not beyond it, so it still holds the run back
+  const wide = repo({ intervalMinutes: { min: 1, max: 2e15 } });
+  const { repositories: [demo, other] } = await handler.getStatus([wide, repo({ repo: 'other' })], 'UTC');
+
+  assert.equal(demo.lastIssueTime, 'Unknown');
+  assert.equal(demo.nextIssueTime, 'Unknown');
+  assert.equal(other.lastIssueTime, 'Unknown');
+  // A non-numeric value never makes the run wait (now < 'soon' is false)
+  assert.equal(other.nextIssueTime, 'Any time');
 });
 
 // A run started just before midnight crosses it during the pause between

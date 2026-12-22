@@ -641,16 +641,20 @@ class AdvancedIssueHandler {
         repo: `${repo.owner}/${repo.repo}`,
         issuesCreatedToday: todayState.issuesCreatedToday || 0,
         todayTarget: (targetApplies && todayState.todayTarget) || 'Not set',
-        lastIssueTime: toIsoOrNull(repoState.lastIssueTime) || 'Never',
-        nextIssueTime: nextIssueAt || 'Any time'
+        // A stored time that is no instant reads as Unknown, not as absent
+        lastIssueTime: repoState.lastIssueTime ? (toIsoOrNull(repoState.lastIssueTime) ?? 'Unknown') : 'Never',
+        // A pending value that is no instant still holds the run back
+        nextIssueTime: pending !== null ? (nextIssueAt ?? 'Unknown') : 'Any time'
       });
     }
     
     // The CLI renders these instants in the configured timezone, not the host's
-    // An unparseable reset time is treated as no reset (shouldResetDaily does
-    // the same), so the CLI omits the line instead of failing after the table
+    // An unparseable reset time is reported as null (shouldResetDaily starts a
+    // new day on it), flagged so the CLI can say so instead of failing after the table
+    const lastDailyReset = toIsoOrNull(state.lastDailyReset);
     return {
-      lastDailyReset: toIsoOrNull(state.lastDailyReset),
+      lastDailyReset,
+      lastDailyResetUnreadable: Boolean(state.lastDailyReset) && lastDailyReset === null,
       timezone,
       repositories: statuses
     };
