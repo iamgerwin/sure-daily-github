@@ -1,4 +1,4 @@
-import GitHubClient, { normalizeRepoPath } from './client.js';
+import GitHubClient, { normalizeRepoPath, authFailureMessage } from './client.js';
 import state from '../utils/state.js';
 import logger from '../utils/logger.js';
 import randomizer from '../utils/randomizer.js';
@@ -20,13 +20,14 @@ class CommitHandler {
     }
     const result = await this.client.validate();
     if (!result.success) {
-      throw new Error('GitHub authentication failed');
+      throw new Error(authFailureMessage(result));
     }
     return result;
   }
 
-  // ${repo} is filled when the repository name is given, as in commit messages
-  generateContent(template, timezone = 'UTC', now = new Date(), repo = null) {
+  // ${repo} and ${owner} are filled when the repository name and owner are
+  // given, as in commit messages
+  generateContent(template, timezone = 'UTC', now = new Date(), repo = null, owner = null) {
     const { date, time, timestamp } = getTemplateDateParts(timezone, now);
 
     const content = template.body || `# Daily Update\n\nProgress update for ${date}`;
@@ -35,20 +36,22 @@ class CommitHandler {
       .replace(/\$\{date\}/g, date)
       .replace(/\$\{time\}/g, time)
       .replace(/\$\{timestamp\}/g, timestamp);
-    return repo ? rendered.replace(/\$\{repo\}/g, repo) : rendered;
+    const withRepo = repo ? rendered.replace(/\$\{repo\}/g, () => repo) : rendered;
+    return owner ? withRepo.replace(/\$\{owner\}/g, () => owner) : withRepo;
   }
 
   // Supports the same ${date}, ${time} and ${timestamp} placeholders as the
-  // content template, plus ${repo}
-  generateCommitMessage(template, repo, timezone = 'UTC', now = new Date()) {
+  // content template, plus ${repo} and (when given) ${owner}
+  generateCommitMessage(template, repo, timezone = 'UTC', now = new Date(), owner = null) {
     const { date, time, timestamp } = getTemplateDateParts(timezone, now);
     const message = template || `docs: daily update ${date}`;
 
-    return message
+    const rendered = message
       .replace(/\$\{date\}/g, date)
       .replace(/\$\{time\}/g, time)
       .replace(/\$\{timestamp\}/g, timestamp)
       .replace(/\$\{repo\}/g, repo);
+    return owner ? rendered.replace(/\$\{owner\}/g, () => owner) : rendered;
   }
 
   generateFilePath(basePath, repo, timezone = 'UTC', now = new Date()) {
@@ -80,8 +83,8 @@ class CommitHandler {
         return { success: true, skipped: true, reason: 'target_met' };
       }
 
-      const content = this.generateContent(contentTemplate, timezone, now, repo);
-      const message = this.generateCommitMessage(commitMessage, repo, timezone, now);
+      const content = this.generateContent(contentTemplate, timezone, now, repo, owner);
+      const message = this.generateCommitMessage(commitMessage, repo, timezone, now, owner);
       const filePath = this.generateFilePath(basePath, repo, timezone, now);
 
       // Rendered like a real run, so a dry run shows the file and message a
@@ -178,14 +181,16 @@ class CommitHandler {
     return results;
   }
 
-  async getStatus(repositories, timezone = 'UTC') {
+  // One clock reading rolls the target and counts the day, so a status read
+  // across midnight cannot pair one day's target with the next day's count
+  async getStatus(repositories, timezone = 'UTC', now = new Date()) {
     const status = [];
 
     for (const repo of repositories) {
       const repoState = state.getRepoState(repo.owner, repo.repo);
-      const target = this.resolveDailyTarget(repo, timezone);
+      const target = this.resolveDailyTarget(repo, timezone, now);
       // Daily window counter covers both commits and issues (simple issue mode reuses this status)
-      const { allowed: needsCommit, counts } = state.isWithinLimits(repo.owner, repo.repo, { dailyMax: target }, timezone);
+      const { allowed: needsCommit, counts } = state.isWithinLimits(repo.owner, repo.repo, { dailyMax: target }, timezone, now);
 
       status.push({
         owner: repo.owner,

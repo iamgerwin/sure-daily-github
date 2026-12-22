@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   check, RULES, ACTION_TYPES, MARKERS, MERGE_POLICY_CONTEXT, NEEDS_HUMAN, PAUSED, MAX_TEXT_BYTES,
-  NEEDS_HUMAN_WINDOW_MS, downgradeMode, mentions
+  NEEDS_HUMAN_WINDOW_MS, downgradeMode, mentions, unsafeTextReason
 } from '../src/core/policy.js';
 
 const OWNER = 'iamgerwin';
@@ -225,6 +225,11 @@ test('needs-human may be auto-cleared only for an active, clearable escalation u
   assert.match(check(action, fresh, baseCtx({ escalation: twice })).reason, /2 times in 7 days/);
   const longAgo = { ...escalation, clears: [NOW - NEEDS_HUMAN_WINDOW_MS - 1, NOW - NEEDS_HUMAN_WINDOW_MS - 2] };
   assert.deepEqual(check(action, fresh, baseCtx({ escalation: longAgo })), { allowed: true });
+  // Clears stamped more than a window ahead (a clock stepped back) no longer count
+  const ahead = { ...escalation, clears: [NOW + NEEDS_HUMAN_WINDOW_MS + 1, NOW + NEEDS_HUMAN_WINDOW_MS + 2] };
+  assert.deepEqual(check(action, fresh, baseCtx({ escalation: ahead })), { allowed: true });
+  const slightlyAhead = { ...escalation, clears: [NOW + 1000, NOW + 2000] };
+  assert.match(check(action, fresh, baseCtx({ escalation: slightlyAhead })).reason, /2 times in 7 days/);
 });
 
 test('needs-human removal is denied when the clearing condition does not hold on the fresh state', () => {
@@ -305,4 +310,15 @@ test('downgradeMode steps autonomous to act to shadow', () => {
   assert.equal(downgradeMode('autonomous'), 'act');
   assert.equal(downgradeMode('act'), 'shadow');
   assert.equal(downgradeMode('shadow'), 'shadow');
+});
+
+test('unsafeTextReason names the text-safety refusal and passes ordinary text', () => {
+  assert.equal(unsafeTextReason('https://github.com/iamgerwin/claude-tools/pulls'), 'text contains attribution');
+  assert.equal(unsafeTextReason('token ghp_abc123'), 'text contains a secret pattern');
+  assert.equal(unsafeTextReason('https://github.com/iamgerwin/demo/pulls'), null);
+  // The rule and the helper agree
+  const body = `${MARKERS.dashboard}\nhttps://github.com/iamgerwin/claude-tools/pulls`;
+  const verdict = check({ type: 'comment.upsert', scope: 'dashboard', payload: { marker: 'dashboard', body } }, null, { mode: 'act', owner: OWNER });
+  assert.equal(verdict.rule, 'text-safety');
+  assert.equal(verdict.reason, unsafeTextReason(body));
 });

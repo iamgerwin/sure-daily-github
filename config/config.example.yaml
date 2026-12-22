@@ -105,7 +105,7 @@ schedule:
 #   denylist:                  # Always skipped, in every mode
 #     - "yourusername/legacy-repo"
 #   testTimeoutMinutes: 15     # Per install/test command
-#   installDeps: true          # Install from the npm, pnpm, yarn or bun lockfile first
+#   installDeps: true          # Install from the npm, pnpm, yarn or bun lockfile before testCommand or npm/yarn test (composer install for a composer test)
 #   scanTimeoutSeconds: 120    # Budget for listing PRs across all repos
 #                              # (incl. UNKNOWN re-polls); override per run
 #                              # with --scan-timeout <seconds>. Unscanned
@@ -144,7 +144,7 @@ repositories:
     # branch: "main"  # Omit to use the repository's default branch
     dailyTarget: 1
     path: "daily-updates"  # For commit mode
-    commitMessage: "docs: daily update ${date}"  # Also ${time}, ${timestamp}, ${repo}
+    commitMessage: "docs: daily update ${date}"  # Also ${time}, ${timestamp}, ${repo}, ${owner}
     labels: ["automated"]  # For issue mode
     weight: 1              # For weighted selection
     # testCommand: "npm run test:unit"  # fix-conflicts and babysit test gate: overrides test detection
@@ -174,7 +174,7 @@ repositories:
 # Content Template
 # ========================================
 contentTemplate:
-  # Variables: ${date}, ${time} (in general.timezone), ${timestamp} (UTC ISO), ${repo}
+  # Variables: ${date}, ${time} (in general.timezone), ${timestamp} (UTC ISO), ${repo}, ${owner}
   title: "Daily Update"
   body: |
     # Daily Progress - ${date}
