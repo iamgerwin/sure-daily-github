@@ -38,6 +38,22 @@ test('fitIssueTitle counts UTF-16 code units, so astral characters fit either wa
   assert.equal(title, '😀'.repeat((MAX_ISSUE_TITLE_CHARS - 3) >> 1) + '...');
 });
 
+test('fitIssueTitle does not split a grapheme cluster at the cut', () => {
+  const family = '👨‍👩‍👧'; // ZWJ sequence, 8 UTF-16 units
+  const flag = '🇯🇵'; // regional-indicator pair, 4 units
+  const accented = 'e\u0301'; // letter plus combining acute, 2 units
+
+  // Each cluster starts 1 unit before the 253-unit cut point
+  for (const cluster of [family, flag, accented]) {
+    const title = fitIssueTitle(`${'a'.repeat(252)}${cluster}${'b'.repeat(20)}`);
+    assert.equal(title, `${'a'.repeat(252)}...`, `cut through ${JSON.stringify(cluster)}`);
+  }
+
+  // A cluster that ends exactly at the cut point is kept whole
+  const kept = fitIssueTitle(`${'a'.repeat(253 - family.length)}${family}${'b'.repeat(20)}`);
+  assert.equal(kept, `${'a'.repeat(253 - family.length)}${family}...`);
+});
+
 test('fitIssueBody cuts an oversized body with a truncation note', () => {
   const body = fitIssueBody('line\n'.repeat(MAX_ISSUE_BODY_CHARS));
   assert.ok(body.length <= MAX_ISSUE_BODY_CHARS);

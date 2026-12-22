@@ -9,12 +9,24 @@ export const MAX_ISSUE_BODY_CHARS = 65536;
 const TITLE_ELLIPSIS = '...';
 const BODY_TRUNCATION_NOTE = '\n\n... (truncated to fit GitHub\'s issue size limit)';
 
-// Cuts text longer than max so that text plus suffix fits, without leaving
-// half of a surrogate pair (an emoji) at the cut
+const graphemes = typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : null;
+
+// Index at or before limit where text can be cut without splitting a
+// user-perceived character: a ZWJ emoji sequence, a flag, a letter with its
+// combining marks, or (at minimum) a surrogate pair
+function graphemeBoundary(text, limit) {
+  if (limit >= text.length) return text.length;
+  if (graphemes) return graphemes.segment(text).containing(limit).index;
+  return /[\uD800-\uDBFF]/.test(text[limit - 1]) ? limit - 1 : limit;
+}
+
+// Cuts text longer than max so that text plus suffix fits, on a grapheme
+// boundary so no character is left broken before the suffix
 function fitText(text, max, suffix) {
   if (typeof text !== 'string' || text.length <= max) return text;
-  let cut = text.slice(0, Math.max(0, max - suffix.length));
-  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+  const cut = text.slice(0, graphemeBoundary(text, Math.max(0, max - suffix.length)));
   return `${cut.trimEnd()}${suffix}`;
 }
 
