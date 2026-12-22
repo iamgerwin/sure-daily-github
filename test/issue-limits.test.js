@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   fitIssueTitle,
   fitIssueBody,
+  graphemeBoundary,
   MAX_ISSUE_TITLE_CHARS,
   MAX_ISSUE_BODY_CHARS
 } from '../src/github/issue-limits.js';
@@ -73,6 +74,26 @@ test('fitIssueTitle still backs off over a realistic long emoji cluster', () => 
   assert.equal(family.length, 19);
   const title = fitIssueTitle(`${'a'.repeat(250)}${family}${'b'.repeat(20)}`);
   assert.equal(title, `${'a'.repeat(250)}...`);
+});
+
+test('graphemeBoundary without Intl.Segmenter does not split a surrogate pair', () => {
+  const text = `ab😀cd`; // the emoji occupies units 2 and 3
+  // A cut between the two halves backs off to before the emoji
+  assert.equal(graphemeBoundary(text, 3, null), 2);
+  // Cuts on either side of the pair are kept as they are
+  assert.equal(graphemeBoundary(text, 2, null), 2);
+  assert.equal(graphemeBoundary(text, 4, null), 4);
+  // Limit 0 and limits at or past the end
+  assert.equal(graphemeBoundary(text, 0, null), 0);
+  assert.equal(graphemeBoundary(text, text.length, null), text.length);
+  assert.equal(graphemeBoundary(text, 99, null), text.length);
+  // A leading emoji cut in half leaves nothing rather than a lone surrogate
+  assert.equal(graphemeBoundary('😀x', 1, null), 0);
+});
+
+test('graphemeBoundary without Intl.Segmenter cuts combining marks per code point', () => {
+  // Without a segmenter only surrogate pairs are protected
+  assert.equal(graphemeBoundary('ae\u0301z', 2, null), 2);
 });
 
 test('fitIssueBody cuts an oversized body with a truncation note', () => {
