@@ -451,30 +451,6 @@ test('pruneOldLogs on a missing directory returns nothing without throwing', () 
   }
 });
 
-test('a LOG_RETENTION_DAYS past the representable date range keeps every file and never throws', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-logger-'));
-  try {
-    seedLogs(dir, ['2000-01-01.log']);
-    const fileLogger = new Logger({ logDir: dir, color: false });
-    assert.deepEqual(fileLogger.pruneOldLogs(999999999, new Date('2026-10-30T12:00:00Z')), []);
-
-    captureConsole(() => {
-      withRetention('999999999', () => {
-        assert.doesNotThrow(() => new Logger({ logDir: dir, color: false }).error('still logged'));
-      });
-    });
-    assert.ok(fs.existsSync(path.join(dir, '2000-01-01.log')), 'nothing is pruned');
-    // Read back whichever daily file write() chose instead of re-reading the
-    // clock, which could name the next day's file across midnight UTC
-    const written = fs.readdirSync(dir).filter(name => name !== '2000-01-01.log');
-    assert.equal(written.length, 1);
-    assert.match(written[0], /^\d{4}-\d{2}-\d{2}\.log$/);
-    assert.match(fs.readFileSync(path.join(dir, written[0]), 'utf8'), /still logged/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test('pruneOldLogs keeps every file when the retention reaches past the Date range', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-logger-'));
   try {
@@ -495,8 +471,12 @@ test('a huge LOG_RETENTION_DAYS still writes the line instead of throwing', () =
       withRetention('999999999', () => new Logger({ logDir: dir, color: false }).error('still logged'));
     });
     assert.ok(fs.existsSync(path.join(dir, '2000-01-01.log')), 'old file is kept');
-    const today = `${new Date().toISOString().split('T')[0]}.log`;
-    assert.match(fs.readFileSync(path.join(dir, today), 'utf8'), /still logged/);
+    // Read back whichever daily file write() chose instead of re-reading the
+    // clock, which could name the next day's file across midnight UTC
+    const written = fs.readdirSync(dir).filter(name => name !== '2000-01-01.log');
+    assert.equal(written.length, 1);
+    assert.match(written[0], /^\d{4}-\d{2}-\d{2}\.log$/);
+    assert.match(fs.readFileSync(path.join(dir, written[0]), 'utf8'), /still logged/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
