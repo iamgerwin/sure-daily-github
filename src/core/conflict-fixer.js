@@ -1,11 +1,11 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import GitHubClient from '../github/client.js';
+import GitHubClient, { authFailureMessage } from '../github/client.js';
 import logger from '../utils/logger.js';
 import { acquireRunLock } from '../utils/run-lock.js';
 import { runGit, gitAuthEnv, scrubEnv } from '../utils/git.js';
-import { detectTestCommand, runTestCommand, killActiveTests, tailLines } from '../utils/test-detector.js';
+import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure } from '../utils/test-detector.js';
 import { FixerLedger, ledgerKey } from '../utils/fixer-ledger.js';
 import { resolveConflicts } from './conflict-resolver.js';
 
@@ -20,11 +20,19 @@ export const DEFAULT_RETRY_COOLDOWN_MINUTES = 240;
 const FIXED_STATUSES = new Set(['fixed', 'would-fix']);
 const SIGNALS = ['SIGINT', 'SIGTERM'];
 const PUSH_BLOCKED_PROTOCOLS = ['ext', 'file', 'git', 'ssh'];
-// What `git init --bare` writes across git versions; anything else was planted
+// What `git init --bare` writes across git versions; anything else was planted.
+// A git that defaults to the reftable ref backend (built with breaking changes,
+// or Git 3.0) also writes extensions.refstorage; it only names the ref storage
+// format, and any value but files or reftable makes git refuse the repository.
 const FRESH_PUSH_CONFIG_KEYS = new Set([
   'core.repositoryformatversion', 'core.filemode', 'core.bare', 'core.logallrefupdates',
-  'core.ignorecase', 'core.precomposeunicode', 'core.symlinks'
+  'core.ignorecase', 'core.precomposeunicode', 'core.symlinks', 'extensions.refstorage'
 ]);
+
+// The listing isFreshPushConfig checks; shared with babysitter.js and the tests
+export function pushConfigListArgs(pushDir) {
+  return ['config', '--file', path.join(pushDir, 'config'), '--name-only', '--list'];
+}
 
 export function isFreshPushConfig({ code, stdout }) {
   if (code !== 0) return false;
@@ -32,10 +40,16 @@ export function isFreshPushConfig({ code, stdout }) {
     .every(key => FRESH_PUSH_CONFIG_KEYS.has(key.toLowerCase()));
 }
 
-// Shared by the --scan-timeout option parser and execute()
+// Shared by the --scan-timeout option parser and execute(). A plain decimal
+// number of seconds only, ignoring surrounding whitespace: Number() would also
+// read "0x10" as 16, "0b11" as 3 and "1e-3" as a millisecond budget, none of
+// which anyone means by a seconds value, and the scan would then stop early.
+const DECIMAL_SECONDS = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
+
 export function parseScanTimeout(value) {
-  const seconds = Number(value);
-  if (!Number.isFinite(seconds) || seconds <= 0) {
+  const text = String(value ?? '').trim();
+  const seconds = Number(text);
+  if (!DECIMAL_SECONDS.test(text) || !Number.isFinite(seconds) || seconds <= 0) {
     throw new Error(`--scan-timeout must be a positive number of seconds: ${value}`);
   }
   return seconds;
@@ -96,6 +110,19 @@ export function unmatchedGateEntries(repositories = [], conflictFixer = {}) {
     }
   }
   return unmatched;
+}
+
+// The lines `fix-conflicts` prints for one result: the target, status and
+// reason on one line, then the test output (if any) indented beneath it. A
+// rejected push or a failing git command carries git's multi-line stderr in
+// its reason; printed raw, its second line started at column 0 and read as
+// another row of the table, so line breaks there are folded into spaces.
+export function describeFixerResult(r) {
+  const target = `${r.owner}/${r.repo}${r.pr ? `#${r.pr}` : ''}`.padEnd(36);
+  const detail = String(r.reason || r.error || '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+  const lines = [`${target} ${String(r.status).padEnd(20)} ${detail}`];
+  if (r.output) lines.push(...String(r.output).split('\n').map(line => `    ${line}`));
+  return lines;
 }
 
 export function summarize(results) {
@@ -205,8 +232,9 @@ class ConflictFixer {
   }
 
   // Lists every repository's open PRs within the scan budget. Repositories not
-  // fully listed before the deadline are returned as timedOut.
-  async gather(repositories, deadline) {
+  // fully listed before the deadline are returned as timedOut. With prNumber
+  // (--pr), only that PR's mergeability is waited for.
+  async gather(repositories, deadline, prNumber = null) {
     const remaining = () => deadline - this.now();
     const scanned = [];
     for (const repoConfig of repositories) {
@@ -214,7 +242,7 @@ class ConflictFixer {
         scanned.push({ repoConfig, timedOut: true });
         continue;
       }
-      const listed = await this.listPullRequests(repoConfig.owner, repoConfig.repo, remaining);
+      const listed = await this.listPullRequests(repoConfig.owner, repoConfig.repo, remaining, prNumber);
       scanned.push({ repoConfig, ...listed });
     }
     return scanned;
@@ -241,7 +269,7 @@ class ConflictFixer {
 
       const auth = await this.client.validate();
       if (!auth.success) {
-        throw new Error('GitHub authentication failed');
+        throw new Error(authFailureMessage(auth));
       }
       const identity = {
         name: auth.user,
@@ -260,7 +288,7 @@ class ConflictFixer {
       const allowed = repositories.filter(r => !gates.get(r));
 
       // The budget covers only gathering; collected PRs are always processed
-      const scanned = new Map((await this.gather(allowed, this.now() + scanBudgetSeconds * 1000))
+      const scanned = new Map((await this.gather(allowed, this.now() + scanBudgetSeconds * 1000, prNumber))
         .map(entry => [entry.repoConfig, entry]));
 
       const results = [];
@@ -301,6 +329,10 @@ class ConflictFixer {
           const target = data.find(pull => pull.number === prNumber);
           if (!target && !timedOut) {
             results.push(prResult(repoConfig, { number: prNumber }, 'skipped', { reason: 'not an open pull request' }));
+          } else if (target && !isConflicted(target) && target.mergeable === 'UNKNOWN' && target.isCrossRepository) {
+            // The unknown status above excludes forks, which are never fixed;
+            // without this the run reports no conflicted pull requests at all
+            results.push(prResult(repoConfig, target, 'skipped', { reason: 'fork pull request' }));
           } else if (target && !isConflicted(target) && target.mergeable !== 'UNKNOWN') {
             results.push(prResult(repoConfig, target, 'skipped', { reason: `not conflicted (${target.mergeable})` }));
           }
@@ -320,17 +352,28 @@ class ConflictFixer {
   }
 
   // Re-polls while GitHub reports UNKNOWN mergeability, but only while the
-  // budget can cover the sleep; the last complete listing is kept on expiry
-  async listPullRequests(owner, repo, remaining = () => Infinity) {
+  // budget can cover the sleep; the last complete listing is kept on expiry.
+  // A re-poll that fails (network error, 5xx) also keeps it: the re-poll only
+  // refines UNKNOWN entries, and reporting the whole repository as an error
+  // would drop the conflicted PRs the earlier listing already found.
+  // With prNumber, an unrelated PR still at UNKNOWN does not hold up the run:
+  // only the targeted PR is processed, so only its mergeability is re-polled.
+  async listPullRequests(owner, repo, remaining = () => Infinity, prNumber = null) {
     const shouldContinue = () => remaining() > 0;
     let result = await this.client.listOpenPullRequests(owner, repo, { shouldContinue });
     for (let attempt = 0; attempt < UNKNOWN_RETRIES; attempt++) {
       const pending = result.success
-        && result.data.some(pr => !pr.isCrossRepository && pr.mergeable === 'UNKNOWN');
+        && result.data.some(pr => !pr.isCrossRepository && pr.mergeable === 'UNKNOWN'
+          && (prNumber === null || pr.number === prNumber));
       if (!pending || remaining() <= this.retryDelayMs) break;
       await this.delay(this.retryDelayMs);
       const retried = await this.client.listOpenPullRequests(owner, repo, { shouldContinue });
-      if (retried.timedOut) break;
+      if (retried.timedOut || !retried.success) {
+        if (!retried.success) {
+          logger.warn('Mergeability re-poll failed, keeping the previous listing', { owner, repo, error: retried.error });
+        }
+        break;
+      }
       result = retried;
     }
     return result;
@@ -472,7 +515,7 @@ class ConflictFixer {
       await must(['push', '-q', pushDir, `${mergeSha}:refs/heads/${head}`], untrusted);
 
       // Checked after the untrusted push, which runs with the clone's config
-      if (!isFreshPushConfig(await git(['config', '--file', path.join(pushDir, 'config'), '--name-only', '--list'],
+      if (!isFreshPushConfig(await git(pushConfigListArgs(pushDir),
         { ...untrusted, cwd: pushDir }))) {
         return done('needs-manual-review', { reason: 'push repository config tampered', files });
       }
@@ -526,7 +569,7 @@ class ConflictFixer {
         return { passed: false, reason: `${label} timed out (${command})`, output: tailLines(result.output) };
       }
       if (result.code !== 0) {
-        return { passed: false, reason: `${label} failed (${command})`, output: tailLines(result.output) };
+        return { passed: false, reason: describeStepFailure(label, command, result), output: tailLines(result.output) };
       }
     }
     return { passed: true };

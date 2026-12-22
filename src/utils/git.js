@@ -7,24 +7,58 @@ export const DEFAULT_GIT_TIMEOUT_MS = 10 * 60 * 1000;
 // else (tokens, cloud credentials, injected git config) is dropped
 const SAFE_ENV = /^(PATH|HOME|TMPDIR|TZ|LANG|LC_\w+|CI)$/;
 
-// Variables that tell git which repository to use or inject config into it
-// (`git rev-parse --local-env-vars`, plus the numbered GIT_CONFIG_KEY_n /
-// GIT_CONFIG_VALUE_n pairs). Git exports GIT_DIR, GIT_WORK_TREE and
-// GIT_INDEX_FILE to hooks, so a run started from one (or with GIT_DIR in its
-// environment) would otherwise init, configure and merge in that repository
-// instead of the directory given as `cwd`.
-const REPO_ENV = /^GIT_(ALTERNATE_OBJECT_DIRECTORIES|CONFIG|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+|OBJECT_DIRECTORY|DIR|WORK_TREE|IMPLICIT_WORK_TREE|GRAFT_FILE|INDEX_FILE|NO_REPLACE_OBJECTS|REPLACE_REF_BASE|PREFIX|SHALLOW_FILE|COMMON_DIR)$/;
+// Drops every GIT_* variable. Run from a git hook or alias, the process inherits
+// GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE or GIT_CONFIG_PARAMETERS (and the
+// numbered GIT_CONFIG_COUNT / GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n pairs), which
+// would point `git init`, `config` and `checkout` at the caller's repository
+// instead of the temporary clone in cwd, or inject config the clone never set.
+// This covers every name in `git rev-parse --local-env-vars`.
+function withoutGitVars(env) {
+  return Object.fromEntries(Object.entries(env || {}).filter(([key]) => !key.startsWith('GIT_')));
+}
 
-function withoutRepoEnv(env) {
-  return Object.fromEntries(Object.entries(env).filter(([key]) => !REPO_ENV.test(key)));
+export function formatDuration(ms) {
+  if (ms % 60000 === 0) return `${ms / 60000} minute${ms === 60000 ? '' : 's'}`;
+  if (ms % 1000 === 0) return `${ms / 1000} s`;
+  return `${ms} ms`;
+}
+
+// execFile reports a timeout and an outside kill (the OOM killer, a manual
+// kill) only as "Command failed: git <args>", which reads like an ordinary git
+// error. Name what stopped it, so a stalled fetch or push is recognizable in
+// the fix-conflicts and babysit results. The original error is the cause.
+// The subcommand after git's own options (`-c key=value`, `-C dir`, `--no-pager`)
+function subcommand(args) {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '-c' || args[i] === '-C') i++;
+    else if (!String(args[i]).startsWith('-')) return args[i];
+  }
+  return null;
+}
+
+function describeFailure(error, args, timeoutMs, stderr) {
+  const name = subcommand(args);
+  const command = name ? `git ${name}` : 'git';
+  let message = null;
+  if (error.killed && timeoutMs > 0) {
+    message = `${command} timed out after ${formatDuration(timeoutMs)}`;
+  } else if (error.signal) {
+    message = `${command} was killed by ${error.signal}`;
+  }
+  if (message === null) return error;
+  return Object.assign(new Error(message, { cause: error }), {
+    timedOut: Boolean(error.killed && timeoutMs > 0),
+    signal: error.signal ?? null,
+    stderr
+  });
 }
 
 // Runs git without a shell. Non-zero exits resolve ({ code, stdout, stderr }) so
-// callers can branch on merge/push outcomes; spawn failures and timeouts reject.
-// The user's global and system git config are ignored so hooks, rerere, signing
-// or a custom merge driver cannot change what the fixer does. Repository and
-// config variables inherited from `baseEnv` are dropped so git always works on
-// `cwd`; a caller that means to set one passes it in `env`.
+// callers can branch on merge/push outcomes; spawn failures, timeouts and
+// signal kills reject (the last two with a message naming the cause).
+// The user's global and system git config, and any ambient GIT_* variables, are
+// ignored so hooks, rerere, signing, a custom merge driver or an inherited
+// GIT_DIR cannot change what the fixer does. Only `env` may set GIT_* variables.
 export function runGit(args, { cwd, env = {}, baseEnv = process.env, timeoutMs = DEFAULT_GIT_TIMEOUT_MS, encoding = 'utf8' } = {}) {
   return new Promise((resolve, reject) => {
     execFile('git', args, {
@@ -33,7 +67,7 @@ export function runGit(args, { cwd, env = {}, baseEnv = process.env, timeoutMs =
       timeout: timeoutMs,
       maxBuffer: 64 * 1024 * 1024,
       env: {
-        ...withoutRepoEnv(baseEnv),
+        ...withoutGitVars(baseEnv),
         GIT_CONFIG_GLOBAL: os.devNull,
         GIT_CONFIG_NOSYSTEM: '1',
         GIT_TERMINAL_PROMPT: '0',
@@ -41,7 +75,7 @@ export function runGit(args, { cwd, env = {}, baseEnv = process.env, timeoutMs =
       }
     }, (error, stdout, stderr) => {
       if (error && typeof error.code !== 'number') {
-        reject(error);
+        reject(describeFailure(error, args, timeoutMs, stderr));
         return;
       }
       resolve({ code: error ? error.code : 0, stdout, stderr });

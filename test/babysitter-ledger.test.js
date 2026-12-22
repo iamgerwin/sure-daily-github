@@ -104,6 +104,63 @@ test('a corrupt ledger is backed up and replaced with an empty one', (t) => {
   }
 });
 
+test('a corrupt ledger reports that the original was kept at .bak', (t) => {
+  const filePath = tmpLedgerPath();
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, '{not json');
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
+
+  new BabysitterLedger({ filePath });
+
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /babysitter ledger/);
+  assert.ok(errors[0].includes(`the original is kept at ${filePath}.bak`), errors[0]);
+});
+
+test('a ledger whose backup cannot be written says the next save replaces it', (t) => {
+  const filePath = tmpLedgerPath();
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, '{not json');
+  // A directory at the .bak path makes the copy fail
+  fs.mkdirSync(`${filePath}.bak`);
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
+
+  const ledger = new BabysitterLedger({ filePath });
+
+  assert.equal(ledger.shouldProcess(key), true);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /could not be copied/);
+  assert.match(errors[0], /next save replaces it/);
+  assert.doesNotMatch(errors[0], /is kept at/);
+});
+
+test('a ledger path that cannot be read is reported instead of silently starting fresh', (t) => {
+  const filePath = tmpLedgerPath();
+  // A directory where the file should be: exists, but reading it fails
+  fs.mkdirSync(filePath, { recursive: true });
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
+
+  const ledger = new BabysitterLedger({ filePath });
+
+  assert.deepEqual(ledger.data, { version: 1, comments: {}, prs: {}, deliveries: {}, pushIntents: {}, cursor: null });
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /babysitter ledger/);
+  assert.match(errors[0], /could not be copied/);
+});
+
+test('a missing ledger starts empty without a report', (t) => {
+  const filePath = tmpLedgerPath();
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
+
+  assert.deepEqual(new BabysitterLedger({ filePath }).data, { version: 1, comments: {}, prs: {}, deliveries: {}, pushIntents: {}, cursor: null });
+  assert.deepEqual(errors, []);
+  assert.equal(fs.existsSync(`${filePath}.bak`), false);
+});
+
 test('array comments or prs sections are replaced so new records survive a reload', () => {
   const filePath = tmpLedgerPath();
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -119,6 +176,68 @@ test('array comments or prs sections are replaced so new records survive a reloa
   assert.equal(reloaded.getComment(key).state, 'addressed');
   assert.equal(reloaded.shouldProcess(key), false);
   assert.equal(reloaded.getPr('me/demo#8').forkNotice.replyId, 4);
+});
+
+test('malformed deliveries and push intents are dropped on load and reported once', (t) => {
+  const filePath = tmpLedgerPath();
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const goodDelivery = { owner: 'me', repo: 'demo', pr: 7, keys: [key], states: {}, attempts: 0 };
+  const goodIntent = { owner: 'me', repo: 'demo', pr: 7, expectedSha: 'abc' };
+  fs.writeFileSync(filePath, JSON.stringify({
+    version: 1,
+    comments: { [key]: { state: 'addressed', pr: 7 }, odd: 'kept as written' },
+    deliveries: {
+      good: goodDelivery,
+      noKeys: { owner: 'me', repo: 'demo', pr: 7 },
+      stringKeys: { owner: 'me', repo: 'demo', pr: 7, keys: 'me/demo#7/x' },
+      numberKey: { owner: 'me', repo: 'demo', pr: 7, keys: [1] },
+      nothing: null,
+      text: 'reply'
+    },
+    pushIntents: { 'me/demo#7': goodIntent, 'me/demo#8': null, 'me/demo#9': [] }
+  }));
+
+  const messages = [];
+  const originalError = console.error;
+  console.error = (...args) => messages.push(args.join(' '));
+  t.after(() => { console.error = originalError; });
+
+  const ledger = new BabysitterLedger({ filePath });
+  assert.deepEqual(ledger.getDeliveries(), [{ id: 'good', ...goodDelivery }]);
+  assert.deepEqual(ledger.getPushIntents(), [{ prKey: 'me/demo#7', ...goodIntent }]);
+  // Comment records are never dropped: losing one would answer it again
+  assert.equal(ledger.getComment('odd'), 'kept as written');
+  assert.equal(ledger.shouldProcess(key), false);
+  assert.equal(messages.length, 1);
+  assert.match(messages[0], /deliveries: 5, pushIntents: 2/);
+  assert.ok(messages[0].includes(filePath));
+
+  // The next save writes only the well-formed records, so the warning stops
+  ledger.completeDelivery('good', 42);
+  messages.length = 0;
+  const reloaded = new BabysitterLedger({ filePath });
+  assert.deepEqual(reloaded.getDeliveries(), []);
+  assert.equal(reloaded.getPushIntent('me/demo#7').expectedSha, 'abc');
+  assert.equal(reloaded.getComment(key).replyId, 42);
+  assert.deepEqual(messages, []);
+});
+
+test('a well-formed ledger loads without a malformed-record warning', (t) => {
+  const filePath = tmpLedgerPath();
+  const ledger = new BabysitterLedger({ filePath });
+  ledger.recordOutcome(key, { state: PUSHED_STATE, pr: 7 }, { save: false });
+  ledger.addDeliveries([{ id: 'd1', owner: 'me', repo: 'demo', pr: 7, keys: [key], states: { [key]: 'addressed' } }]);
+  ledger.recordPushIntent('me/demo#7', { owner: 'me', repo: 'demo', pr: 7, expectedSha: 'abc' });
+
+  const messages = [];
+  const originalError = console.error;
+  console.error = (...args) => messages.push(args.join(' '));
+  t.after(() => { console.error = originalError; });
+
+  const reloaded = new BabysitterLedger({ filePath });
+  assert.equal(reloaded.getDeliveries().length, 1);
+  assert.equal(reloaded.getPushIntents().length, 1);
+  assert.deepEqual(messages, []);
 });
 
 test('the ledger path defaults to SDG_BABYSITTER_STATE_FILE', (t) => {
