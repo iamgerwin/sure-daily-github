@@ -28,6 +28,16 @@ test('fitIssueTitle does not leave half of a surrogate pair at the cut', () => {
   assert.doesNotMatch(title, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
 });
 
+test('fitIssueTitle counts UTF-16 code units, so astral characters fit either way GitHub counts', () => {
+  // 256 emoji are 256 code points but 512 UTF-16 units. Counting units is the
+  // conservative reading of the limit: the result fits whether GitHub counts
+  // code points or UTF-16 units.
+  const title = fitIssueTitle('😀'.repeat(MAX_ISSUE_TITLE_CHARS));
+  assert.ok(title.length <= MAX_ISSUE_TITLE_CHARS);
+  assert.ok([...title].length <= MAX_ISSUE_TITLE_CHARS);
+  assert.equal(title, '😀'.repeat((MAX_ISSUE_TITLE_CHARS - 3) >> 1) + '...');
+});
+
 test('fitIssueBody cuts an oversized body with a truncation note', () => {
   const body = fitIssueBody('line\n'.repeat(MAX_ISSUE_BODY_CHARS));
   assert.ok(body.length <= MAX_ISSUE_BODY_CHARS);
