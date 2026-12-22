@@ -112,6 +112,19 @@ export function unmatchedGateEntries(repositories = [], conflictFixer = {}) {
   return unmatched;
 }
 
+// The lines `fix-conflicts` prints for one result: the target, status and
+// reason on one line, then the test output (if any) indented beneath it. A
+// rejected push or a failing git command carries git's multi-line stderr in
+// its reason; printed raw, its second line started at column 0 and read as
+// another row of the table, so line breaks there are folded into spaces.
+export function describeFixerResult(r) {
+  const target = `${r.owner}/${r.repo}${r.pr ? `#${r.pr}` : ''}`.padEnd(36);
+  const detail = String(r.reason || r.error || '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+  const lines = [`${target} ${String(r.status).padEnd(20)} ${detail}`];
+  if (r.output) lines.push(...String(r.output).split('\n').map(line => `    ${line}`));
+  return lines;
+}
+
 export function summarize(results) {
   return {
     total: results.length,

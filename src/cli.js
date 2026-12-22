@@ -5,7 +5,7 @@ import { dirname, join } from 'path';
 import { readFileSync } from 'fs';
 import executor, { describeFailures, describeRunMode, getRunExitCode, randomizationCountsIgnoredReason, contentTemplateLabelsIgnored } from './core/executor.js';
 import scheduler, { scheduleTimezone } from './core/scheduler.js';
-import ConflictFixer, { distinctRepoCount, parseScanTimeout, unmatchedGateEntries } from './core/conflict-fixer.js';
+import ConflictFixer, { describeFixerResult, distinctRepoCount, parseScanTimeout, unmatchedGateEntries } from './core/conflict-fixer.js';
 import babysitter, { describeBabysitResult, getBabysitExitCode } from './core/babysitter.js';
 import prMaint, { getPrMaintExitCode } from './core/pr-maint.js';
 import config, { PR_MAINT_MODES, defaultConfigPath, readGitHubToken } from './config/loader.js';
@@ -373,13 +373,7 @@ program
         console.log('\n✅ No conflicted pull requests found\n');
       } else {
         console.log('\n🔧 Conflicted Pull Requests\n');
-        result.results.forEach(r => {
-          const target = `${r.owner}/${r.repo}${r.pr ? `#${r.pr}` : ''}`.padEnd(36);
-          console.log(`${target} ${r.status.padEnd(20)} ${r.reason || r.error || ''}`);
-          if (r.output) {
-            console.log(r.output.split('\n').map(line => `    ${line}`).join('\n'));
-          }
-        });
+        result.results.forEach(r => console.log(describeFixerResult(r).join('\n')));
       }
 
       console.log(`\nFixed:               ${result.summary.fixed}`);
