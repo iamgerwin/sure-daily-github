@@ -478,6 +478,56 @@ test('detectTestCommand prefers testCommand, npm test, make test, Go and Cargo o
   assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
 });
 
+const MIX = { install: 'mix deps.get', test: 'mix test' };
+const MIX_EXS = 'defmodule App.MixProject do\n  use Mix.Project\nend\n';
+
+test('detectTestCommand runs mix test after fetching dependencies for a Mix project', (t) => {
+  const dir = repoDir(t, { 'mix.exs': MIX_EXS, 'mix.lock': '%{}\n' });
+  assert.deepEqual(detectTestCommand(dir), MIX);
+  assert.deepEqual(detectTestCommand(dir, {}, { installDeps: true }), MIX);
+  // With installs off, deps/ is expected to be there already
+  assert.deepEqual(detectTestCommand(dir, {}, { installDeps: false }), { install: null, test: 'mix test' });
+  // Without a committed mix.lock, deps.get writes one that stays untracked
+  assert.deepEqual(detectTestCommand(repoDir(t, { 'mix.exs': MIX_EXS })), MIX);
+});
+
+test('detectTestCommand installs only Mix dependencies for mix test, even beside an npm lockfile', (t) => {
+  // A Phoenix app may keep a package.json at the root for its assets
+  const dir = repoDir(t, {
+    'mix.exs': MIX_EXS,
+    'package.json': JSON.stringify({ name: 'assets', dependencies: { esbuild: '1' } }),
+    'package-lock.json': '{}'
+  });
+  assert.deepEqual(detectTestCommand(dir), MIX);
+});
+
+test('detectTestCommand prefers testCommand, npm, make, composer and native suites over mix', (t) => {
+  const configured = repoDir(t, { 'mix.exs': MIX_EXS });
+  assert.deepEqual(
+    detectTestCommand(configured, { testCommand: 'mix test --cover' }),
+    { install: null, test: 'mix test --cover' }
+  );
+
+  const npm = repoDir(t, { 'mix.exs': MIX_EXS, 'package.json': pkg({ test: 'mix test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = repoDir(t, { 'mix.exs': MIX_EXS, Makefile: 'test:\n\tmix test --warnings-as-errors\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: 'make test' });
+
+  const go = repoDir(t, { 'mix.exs': MIX_EXS, 'go.mod': 'module x\n' });
+  assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
+
+  const dotnet = repoDir(t, { 'mix.exs': MIX_EXS, 'App.csproj': '' });
+  assert.deepEqual(detectTestCommand(dotnet), { install: null, test: 'dotnet test' });
+
+  // Only a root mix.exs is a Mix project; an umbrella's apps/*/mix.exs is
+  // reached through the root one
+  const nested = repoDir(t);
+  fs.mkdirSync(path.join(nested, 'apps'));
+  fs.writeFileSync(path.join(nested, 'apps', 'mix.exs'), MIX_EXS);
+  assert.equal(detectTestCommand(nested), null);
+});
+
 test('detectTestCommand returns null without a runnable suite', (t) => {
   assert.equal(detectTestCommand(repoDir(t, { Makefile: 'build:\n\tcc x.c\n' })), null);
   assert.equal(detectTestCommand(repoDir(t)), null);
