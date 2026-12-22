@@ -146,7 +146,11 @@ test('a ledger that cannot be copied to .bak is not reported as kept there', (t)
   assert.match(errors[0], /could not be copied to .*\.bak .*the next save replaces it/);
 });
 
-test('an unreadable (permission denied) ledger starts empty and says no backup was kept', { skip: process.getuid?.() === 0 && 'root reads any file' }, (t) => {
+const permissionSkip = process.platform === 'win32'
+  ? 'chmod does not restrict reads on Windows'
+  : (process.getuid?.() === 0 && 'root reads any file');
+
+test('an unreadable (permission denied) ledger starts empty and says no backup was kept', { skip: permissionSkip }, (t) => {
   const filePath = tmpLedgerPath();
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, JSON.stringify({ comments: { [key]: { state: 'noted' } } }));
