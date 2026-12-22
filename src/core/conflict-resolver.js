@@ -38,6 +38,11 @@ const ANY_TEST_CALL = /\b(?:test|it)\b(?:\.\w+)*[ \t]*\(/;
 // of a line, optionally async. pytest collects `test`-prefixed functions and
 // methods by default, and unittest runs `test`-prefixed methods.
 const PYTHON_TEST_DEF = /^[ \t]*(?:async[ \t]+)?def[ \t]+test\w*[ \t]*\(/gm;
+// A JUnit 4/5 test: a line whose annotations include @Test, @ParameterizedTest,
+// @RepeatedTest, @TestFactory or @TestTemplate (optionally qualified, with or
+// without arguments, after other annotations such as @Disabled on the same
+// line). Look-alikes such as @TestInstance or @Tests are not tests.
+const JUNIT_TEST_ANNOTATION = /^[ \t]*(?:@[\w.]+(?:\([^()\n]*\))?[ \t]+)*@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)(?![\w.])/gm;
 export const SOURCE_HUNK_STRATEGIES = ['push', 'claude', 'escalate'];
 
 // Raised for anything the newer-wins rule must not guess at; the PR is then
@@ -140,11 +145,19 @@ const GO_TEST_FILE = /_test\.go$/;
 // test functions the older side added, and the suite still passed without them.
 const PYTHON_TEST_FILE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/;
 
+// Maven and Gradle keep Java and Kotlin tests under src/test/java or
+// src/test/kotlin (in any module of a multi-module build), and the test gate
+// runs `mvn test` or `gradle test` for such a repository. Resolved newer-wins,
+// a conflict there dropped the @Test methods the older side added. Other files
+// under src/test/ (a JavaScript src/test/a.js, resources) are not matched.
+const JVM_TEST_FILE = /(?:^|\/)src\/test\/(?:java|kotlin)\/.+\.(?:java|kt)$/;
+
 export function isTestFile(file) {
   return TEST_FILE_PATTERNS.some(pattern => pattern.test(file))
     || TEST_FILE_SUFFIX.test(file)
     || GO_TEST_FILE.test(file)
-    || PYTHON_TEST_FILE.test(file);
+    || PYTHON_TEST_FILE.test(file)
+    || JVM_TEST_FILE.test(file);
 }
 
 const blankOut = (text) => text.replace(/[^\n]/g, ' ');
@@ -254,11 +267,12 @@ const GO_TEST_FUNC = /^func[ \t]+(?:\([^)\n]*\)[ \t]*)?(?:Test|Benchmark|Fuzz|Ex
 // Number of test registrations in `text`, or null when it cannot be told.
 // `file` picks the language: a *_test.go file counts Go test functions, a
 // Python file (`file` ending in .py, wherever it sits) counts `def test...(`
-// functions and methods, and anything else counts JavaScript test(...)/it(...)
-// registrations.
+// functions and methods, a Java or Kotlin file counts JUnit-annotated test
+// methods, and anything else counts JavaScript test(...)/it(...) registrations.
 export function countTests(text, file = '') {
   if (GO_TEST_FILE.test(file)) return (text.match(GO_TEST_FUNC) || []).length;
   if (/\.py$/.test(file)) return (text.match(PYTHON_TEST_DEF) || []).length;
+  if (/\.(?:java|kt)$/.test(file)) return (text.match(JUNIT_TEST_ANNOTATION) || []).length;
   const count = (text.match(TEST_CALL) || []).length;
   return count === 0 && ANY_TEST_CALL.test(stripCommentsAndStrings(text)) ? null : count;
 }
