@@ -29,6 +29,11 @@ const FRESH_PUSH_CONFIG_KEYS = new Set([
   'core.ignorecase', 'core.precomposeunicode', 'core.symlinks', 'extensions.refstorage'
 ]);
 
+// The listing isFreshPushConfig checks; shared with babysitter.js and the tests
+export function pushConfigListArgs(pushDir) {
+  return ['config', '--file', path.join(pushDir, 'config'), '--name-only', '--list'];
+}
+
 export function isFreshPushConfig({ code, stdout }) {
   if (code !== 0) return false;
   return String(stdout).split('\n').filter(Boolean)
@@ -105,6 +110,19 @@ export function unmatchedGateEntries(repositories = [], conflictFixer = {}) {
     }
   }
   return unmatched;
+}
+
+// The lines `fix-conflicts` prints for one result: the target, status and
+// reason on one line, then the test output (if any) indented beneath it. A
+// rejected push or a failing git command carries git's multi-line stderr in
+// its reason; printed raw, its second line started at column 0 and read as
+// another row of the table, so line breaks there are folded into spaces.
+export function describeFixerResult(r) {
+  const target = `${r.owner}/${r.repo}${r.pr ? `#${r.pr}` : ''}`.padEnd(36);
+  const detail = String(r.reason || r.error || '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+  const lines = [`${target} ${String(r.status).padEnd(20)} ${detail}`];
+  if (r.output) lines.push(...String(r.output).split('\n').map(line => `    ${line}`));
+  return lines;
 }
 
 export function summarize(results) {
@@ -497,7 +515,7 @@ class ConflictFixer {
       await must(['push', '-q', pushDir, `${mergeSha}:refs/heads/${head}`], untrusted);
 
       // Checked after the untrusted push, which runs with the clone's config
-      if (!isFreshPushConfig(await git(['config', '--file', path.join(pushDir, 'config'), '--name-only', '--list'],
+      if (!isFreshPushConfig(await git(pushConfigListArgs(pushDir),
         { ...untrusted, cwd: pushDir }))) {
         return done('needs-manual-review', { reason: 'push repository config tampered', files });
       }

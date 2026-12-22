@@ -132,6 +132,35 @@ test('isTestFile matches Go _test.go files at any depth', () => {
   }
 });
 
+test('isTestFile matches the _test files Deno finds by default', () => {
+  for (const ext of ['ts', 'tsx', 'mts', 'js', 'mjs', 'jsx']) {
+    for (const file of [`a_test.${ext}`, `src/server/handler_test.${ext}`]) {
+      assert.equal(isTestFile(file), true, file);
+    }
+  }
+  for (const file of ['src/a_test.d.ts.map', 'src/a_test.json', 'src/a_tests.ts', 'src/atest.ts', 'src/a_test.ts.orig',
+    'src/a_test.cts', 'src/a_test.md', 'src/test.ts']) {
+    assert.equal(isTestFile(file), false, file);
+  }
+});
+
+test('countTests counts Deno.test registrations, including .only and .ignore', () => {
+  const text = [
+    "import { assertEquals } from 'jsr:@std/assert';",
+    "Deno.test('plain', () => {});",
+    'Deno.test({ name: "object form", fn() {} });',
+    "Deno.test.only('focused', () => {});",
+    "Deno.test.ignore('skipped', () => {});",
+    "Deno.test('with steps', async (t) => {",
+    "  await t.step('a step', () => {});",
+    '});',
+    ''
+  ].join('\n');
+  assert.equal(countTests(text, 'src/server/handler_test.ts'), 5);
+  // t.step subtests are not counted; dropping the ignored test lowers the count
+  assert.equal(countTests(text.replace("Deno.test.ignore('skipped', () => {});\n", ''), 'handler_test.ts'), 4);
+});
+
 test('countTests counts Go test, benchmark, fuzz and example functions in a _test.go file', () => {
   const text = [
     'package server\n',
