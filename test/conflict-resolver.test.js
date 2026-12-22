@@ -101,8 +101,12 @@ test('isTestFile matches test directories and .test/.spec files', () => {
     'src/x.test.js', 'lib/deep/y.spec.js', 'z.test.js']) {
     assert.equal(isTestFile(file), true, file);
   }
+  // Jest's default testMatch finds __tests__ directories anywhere in the tree
+  for (const file of ['src/__tests__/c.js', 'packages/ui/src/components/__tests__/button.js']) {
+    assert.equal(isTestFile(file), true, file);
+  }
   for (const file of ['src/test.js', 'src/test/a.js', 'src/tests/a.js', 'tests.js', 'testsuite/a.js', 'src/a.js',
-    'testing/a.js']) {
+    'testing/a.js', 'src/__tests__.js', 'src/my__tests__/a.js', 'src/__tests__']) {
     assert.equal(isTestFile(file), false, file);
   }
 });
@@ -126,6 +130,35 @@ test('isTestFile matches Go _test.go files at any depth', () => {
   for (const file of ['main.go', 'pkg/test.go', 'pkg/testdata/a.go', 'pkg/a_test.go.orig', 'pkg/a_tests.go', 'pkg/atest.go']) {
     assert.equal(isTestFile(file), false, file);
   }
+});
+
+test('isTestFile matches the _test files Deno finds by default', () => {
+  for (const ext of ['ts', 'tsx', 'mts', 'js', 'mjs', 'jsx']) {
+    for (const file of [`a_test.${ext}`, `src/server/handler_test.${ext}`]) {
+      assert.equal(isTestFile(file), true, file);
+    }
+  }
+  for (const file of ['src/a_test.d.ts.map', 'src/a_test.json', 'src/a_tests.ts', 'src/atest.ts', 'src/a_test.ts.orig',
+    'src/a_test.cts', 'src/a_test.md', 'src/test.ts']) {
+    assert.equal(isTestFile(file), false, file);
+  }
+});
+
+test('countTests counts Deno.test registrations, including .only and .ignore', () => {
+  const text = [
+    "import { assertEquals } from 'jsr:@std/assert';",
+    "Deno.test('plain', () => {});",
+    'Deno.test({ name: "object form", fn() {} });',
+    "Deno.test.only('focused', () => {});",
+    "Deno.test.ignore('skipped', () => {});",
+    "Deno.test('with steps', async (t) => {",
+    "  await t.step('a step', () => {});",
+    '});',
+    ''
+  ].join('\n');
+  assert.equal(countTests(text, 'src/server/handler_test.ts'), 5);
+  // t.step subtests are not counted; dropping the ignored test lowers the count
+  assert.equal(countTests(text.replace("Deno.test.ignore('skipped', () => {});\n", ''), 'handler_test.ts'), 4);
 });
 
 test('countTests counts Go test, benchmark, fuzz and example functions in a _test.go file', () => {
@@ -233,6 +266,30 @@ test('countTests does not let template literal text hide a real registration', (
     null
   );
   assert.equal(countTests("const msg = `${void test('a', () => {})}`;\n"), null);
+});
+
+// Issue #43: a quote, backtick or comment opener inside a regex literal must
+// not open a phantom template, string or comment that hides a real registration
+test('countTests does not let regex literal text hide a real registration', () => {
+  assert.equal(countTests("const open = /`/;\nvoid test('real', () => {});\nconst close = /`/;\n"), null);
+  assert.equal(countTests("const q = /'/;\nvoid test('a', () => {});\nconst r = /'/;\n"), null);
+  assert.equal(countTests("const c = /[/*]/;\nvoid test('a', () => {});\nconst d = /*/;\n"), null);
+  assert.equal(countTests("if (ok) x = /`/g.test(s);\nvoid it('a', () => {});\nconst y = /`/i;\n"), null);
+  assert.equal(countTests("function f() { return /`/; }\nvoid test('a', () => {});\nconst g = () => /`/;\n"), null);
+  assert.equal(countTests("const e = /\\/`/;\nvoid test('a', () => {});\nconst h = [/`/];\n"), null);
+});
+
+test('countTests ignores test( mentioned only inside a regex literal', () => {
+  assert.equal(countTests('export const pattern = /test\\(/;\n'), 0);
+  assert.equal(countTests('export const call = (s) => /\\bit\\(/.exec(s);\n'), 0);
+});
+
+test('countTests still reads a division as code, not as a regex', () => {
+  // Division operands on either side keep the code between the slashes visible
+  assert.equal(countTests("const half = total / 2; void test('a', () => {}); const q = n / 4;\n"), null);
+  assert.equal(countTests("const r = (a) / 2 + 'x'.length / 3; void it('a', () => {});\n"), null);
+  // An unterminated regex on its line stops the stripping and fails closed
+  assert.equal(countTests("const broken = /abc\n// test(x)\n"), null);
 });
 
 // A test( inside a template's literal text or a comment is inert, not code
