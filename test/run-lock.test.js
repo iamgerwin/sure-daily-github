@@ -658,7 +658,10 @@ test('lockFilePath anchors a relative override to the project root, not the work
   const cwd = process.cwd();
   const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-lock-cwd-'));
   process.chdir(elsewhere);
-  t.after(() => process.chdir(cwd));
+  t.after(() => {
+    process.chdir(cwd);
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+  });
 
   withLockEnv(t, '  var/run.lock  ');
   assert.equal(lockFilePath(), path.join(PROJECT_ROOT, 'var', 'run.lock'));
@@ -678,13 +681,17 @@ test('callers in different working directories share one lock for a relative ove
   withLockEnv(t, path.relative(PROJECT_ROOT, path.join(dir, 'run.lock')));
 
   const cwd = process.cwd();
-  t.after(() => process.chdir(cwd));
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-lock-cwd-'));
+  t.after(() => {
+    process.chdir(cwd);
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+  });
 
   const first = acquireRunLock();
   assert.equal(first.acquired, true);
   assert.ok(fs.existsSync(path.join(dir, 'run.lock')));
 
-  process.chdir(fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-lock-cwd-')));
+  process.chdir(elsewhere);
   const second = acquireRunLock();
   assert.equal(second.acquired, false, 'a run from another directory sees the same lock');
   assert.equal(second.holder.pid, process.pid);
