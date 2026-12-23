@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const script = path.join(root, 'scripts/verify-status.sh');
@@ -212,6 +213,39 @@ test('verify-status reads SDG_HEARTBEAT_FILE from the app .env when the environm
 
   assert.match(output, /Last tick: 2026-11-04T02:00:00\.000Z/);
   assert.doesNotMatch(output, /No scheduler heartbeat/);
+});
+
+// dotenv also accepts backtick quotes and a `KEY: value` line; the service
+// reads those, so verify-status must find the same file
+for (const line of ['SDG_HEARTBEAT_FILE=`run/tick.json` # moved', 'SDG_HEARTBEAT_FILE: run/tick.json']) {
+  test(`verify-status reads SDG_HEARTBEAT_FILE from a .env line written as ${line}`, (t) => {
+    const appDir = makeAppDir();
+    t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+
+    assert.equal(dotenv.parse(line).SDG_HEARTBEAT_FILE, 'run/tick.json');
+    fs.mkdirSync(path.join(appDir, 'run'));
+    fs.writeFileSync(path.join(appDir, 'run/tick.json'), JSON.stringify({ lastTickAt: '2026-11-04T02:00:00.000Z', pid: 1 }));
+    fs.writeFileSync(path.join(appDir, '.env'), `GITHUB_TOKEN=ghp_x\n${line}\n`);
+
+    const output = run(appDir);
+
+    assert.match(output, /Last tick: 2026-11-04T02:00:00\.000Z/);
+    assert.doesNotMatch(output, /No scheduler heartbeat/);
+  });
+}
+
+// dotenv needs whitespace after the colon; `KEY:value` sets nothing
+test('verify-status ignores a .env line with no space after the colon, as dotenv does', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+
+  assert.equal(dotenv.parse('SDG_HEARTBEAT_FILE:run/tick.json').SDG_HEARTBEAT_FILE, undefined);
+  fs.writeFileSync(path.join(appDir, 'data/scheduler-heartbeat.json'), JSON.stringify({ lastTickAt: '2026-11-04T02:00:00.000Z', pid: 1 }));
+  fs.writeFileSync(path.join(appDir, '.env'), 'SDG_HEARTBEAT_FILE:run/tick.json\n');
+
+  const output = run(appDir);
+
+  assert.match(output, /Last tick: 2026-11-04T02:00:00\.000Z/);
 });
 
 test('verify-status prefers SDG_HEARTBEAT_FILE from the environment over .env', (t) => {
