@@ -632,6 +632,33 @@ test('resolveConflicts runs the test-count guard on a Python test file', async (
   assert.match(result.reason, /resolution keeps \d+ tests, fewer than/);
 });
 
+function csTestFile(...names) {
+  const parts = ['namespace App.Tests;\n\npublic class AppTests\n{\n'];
+  for (const name of names) {
+    parts.push(`    [Fact]\n    public void ${name}()\n    {\n        Assert.True(true);\n    }\n\n`);
+  }
+  parts.push('    private static int Spacer1() => 1;\n    private static int Spacer2() => 2;\n    private static int Spacer3() => 3;\n}\n');
+  return parts.join('');
+}
+
+// .NET test projects were source files, and under tests/ both sides' [Fact]
+// was kept once, so one side's method silently stopped being a test
+test('resolveConflicts keeps C# test methods and their attributes added on both sides', async (t) => {
+  for (const file of ['App.Tests/AppTests.cs', 'tests/AppTests.cs']) {
+    const dir = await conflictedRepo(t, {
+      base: { [file]: csTestFile('Base') },
+      master: [[{ [file]: csTestFile('Base', 'Master') }, '2026-02-01T00:00:00Z']],
+      feature: [[{ [file]: csTestFile('Base', 'Feature') }, '2026-01-01T00:00:00Z']]
+    });
+
+    const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+    assert.equal(result.resolved, true, result.reason);
+    assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+    assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), csTestFile('Base', 'Feature', 'Master'));
+  }
+});
+
 test('resolveConflicts resolves a file that already had a marker-like line outside the hunks', async (t) => {
   // A Markdown heading underlined with exactly seven "=" reads like a separator
   const readme = (overrides) => `License\n=======\n\n${numbered(overrides)}`;

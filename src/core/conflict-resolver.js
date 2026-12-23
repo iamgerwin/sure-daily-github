@@ -39,6 +39,12 @@ const ANY_TEST_CALL = /\b(?:test|it)\b(?:\.\w+)*[ \t]*\(/;
 // of a line, optionally async. pytest collects `test`-prefixed functions and
 // methods by default, and unittest runs `test`-prefixed methods.
 const PYTHON_TEST_DEF = /^[ \t]*(?:async[ \t]+)?def[ \t]+test\w*[ \t]*\(/gm;
+// A C# attribute line that marks a test: xUnit's [Fact] and [Theory], NUnit's
+// [Test], [TestCase] and [TestCaseSource], MSTest's [TestMethod] and
+// [DataTestMethod], with or without arguments, a namespace or the Attribute
+// suffix, alone or in a list ([Fact, Trait("a", "b")]). Each line counts once.
+// Look-alikes such as [TestFixture], [TestClass] and [SetUp] are not tests.
+const CSHARP_TEST_ATTRIBUTE = /^[ \t]*\[(?:[^\n]*?[,\[])?[ \t]*(?:\w+\.)*(?:Fact|Theory|Test|TestMethod|DataTestMethod|TestCase|TestCaseSource)(?:Attribute)?[ \t]*[(\],]/gm;
 export const SOURCE_HUNK_STRATEGIES = ['push', 'claude', 'escalate'];
 
 // Raised for anything the newer-wins rule must not guess at; the PR is then
@@ -147,12 +153,22 @@ const PYTHON_TEST_FILE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/;
 // older side added. Deno.test registrations are counted like test(...) calls.
 const DENO_TEST_FILE = /_test\.(?:ts|tsx|mts|js|mjs|jsx)$/;
 
+// .NET test projects sit in a directory named after the project, by convention
+// <Project>.Tests (or .Test, .UnitTests, .IntegrationTests), anywhere in the
+// tree, and the test gate runs `dotnet test` for a lone solution or project.
+// Resolved newer-wins, a conflict there dropped the test methods the older
+// side added. Only .cs files count; fixtures and the .csproj stay source files.
+const DOTNET_TEST_FILE = /(?:^|\/)[^/]+\.\w*Tests?\/.+\.cs$/;
+
+const isCSharp = (file) => /\.cs$/.test(file);
+
 export function isTestFile(file) {
   return TEST_FILE_PATTERNS.some(pattern => pattern.test(file))
     || TEST_FILE_SUFFIX.test(file)
     || GO_TEST_FILE.test(file)
     || PYTHON_TEST_FILE.test(file)
-    || DENO_TEST_FILE.test(file);
+    || DENO_TEST_FILE.test(file)
+    || DOTNET_TEST_FILE.test(file);
 }
 
 const blankOut = (text) => text.replace(/[^\n]/g, ' ');
@@ -262,11 +278,13 @@ const GO_TEST_FUNC = /^func[ \t]+(?:\([^)\n]*\)[ \t]*)?(?:Test|Benchmark|Fuzz|Ex
 // Number of test registrations in `text`, or null when it cannot be told.
 // `file` picks the language: a *_test.go file counts Go test functions, a
 // Python file (`file` ending in .py, wherever it sits) counts `def test...(`
-// functions and methods, and anything else counts JavaScript test(...)/it(...)
-// registrations.
+// functions and methods, a C# file counts test attribute lines ([Fact],
+// [Test], [TestMethod], ...), and anything else counts JavaScript
+// test(...)/it(...) registrations.
 export function countTests(text, file = '') {
   if (GO_TEST_FILE.test(file)) return (text.match(GO_TEST_FUNC) || []).length;
   if (/\.py$/.test(file)) return (text.match(PYTHON_TEST_DEF) || []).length;
+  if (isCSharp(file)) return (text.match(CSHARP_TEST_ATTRIBUTE) || []).length;
   const count = (text.match(TEST_CALL) || []).length;
   return count === 0 && ANY_TEST_CALL.test(stripCommentsAndStrings(text)) ? null : count;
 }
@@ -293,7 +311,11 @@ function blockKey(block) {
 // lines just before it. Decorators (`@pytest.mark.slow`, `@Test()`) stay in the
 // block of the definition they decorate: as blocks of their own, a decorator
 // both sides added identically was kept once, so one side's function lost it.
-function splitBlocks(lines) {
+// In C# (`csharp`), an attribute line (`[Fact]`) is a decorator the same way,
+// and a brace on its own line (Allman style, the .NET default) continues the
+// member above it: otherwise both sides' `[Fact]` (and identical `{ ... }`
+// bodies) were kept once, and one side's method silently stopped being a test.
+function splitBlocks(lines, { csharp = false } = {}) {
   const filled = lines.filter(line => !isBlank(line));
   const minIndent = Math.min(...filled.map(indentOf));
   const blocks = [];
@@ -306,8 +328,9 @@ function splitBlocks(lines) {
       blanks.push(line);
       continue;
     }
-    const topLevel = !inTemplate && indentOf(line) === minIndent && !/^[ \t]*[)\]}]/.test(line);
-    const decorator = topLevel && /^[ \t]*@/.test(line);
+    const topLevel = !inTemplate && indentOf(line) === minIndent
+      && !(csharp ? /^[ \t]*[)\]}{]/ : /^[ \t]*[)\]}]/).test(line);
+    const decorator = topLevel && (csharp ? /^[ \t]*[@[]/ : /^[ \t]*@/).test(line);
     if (blocks.length === 0 || (topLevel && !decorating)) {
       blocks.push([...blanks, line]);
       decorating = decorator;
@@ -330,12 +353,12 @@ function splitBlocks(lines) {
 // Merges two sides' additions to one slot: blocks both sides added identically
 // appear once (ours' copy), everything else is kept with ours before theirs
 // between shared blocks. Throws when the shared blocks cannot be lined up.
-function mergeSlot(ours, theirs) {
+function mergeSlot(ours, theirs, options) {
   if (sameLines(ours, theirs)) return [...ours];
   if (ours.length === 0 || theirs.length === 0) return [...ours, ...theirs];
 
-  const oursBlocks = splitBlocks(ours);
-  const theirsBlocks = splitBlocks(theirs);
+  const oursBlocks = splitBlocks(ours, options);
+  const theirsBlocks = splitBlocks(theirs, options);
   const tally = (blocks, key) => blocks.filter(block => block.key === key).length;
   const shared = oursBlocks.filter(block => block.key !== '' && tally(theirsBlocks, block.key) > 0).map(block => block.key);
   for (const key of shared) {
@@ -379,15 +402,17 @@ export function additionsBySlot(base, side) {
 // Union of a purely additive hunk: the base lines stay in place and each slot
 // gets ours' additions, then theirs' (blocks both added identically only once).
 // Returns null when either side modified a base line; throws ManualReviewError
-// when shared additions cannot be lined up.
-export function unionHunk({ base, ours, theirs }) {
+// when shared additions cannot be lined up. `file` picks language rules (C#
+// attributes and braces) for splitting additions into blocks.
+export function unionHunk({ base, ours, theirs }, { file = '' } = {}) {
   const oursSlots = additionsBySlot(base, ours);
   const theirsSlots = additionsBySlot(base, theirs);
   if (!oursSlots || !theirsSlots) return null;
 
+  const options = { csharp: isCSharp(file) };
   const lines = [];
   for (let i = 0; i <= base.length; i++) {
-    lines.push(...mergeSlot(oursSlots[i], theirsSlots[i]));
+    lines.push(...mergeSlot(oursSlots[i], theirsSlots[i], options));
     if (i < base.length) lines.push(base[i]);
   }
   return lines;
@@ -491,7 +516,7 @@ async function resolveFile(git, cwd, file, info, mergeBase, sourceHunks) {
     if (testFile) {
       let union;
       try {
-        union = unionHunk(segment);
+        union = unionHunk(segment, { file });
       } catch (error) {
         if (!(error instanceof ManualReviewError)) throw error;
         throw new ManualReviewError(`${file}: test hunk ${winners.length + 1}: ${error.message}`, { file });
