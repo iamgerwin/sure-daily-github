@@ -73,6 +73,17 @@ export class StateManager {
     return { repositories: {}, meta: { version: 2 } };
   }
 
+  // Re-reads the file. The default instance is loaded once, on import, but the
+  // scheduler keeps that import alive across ticks: without a reload, counts a
+  // manual `run` recorded between ticks were never seen (so the scheduler
+  // repeated commits and issues past the daily target) and the scheduler's next
+  // save overwrote them. Called at the start of each execution, under the run
+  // lock, so the file read is the one no other process is writing.
+  reload() {
+    this.state = this.load();
+    return this.state;
+  }
+
   // The next save replaces the file with the reset state, so the message says
   // whether the original survived: a file that cannot be read (permissions)
   // cannot be copied either, and keeping quiet about it would hide that every

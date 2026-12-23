@@ -517,3 +517,28 @@ test('getPeriodKeys keys the midnight hour as 00 even where hour12:false means h
   assert.equal(keys.hourly, '2026-12-13T00');
   assert.equal(keys.daily, '2026-12-13');
 });
+
+test('reload picks up counts another StateManager saved to the same file', () => {
+  const filePath = tmpStateFile();
+  const scheduler = new StateManager({ filePath });
+  assert.equal(scheduler.isCommitNeeded('me', 'demo', 1, 'UTC'), true);
+
+  // Another process records a commit after this one loaded the file
+  new StateManager({ filePath }).recordCommit('me', 'demo', 'UTC');
+  // Still the stale in-memory copy until reloaded
+  assert.equal(scheduler.isCommitNeeded('me', 'demo', 1, 'UTC'), true);
+
+  scheduler.reload();
+  assert.equal(scheduler.isCommitNeeded('me', 'demo', 1, 'UTC'), false);
+  assert.equal(scheduler.getRepoState('me', 'demo').totalCommits, 1);
+});
+
+test('reload of a removed state file starts from empty counts', () => {
+  const filePath = tmpStateFile();
+  const sm = new StateManager({ filePath });
+  sm.recordCommit('me', 'demo', 'UTC');
+  fs.rmSync(filePath);
+
+  sm.reload();
+  assert.equal(sm.isCommitNeeded('me', 'demo', 1, 'UTC'), true);
+});

@@ -6,6 +6,7 @@ import IssueHandler from '../github/issue-handler.js';
 import AdvancedIssueHandler from '../github/advanced-issue-handler.js';
 import { authFailureMessage } from '../github/client.js';
 import logger from '../utils/logger.js';
+import state from '../utils/state.js';
 import { acquireRunLock } from '../utils/run-lock.js';
 import { ledgerFilePath } from '../utils/ledger-file.js';
 import config from '../config/loader.js';
@@ -121,6 +122,10 @@ class Executor {
     }
 
     try {
+      // Pick up what another process (a manual `run` beside the scheduler)
+      // recorded since this process last read the state file. The advanced
+      // issue handler already reads its own file on every run.
+      state.reload();
       return await this.run(configOverride);
     } finally {
       lock.release();
