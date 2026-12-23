@@ -11,11 +11,20 @@ export const MAX_ISSUE_BODY_CHARS = 65536;
 const TITLE_ELLIPSIS = '...';
 const BODY_TRUNCATION_NOTE = '\n\n... (truncated to fit GitHub\'s issue size limit)';
 
-// The longest real grapheme clusters (ZWJ family emoji with skin tones) are
-// under 32 code units. A cluster spanning the cut that starts further back
-// than this is degenerate (a base letter with hundreds of combining marks),
-// and backing off to its start could drop the whole text; it is cut on a
-// code-point boundary instead.
+// How far back (in UTF-16 units) the cut may move to keep a grapheme cluster
+// whole. Every recommended emoji sequence fits well inside this (a family with
+// four skin tones is 19 units, a subdivision flag 14), and so do ordinary
+// letters with their combining marks. A cluster spanning the cut that starts
+// further back is cut on a code-point boundary instead, because backing off to
+// its start could drop most or all of the text (a base letter followed by
+// hundreds of combining marks is one cluster).
+//
+// Accepted trade-off: a legitimate cluster longer than this, such as a
+// non-standard ZWJ chain of many skin-toned people or an unusually long
+// conjunct, is also cut mid-cluster when it spans the cut. The kept text is
+// still valid Unicode (no lone surrogate), but the last visible character
+// before the suffix can render as a partial sequence. That is preferred over
+// losing up to this many characters of the title for every such cluster.
 const MAX_GRAPHEME_BACKOFF = 32;
 
 const defaultSegmenter = typeof Intl.Segmenter === 'function'

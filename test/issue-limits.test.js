@@ -76,6 +76,28 @@ test('fitIssueTitle still backs off over a realistic long emoji cluster', () => 
   assert.equal(title, `${'a'.repeat(250)}...`);
 });
 
+test('graphemeBoundary backs off at most MAX_GRAPHEME_BACKOFF units, even for a legitimate long cluster', () => {
+  // A ZWJ chain of eight skin-toned people is one 39-unit grapheme cluster
+  const chain = Array(8).fill('👨🏻').join('\u200d');
+  assert.equal(chain.length, 39);
+  const cut = 253;
+
+  // Cluster starts exactly 32 units before the cut: kept whole by backing off
+  const within = `${'a'.repeat(cut - 32)}${chain}${'b'.repeat(20)}`;
+  assert.equal(graphemeBoundary(within, cut), cut - 32);
+
+  // Cluster starts 33 units back: accepted trade-off, cut on a code-point
+  // boundary (here before a surrogate pair, so one unit short of the limit)
+  const beyond = `${'a'.repeat(cut - 33)}${chain}${'b'.repeat(20)}`;
+  assert.equal(graphemeBoundary(beyond, cut), cut - 1);
+  const title = fitIssueTitle(beyond);
+  assert.ok(title.length <= MAX_ISSUE_TITLE_CHARS);
+  assert.ok(title.startsWith(`${'a'.repeat(cut - 33)}👨🏻\u200d`));
+  assert.ok(title.endsWith('...'));
+  // The partial cluster is still well-formed: no lone surrogate
+  assert.ok(title.isWellFormed());
+});
+
 test('graphemeBoundary without Intl.Segmenter does not split a surrogate pair', () => {
   const text = `ab😀cd`; // the emoji occupies units 2 and 3
   // A cut between the two halves backs off to before the emoji
