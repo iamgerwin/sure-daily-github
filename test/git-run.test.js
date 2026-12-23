@@ -83,9 +83,13 @@ test('runGit rejects a command that outlives its timeout instead of resolving it
   await assert.rejects(
     runGit(['hash-object', '--stdin'], { cwd: home, baseEnv: cleanEnv(home), timeoutMs: 200 }),
     (error) => {
-      // The timeout is named on the rejection; the raw execFile error is its cause
+      // The contract callers rely on: the rejection names the timeout in its
+      // message and carries timedOut and signal. `killed` is not copied onto it;
+      // it stays on the raw execFile error, which is the cause
+      assert.match(error.message, /^git hash-object timed out after 200 ms$/);
       assert.equal(error.timedOut, true);
       assert.equal(error.signal, 'SIGTERM');
+      assert.equal(error.killed, undefined);
       assert.equal(error.cause.killed, true);
       return true;
     }
