@@ -144,6 +144,67 @@ test('isTestFile matches the _test files Deno finds by default', () => {
   }
 });
 
+test('isTestFile matches RSpec, Minitest and Test::Unit files at any depth', () => {
+  for (const file of ['spec/models/user_spec.rb', 'user_spec.rb', 'engines/billing/spec/invoice_spec.rb',
+    'lib/parser_test.rb', 'components/x/test/models/order_test.rb', 'lib/test_parser.rb']) {
+    assert.equal(isTestFile(file), true, file);
+  }
+  for (const file of ['app/models/user.rb', 'spec_helper.rb', 'lib/spec.rb', 'lib/test.rb', 'lib/a_spec.rb.orig',
+    'lib/a_specs.rb', 'lib/atest.rb', 'lib/a_spec.js', 'Rakefile']) {
+    assert.equal(isTestFile(file), false, file);
+  }
+});
+
+test('countTests counts Ruby test methods and examples in a .rb file', () => {
+  const text = [
+    'RSpec.describe User do',
+    '  context "when valid" do',
+    '    it "saves" do',
+    '      expect(user.save).to be(true)',
+    '    end',
+    "    it('has a name') { expect(user.name).to eq('a') }",
+    '    it { is_expected.to be_valid }',
+    '    it do',
+    '    end',
+    '    fit "focused" do; end',
+    '    xit "skipped" do; end',
+    "    specify 'aliased' do; end",
+    '    example "aliased too" do; end',
+    '    scenario "feature spec" do; end',
+    '    it_behaves_like "a model"',
+    '    let(:item) { build(:item) }',
+    '    # it "commented" do',
+    '  end',
+    'end',
+    'class ParserTest < Minitest::Test',
+    '  def test_parses',
+    '  end',
+    '  def helper; end',
+    '  test "rails style" do',
+    '  end',
+    'end',
+    ''
+  ].join('\n');
+  assert.equal(countTests(text, 'spec/models/user_spec.rb'), 11);
+  // A Ruby file in test/ is counted the same way
+  assert.equal(countTests('  it "a" do\n  end\n', 'test/a_test.rb'), 1);
+  assert.equal(countTests(text.replace('    xit "skipped" do; end\n', ''), 'user_spec.rb'), 10);
+});
+
+test('unionHunk keeps the end of each Ruby block both sides added', () => {
+  const ours = ['  it "ours" do\n', '    expect(1).to eq(1)\n', '  end\n'];
+  const theirs = ['  it "theirs" do\n', '    expect(2).to eq(2)\n', '  end\n'];
+  assert.deepEqual(unionHunk({ base: [], ours, theirs }), [...ours, ...theirs]);
+  // A bare end with a comment still closes its block
+  const commented = ['  it "c" do\n', '  end # it\n'];
+  assert.deepEqual(unionHunk({ base: [], ours: commented, theirs }), [...commented, ...theirs]);
+  // A line that only starts with end is not a closer
+  assert.deepEqual(
+    unionHunk({ base: [], ours: ['endpoint = 1\n', 'x()\n'], theirs: ['endpoint = 1\n', 'y()\n'] }),
+    ['endpoint = 1\n', 'x()\n', 'y()\n']
+  );
+});
+
 test('countTests counts Deno.test registrations, including .only and .ignore', () => {
   const text = [
     "import { assertEquals } from 'jsr:@std/assert';",
