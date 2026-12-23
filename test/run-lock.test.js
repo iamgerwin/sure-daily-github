@@ -671,6 +671,8 @@ test('lockFilePath keeps an absolute override as given', (t) => {
 });
 
 test('callers in different working directories share one lock for a relative override', (t) => {
+  // data/ is gitignored, so a fresh checkout may not have it yet
+  fs.mkdirSync(path.join(PROJECT_ROOT, 'data'), { recursive: true });
   const dir = fs.mkdtempSync(path.join(PROJECT_ROOT, 'data', '.sdg-lock-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   withLockEnv(t, path.relative(PROJECT_ROOT, path.join(dir, 'run.lock')));
