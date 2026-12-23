@@ -58,13 +58,22 @@ test('the gitAuthEnv header is the http.extraheader git reads for github.com onl
   const encoded = github.stdout.trim().replace(/^AUTHORIZATION: basic /, '');
   assert.equal(Buffer.from(encoded, 'base64').toString(), 'x-access-token:ghp_secret');
 
-  // Another host must not receive the token
-  const other = await runGit(
-    ['config', '--get-urlmatch', 'http.extraheader', 'https://example.com/owner/repo.git'],
-    { cwd: home, baseEnv: cleanEnv(home), env }
-  );
-  assert.equal(other.code, 1);
-  assert.equal(other.stdout, '');
+  // Another host, cleartext http to github.com, and a lookalike host or userinfo
+  // trick must not receive the token
+  for (const url of [
+    'https://example.com/owner/repo.git',
+    'http://github.com/owner/repo.git',
+    'https://github.com.example.com/owner/repo.git',
+    'https://evilgithub.com/owner/repo.git',
+    'https://github.com@example.com/owner/repo.git'
+  ]) {
+    const other = await runGit(
+      ['config', '--get-urlmatch', 'http.extraheader', url],
+      { cwd: home, baseEnv: cleanEnv(home), env }
+    );
+    assert.equal(other.code, 1, `${url} must not get the auth header`);
+    assert.equal(other.stdout, '', `${url} must not get the auth header`);
+  }
 });
 
 test('runGit rejects when git cannot be started in the given directory', async (t) => {
