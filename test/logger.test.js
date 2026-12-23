@@ -466,15 +466,19 @@ test('a huge LOG_RETENTION_DAYS still writes the line instead of throwing', () =
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-logger-'));
   try {
     seedLogs(dir, ['2000-01-01.log']);
+    // The logger names daily files by UTC date; reading the clock on both
+    // sides of the write keeps the check exact even across midnight UTC
+    const utcDayFile = date => `${date.toISOString().split('T')[0]}.log`;
+    const before = utcDayFile(new Date());
     captureConsole(() => {
       withRetention('999999999', () => new Logger({ logDir: dir, color: false }).error('still logged'));
     });
+    const after = utcDayFile(new Date());
     assert.ok(fs.existsSync(path.join(dir, '2000-01-01.log')), 'old file is kept');
-    // Read back whichever daily file write() chose instead of re-reading the
-    // clock, which could name the next day's file across midnight UTC
-    const written = fs.readdirSync(dir).filter(name => name !== '2000-01-01.log');
-    assert.equal(written.length, 1);
-    assert.match(written[0], /^\d{4}-\d{2}-\d{2}\.log$/);
+    const listing = fs.readdirSync(dir).sort();
+    const written = listing.filter(name => name !== '2000-01-01.log');
+    assert.equal(written.length, 1, `expected exactly one new daily file, got: ${JSON.stringify(listing)}`);
+    assert.ok([before, after].includes(written[0]), `expected ${before} or ${after}, got: ${JSON.stringify(listing)}`);
     assert.match(fs.readFileSync(path.join(dir, written[0]), 'utf8'), /still logged/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
