@@ -630,7 +630,7 @@ test('acquireRunLock leaves no moved-aside file after reclaiming a stale lock', 
   result.release();
 });
 
-const PROJECT_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function withLockEnv(t, value) {
   const previous = process.env.SDG_RUN_LOCK_FILE;
