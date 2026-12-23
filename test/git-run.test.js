@@ -75,7 +75,9 @@ test('runGit rejects when git cannot be started in the given directory', async (
   });
 });
 
-test('runGit rejects a command that outlives its timeout instead of resolving it', async (t) => {
+// The test-level timeout turns a regression in timeoutMs enforcement into a
+// quick failure instead of a hang: the child below never exits on its own
+test('runGit rejects a command that outlives its timeout instead of resolving it', { timeout: 10_000 }, async (t) => {
   const home = tmpDir(t);
   // hash-object --stdin waits for stdin, which execFile never closes
   await assert.rejects(
