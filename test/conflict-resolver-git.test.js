@@ -632,6 +632,53 @@ test('resolveConflicts runs the test-count guard on a Python test file', async (
   assert.match(result.reason, /resolution keeps \d+ tests, fewer than/);
 });
 
+function swiftTestFile(...names) {
+  const parts = ['import XCTest\n\nfinal class AppTests: XCTestCase {\n'];
+  for (const name of names) parts.push(`\n    func test${name}() {\n        XCTAssertTrue(true)\n    }\n`);
+  parts.push('}\n');
+  return parts.join('');
+}
+
+// SwiftPM tests under Tests/ were source files: newer-wins kept one side's methods
+test('resolveConflicts keeps Swift test methods added on both sides', async (t) => {
+  const file = 'Tests/AppTests/AppTests.swift';
+  const dir = await conflictedRepo(t, {
+    base: { [file]: swiftTestFile('Base') },
+    master: [[{ [file]: swiftTestFile('Base', 'Master') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ [file]: swiftTestFile('Base', 'Feature') }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), swiftTestFile('Base', 'Feature', 'Master'));
+});
+
+test('resolveConflicts runs the test-count guard on a Swift test file', async (t) => {
+  const file = 'Tests/AppTests/AppTests.swift';
+  const filler = Array.from({ length: 6 }, (_, i) => `// spacer ${i + 1}\n`).join('');
+  const body = (top, bottom) => [
+    'import Testing\n',
+    ...top.map(name => `@Test func ${name}() {}\n`),
+    filler,
+    '@Test func three() {}\n',
+    ...bottom.map(name => `@Test func ${name}() {}\n`)
+  ].join('');
+  // master deletes three() cleanly; both sides add a test at the top
+  const dir = await conflictedRepo(t, {
+    base: { [file]: body([], ['four']) },
+    master: [[{ [file]: body(['master'], []).replace('@Test func three() {}\n', '') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ [file]: body(['feature'], ['four']) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.equal(result.file, file);
+  assert.match(result.reason, /resolution keeps \d+ tests, fewer than/);
+});
+
 test('resolveConflicts resolves a file that already had a marker-like line outside the hunks', async (t) => {
   // A Markdown heading underlined with exactly seven "=" reads like a separator
   const readme = (overrides) => `License\n=======\n\n${numbered(overrides)}`;

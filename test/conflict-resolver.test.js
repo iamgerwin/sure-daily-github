@@ -437,6 +437,47 @@ test('countTests counts Python test functions and methods in a .py file', () => 
   assert.equal(countTests('def helper():\n    pass\n', 'test_app.py'), 0);
 });
 
+test('isTestFile matches Swift files under a SwiftPM Tests/ directory', () => {
+  for (const file of ['Tests/AppTests/AppTests.swift', 'Packages/Core/Tests/CoreTests/ParserTests.swift',
+    'Tests/AppTests/Support/Helpers.swift']) {
+    assert.equal(isTestFile(file), true, file);
+  }
+  for (const file of ['Sources/App/App.swift', 'Package.swift', 'Tests/AppTests/Resources/data.json',
+    'MyTests/AppTests.swift', 'Tests.swift', 'Sources/Tests.swift']) {
+    assert.equal(isTestFile(file), false, file);
+  }
+});
+
+test('countTests counts Swift Testing and XCTest tests in a .swift file', () => {
+  const text = [
+    'import Testing\n',
+    'import XCTest\n',
+    '@testable import App\n',
+    '\n',
+    '@Test func addition() {}\n',
+    '@Test("named") func subtraction() {}\n',
+    '@Test(arguments: [\n',
+    '  1, 2\n',
+    ']) func parameterized(value: Int) {}\n',
+    '@MainActor @Test func onMain() async {}\n',
+    '@Testing.Test func qualified() {}\n',
+    '@Test func testBoth() {}\n',
+    '\n',
+    'final class AppTests: XCTestCase {\n',
+    '    func testOne() {}\n',
+    '    override func setUp() {}\n',
+    '    @MainActor func testTwo() async throws {}\n',
+    '    public func testThree() {}\n',
+    '    func helper() { testOne() }\n',
+    '    // func testCommented() {}\n',
+    '}\n',
+    '@Suite struct Grouped {}\n',
+    '@Testable func notATest() {}\n'
+  ].join('');
+  assert.equal(countTests(text, 'Tests/AppTests/AppTests.swift'), 9);
+  assert.equal(countTests('func helper() {}\n', 'Tests/AppTests/Helpers.swift'), 0);
+});
+
 test('unionHunk keeps a decorator both sides added with each decorated function', () => {
   const union = unionHunk({
     base: [],
