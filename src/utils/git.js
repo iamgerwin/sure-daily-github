@@ -12,7 +12,9 @@ const SAFE_ENV = /^(PATH|HOME|TMPDIR|TZ|LANG|LC_\w+|CI)$/;
 // numbered GIT_CONFIG_COUNT / GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n pairs), which
 // would point `git init`, `config` and `checkout` at the caller's repository
 // instead of the temporary clone in cwd, or inject config the clone never set.
-// This covers every name in `git rev-parse --local-env-vars`.
+// This covers every name in `git rev-parse --local-env-vars`, and deliberately
+// also drops the rest (GIT_SSH_COMMAND, GIT_SSL_CAINFO, GIT_TRACE, ...): a caller
+// that needs one of those must pass it in `env`.
 function withoutGitVars(env) {
   return Object.fromEntries(Object.entries(env || {}).filter(([key]) => !key.startsWith('GIT_')));
 }

@@ -75,6 +75,18 @@ test('runGit works in cwd even when the environment points git at another reposi
   assert.notEqual((await runGit(['config', 'user.email'], { cwd: work, baseEnv })).code, 0);
 });
 
+test('runGit drops non-repository GIT_* variables from the base environment too', async () => {
+  const baseEnv = { ...process.env, GIT_TRACE: '1', GIT_SSH_COMMAND: 'false', GIT_SSL_CAINFO: '/nonexistent' };
+  const ambient = await runGit(['version'], { cwd: os.tmpdir(), baseEnv });
+  assert.equal(ambient.code, 0);
+  assert.equal(ambient.stderr, '', 'inherited GIT_TRACE must not reach git');
+
+  // The same variable passed in env is honored
+  const explicit = await runGit(['version'], { cwd: os.tmpdir(), baseEnv, env: { GIT_TRACE: '1' } });
+  assert.equal(explicit.code, 0);
+  assert.match(explicit.stderr, /trace/);
+});
+
 test('runGit still applies repository variables the caller passes explicitly', async (t) => {
   const root = tmpDir(t);
   const repo = path.join(root, 'repo');
