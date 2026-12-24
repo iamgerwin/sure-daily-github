@@ -50,6 +50,32 @@ test('describeFailures falls back to the first failed detail of a multi-issue re
   assert.deepEqual(lines, ['me/multi: Validation Failed', 'me/silent: unknown error']);
 });
 
+test('describeFailures folds a multi-line error onto its repository line', () => {
+  const html = '<!DOCTYPE html>\r\n<html>\n  <head><title>502 Bad Gateway</title></head>\n\n</html>\n';
+  const lines = describeFailures([
+    { owner: 'me', repo: 'gateway', success: false, error: html },
+    {
+      owner: 'me',
+      repo: 'multi',
+      success: false,
+      details: [{ success: true }, { success: false, error: 'Could not save state\n  disk full' }]
+    }
+  ]);
+  assert.deepEqual(lines, [
+    'me/gateway: <!DOCTYPE html> <html> <head><title>502 Bad Gateway</title></head> </html>',
+    'me/multi: Could not save state disk full'
+  ]);
+  assert.ok(lines.every(line => !/[\r\n]/.test(line)));
+});
+
+test('describeFailures reports an error of only whitespace as unknown', () => {
+  const lines = describeFailures([
+    { owner: 'me', repo: 'blank', success: false, error: ' \n\t' },
+    { owner: 'me', repo: 'spaced', success: false, error: '  Not Found  ' }
+  ]);
+  assert.deepEqual(lines, ['me/blank: unknown error', 'me/spaced: Not Found']);
+});
+
 test('summarizeResults counts dry-run previews apart from successful repositories', () => {
   const results = [
     // commit mode / single simple issue preview
