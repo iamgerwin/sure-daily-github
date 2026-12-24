@@ -825,6 +825,34 @@ test('validate accepts label lists and defaults repository labels', () => {
   assert.deepEqual(cfg.contentTemplates[0].labels, ['feature']);
 });
 
+test('validate trims whitespace around repository and template label names', () => {
+  // Quoted names keep their padding through YAML; validation accepts them by
+  // their trimmed text, so the names sent to GitHub must be trimmed as well
+  const parsed = yaml.load([
+    'repositories:',
+    '  - owner: me',
+    '    repo: demo',
+    '    labels: [" bug", "help wanted\\t"]',
+    'contentTemplates:',
+    '  - title: a',
+    '    labels: ["feature ", "  docs  "]',
+    '  - title: b'
+  ].join('\n'));
+  assert.deepEqual(parsed.repositories[0].labels, [' bug', 'help wanted\t']);
+  const cfg = config.validate(parsed);
+  assert.deepEqual(cfg.repositories[0].labels, ['bug', 'help wanted']);
+  assert.deepEqual(cfg.contentTemplates[0].labels, ['feature', 'docs']);
+  assert.equal(cfg.contentTemplates[1].labels, undefined);
+  assert.equal(cfg.contentTemplates[1].title, 'b');
+  // The parsed config is not modified in place
+  assert.deepEqual(parsed.contentTemplates[0].labels, ['feature ', '  docs  ']);
+});
+
+test('validate keeps an explicitly empty repository label list', () => {
+  const cfg = config.validate({ repositories: [{ ...baseRepo, labels: [] }] });
+  assert.deepEqual(cfg.repositories[0].labels, []);
+});
+
 test('validate accepts every GitHub token prefix, including GitHub App tokens', (t) => {
   t.after(() => { process.env.GITHUB_TOKEN = 'ghp_test'; });
   for (const token of ['ghp_x', 'github_pat_x', 'gho_x', 'ghs_x', 'ghu_x']) {
@@ -1225,5 +1253,5 @@ test('validate accepts label names at the GitHub length limit', () => {
   // Surrounding whitespace is not part of the name GitHub stores
   const padded = ` ${atLimit} `;
   const cfg = config.validate({ repositories: [{ ...baseRepo, labels: [atLimit, emoji, padded] }] });
-  assert.deepEqual(cfg.repositories[0].labels, [atLimit, emoji, padded]);
+  assert.deepEqual(cfg.repositories[0].labels, [atLimit, emoji, atLimit]);
 });
