@@ -30,7 +30,7 @@ export function resolveLockPath(value, defaultPath) {
   return path.resolve(PROJECT_ROOT, text);
 }
 
-function lockFilePath() {
+export function lockFilePath() {
   return resolveLockPath(process.env.SDG_RUN_LOCK_FILE, DEFAULT_LOCK_FILE);
 }
 
