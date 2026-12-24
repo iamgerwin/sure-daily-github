@@ -106,6 +106,10 @@ const PAUSED_ISSUES_QUERY = `
   }
 `;
 
+// Further paused-issue pages read at most (10,000 issues past the first 20);
+// past it the kill switch fails closed and the repository counts as paused
+export const MAX_PAUSED_ISSUE_PAGES = 100;
+
 const hasDashboardMarker = (issues) => (issues?.nodes || [])
   .some(issue => String(issue?.body || '').includes(MARKERS.dashboard));
 
@@ -325,7 +329,7 @@ export class PrMaintGitHub {
       const data = await this.octokit.graphql(SNAPSHOT_QUERY, { owner, repo, cursor });
       const repository = data.repository;
       if (first) {
-        paused = hasDashboardMarker(repository.pausedIssues) || await this.pausedPastFirstPage(owner, repo, repository.pausedIssues);
+        paused = await this.isDashboardPaused(owner, repo, repository.pausedIssues);
         first = false;
       }
       for (const node of repository.pullRequests.nodes) {
@@ -338,18 +342,22 @@ export class PrMaintGitHub {
     return { owner, repo, paused, prs: prs.sort((a, b) => a.number - b.number) };
   }
 
-  // With more than 20 open issues labeled automation-paused, the dashboard can
-  // sort past the snapshot's page; reading only that page would keep writing
-  // while the kill switch is on. Pages the rest until the dashboard is found.
-  async pausedPastFirstPage(owner, repo, firstPage) {
-    let pageInfo = firstPage?.pageInfo;
-    while (pageInfo?.hasNextPage && pageInfo.endCursor) {
-      const data = await this.octokit.graphql(PAUSED_ISSUES_QUERY, { owner, repo, cursor: pageInfo.endCursor });
-      const issues = data.repository?.issues;
-      if (hasDashboardMarker(issues)) return true;
-      pageInfo = issues?.pageInfo;
+  // The kill switch: an open automation-paused issue carrying the dashboard
+  // marker. Reads past the snapshot's first page of paused issues, since other
+  // issues labeled automation-paused can come first and hide the dashboard;
+  // reading only that page would keep writing while the kill switch is on.
+  async isDashboardPaused(owner, repo, firstPage) {
+    let page = firstPage;
+    for (let pages = 0; ; pages++) {
+      if (hasDashboardMarker(page)) return true;
+      if (!page?.pageInfo?.hasNextPage || !page.pageInfo.endCursor) return false;
+      if (pages >= MAX_PAUSED_ISSUE_PAGES) {
+        logger.warn('Too many open automation-paused issues to find the dashboard, treating the repository as paused', { owner, repo });
+        return true;
+      }
+      const data = await this.octokit.graphql(PAUSED_ISSUES_QUERY, { owner, repo, cursor: page.pageInfo.endCursor });
+      page = data.repository?.issues;
     }
-    return false;
   }
 
   // The head pin: re-read right before a write. Mergeability comes with it;
