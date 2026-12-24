@@ -244,6 +244,19 @@ function hasDotnetEntry(dir) {
   return candidates.length === 1 && DOTNET_RUNNABLE.test(candidates[0].name);
 }
 
+// Zig builds have no implicit test step: `zig build test` runs only what the
+// build script registers as `b.step("test", ...)`, and fails with "no step
+// named 'test'" otherwise, which would block every PR on a repo without one.
+// Only a root build.zig that declares that step counts; line comments are
+// ignored so a commented-out step does not. zig build fetches the packages in
+// build.zig.zon itself, so there is no install step.
+const ZIG_TEST_STEP = /\.step\(\s*"test"\s*,/;
+
+function hasZigTestStep(dir) {
+  const text = readRegularFile(path.join(dir, 'build.zig'));
+  return text !== null && ZIG_TEST_STEP.test(text.replace(/\/\/.*$/gm, ''));
+}
+
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
@@ -281,6 +294,10 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
   // dotnet test restores packages itself, so there is no install step either
   if (hasDotnetEntry(dir)) {
     return { install: null, test: 'dotnet test' };
+  }
+
+  if (hasZigTestStep(dir)) {
+    return { install: null, test: 'zig build test' };
   }
 
   return null;

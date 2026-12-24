@@ -7,7 +7,7 @@ import executor, { describeFailures, describeRunMode, getRunExitCode, randomizat
 import scheduler, { scheduleTimezone } from './core/scheduler.js';
 import ConflictFixer, { describeFixerResult, distinctRepoCount, parseScanTimeout, unmatchedGateEntries } from './core/conflict-fixer.js';
 import babysitter, { describeBabysitResult, getBabysitExitCode } from './core/babysitter.js';
-import prMaint, { getPrMaintExitCode } from './core/pr-maint.js';
+import prMaint, { describePrMaintResult, getPrMaintExitCode } from './core/pr-maint.js';
 import config, { PR_MAINT_MODES, defaultConfigPath, readGitHubToken } from './config/loader.js';
 import { getTemplateDateParts, formatNextIssueTime } from './utils/template-date.js';
 import logger from './utils/logger.js';
@@ -183,23 +183,8 @@ program
       const modeNote = result.mode !== result.configuredMode ? ` (configured ${result.configuredMode}, breaker tripped)` : '';
       console.log(`\n✅ pr-maint tick completed in ${result.mode} mode${modeNote}${result.dryRun ? ' (dry run)' : ''}\n`);
       for (const r of result.results) {
-        const name = `${r.owner}/${r.repo}`;
-        if (r.error) {
-          console.error(`❌ ${name}: ${r.error}`);
-          continue;
-        }
-        if (r.skipped || r.paused) {
-          console.log(`⏭️  ${name}: ${r.paused ? 'paused by the dashboard issue' : r.reason}`);
-          continue;
-        }
-        console.log(`📋 ${name} (dashboard ${r.dashboard})`);
-        if (r.notOpen) console.log(`   #${r.notOpen} is not an open pull request; no pull request was acted on`);
-        for (const p of r.prs) {
-          const state = p.skip ? `skipped (${p.skip})` : (p.lifecycle || 'none');
-          const notes = [p.priority, p.changed ? null : 'unchanged'].filter(Boolean).join(', ');
-          console.log(`   #${String(p.number).padEnd(5)} ${state}${notes ? ` [${notes}]` : ''}`);
-          if (!p.outcomes.length && p.pending.length) console.log(`      pending  ${p.pending.join('; ')}`);
-          p.outcomes.forEach(o => console.log(`      ${o.status.padEnd(8)} ${o.detail}${o.rule ? ` (${o.rule}: ${o.reason})` : ''}`));
+        for (const { error, text } of describePrMaintResult(r)) {
+          (error ? console.error : console.log)(text);
         }
       }
 
