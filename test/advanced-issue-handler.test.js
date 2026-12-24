@@ -328,6 +328,7 @@ test('names the corrupt-state backup in the error log when the copy is kept', as
 
 test('says the issue state could not be backed up instead of naming a backup that was never written', async (t) => {
   const { handler } = createHandler();
+  const dir = path.dirname(handler.stateFile);
   // A directory at the state path fails both the read (EISDIR) and the copy,
   // like an unreadable file does, without depending on the user's permissions
   fs.mkdirSync(handler.stateFile, { recursive: true });
@@ -340,8 +341,9 @@ test('says the issue state could not be backed up instead of naming a backup tha
   const [message, meta] = errors.mock.calls[0].arguments;
   assert.match(message, /could not be backed up and the next save replaces it/);
   assert.equal(meta.backup, undefined);
+  assert.equal(meta.file, handler.stateFile);
   assert.ok(meta.backupError);
-  assert.ok(!fs.readdirSync(path.dirname(handler.stateFile)).some(f => f.startsWith('issue-state.json.corrupt-')));
+  assert.ok(!fs.readdirSync(dir).some(f => f.startsWith('issue-state.json.corrupt-')));
 });
 
 test('reads a state file saved with a UTF-8 byte order mark instead of resetting it', async () => {

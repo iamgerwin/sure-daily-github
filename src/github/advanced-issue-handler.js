@@ -99,7 +99,8 @@ class AdvancedIssueHandler {
         } catch (copyError) {
           logger.error('Failed to load issue state, starting fresh; the original could not be backed up and the next save replaces it', {
             error: error.message,
-            backupError: copyError.message
+            backupError: copyError.message,
+            file: this.stateFile
           });
         }
       }
