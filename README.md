@@ -169,7 +169,8 @@ the result (never forced) only if the repository's own tests pass
 `mvn -B test` or `gradle test` for a Maven or Gradle build, through its
 committed `mvnw`/`gradlew` wrapper when present, else
 `deno task test` or `deno test` for a `deno.json` or `deno.jsonc`, else
-`dotnet test` for a lone root solution or .NET project, else `mix test`
+`dotnet test` for a lone root solution or .NET project, else
+`zig build test` for a `build.zig` with a `test` step, else `mix test`
 after `mix deps.get` for a `mix.exs`). Source
 hunks keep the newer change; `conflictFixer.sourceHunks` (`push` | `claude` |
 `escalate`) can send them to manual review instead. Test files
@@ -438,7 +439,7 @@ sure-daily-github/
 │       ├── state.js        # State management
 │       ├── run-lock.js     # Shared run lock
 │       ├── randomizer.js   # Range and selection randomization
-│       ├── test-detector.js     # Test command detection (npm / make / composer / go / cargo / swift / maven / gradle / deno / dotnet / mix)
+│       ├── test-detector.js     # Test command detection (npm / make / composer / go / cargo / swift / maven / gradle / deno / dotnet / zig / mix)
 │       └── *-ledger.js     # babysit and fix-conflicts ledgers
 ├── config/
 │   └── config.example.yaml

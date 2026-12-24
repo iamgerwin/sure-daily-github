@@ -210,8 +210,9 @@ interpreter gap completely requires running the engine in a container.
    `mvn -B test` / `gradle test` for a Maven or Gradle build, via its
    `mvnw` / `gradlew` wrapper when committed, or `deno task test` (when a
    `test` task is defined) or `deno test` for a `deno.json` or `deno.jsonc`, or
-   `dotnet test` for a lone root solution or .NET project, or `mix test`
-   after `mix deps.get` for a `mix.exs`). If no test
+   `dotnet test` for a lone root solution or .NET project, or
+   `zig build test` for a `build.zig` that declares a `test` step, or
+   `mix test` after `mix deps.get` for a `mix.exs`). If no test
    command can be found, nothing is pushed. Set `testCommand: "true"` to opt a
    repository out deliberately. Afterwards HEAD must still be the tested
    commit and tracked files unmodified.
