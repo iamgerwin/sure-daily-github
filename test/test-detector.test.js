@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { scrubEnv } from '../src/utils/git.js';
-import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure, MAKE_TEST_COMMAND } from '../src/utils/test-detector.js';
+import { detectTestCommand, parseJsonc, runTestCommand, killActiveTests, tailLines, describeStepFailure, MAKE_TEST_COMMAND } from '../src/utils/test-detector.js';
 
 function repoDir(t, files = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-detect-'));
@@ -433,9 +433,42 @@ test('detectTestCommand falls back to deno test when the Deno test task is unusa
     assert.deepEqual(detectTestCommand(dir), { install: null, test: 'deno test' }, JSON.stringify(tasks));
   }
 
-  // Comments make the config unreadable as JSON; it is still a Deno project
-  const commented = repoDir(t, { 'deno.json': '{\n  // run with -A\n  "tasks": { "test": "deno test -A" }\n}\n' });
-  assert.deepEqual(detectTestCommand(commented), { install: null, test: 'deno test' });
+  // A config that does not parse even as JSONC is still a Deno project
+  const broken = repoDir(t, { 'deno.json': '{\n  /* unterminated\n  "tasks": { "test": "deno test -A" }\n}\n' });
+  assert.deepEqual(detectTestCommand(broken), { install: null, test: 'deno test' });
+});
+
+test('detectTestCommand reads the Deno test task from a config with comments and trailing commas', (t) => {
+  // Deno accepts comments in deno.json as well as deno.jsonc
+  const lineComment = repoDir(t, { 'deno.json': '{\n  // run with -A\n  "tasks": { "test": "deno test -A" }\n}\n' });
+  assert.deepEqual(detectTestCommand(lineComment), { install: null, test: 'deno task test' });
+
+  const jsonc = repoDir(t, {
+    'deno.jsonc': [
+      '{',
+      '  /* tasks run with',
+      '     the permissions they need */',
+      '  "tasks": {',
+      '    "test": "deno test --allow-net", // network for fixtures',
+      '    "lint": "deno lint",',
+      '  },',
+      '}',
+      ''
+    ].join('\n')
+  });
+  assert.deepEqual(detectTestCommand(jsonc), { install: null, test: 'deno task test' });
+});
+
+test('parseJsonc drops comments and trailing commas only outside strings', () => {
+  assert.deepEqual(parseJsonc('{ "url": "https://x.test/a", "glob": "src/**/*.ts" }'), { url: 'https://x.test/a', glob: 'src/**/*.ts' });
+  assert.deepEqual(parseJsonc('{ "s": "a, }", "q": "say \\"// hi\\"" }'), { s: 'a, }', q: 'say "// hi"' });
+  assert.deepEqual(parseJsonc('[1, 2, /* last */ ]'), [1, 2]);
+  assert.deepEqual(parseJsonc('{ "a": 1, // note\n}'), { a: 1 });
+  assert.deepEqual(parseJsonc('{ "a": 1 /* x */, "b": 2 }'), { a: 1, b: 2 });
+  assert.equal(parseJsonc('{ "a": 1 } /* open'), null);
+  assert.equal(parseJsonc('{ "a": 1,, }'), null);
+  assert.equal(parseJsonc('{ "a": "open }'), null);
+  assert.equal(parseJsonc(''), null);
 });
 
 test('detectTestCommand prefers npm test, make test, Go, Cargo, Maven and Gradle over Deno', (t) => {
