@@ -105,6 +105,15 @@ test('decide: automation-paused PRs are skipped with no actions at all', () => {
   assert.deepEqual(row.actions, []);
 });
 
+test('decide: a PR whose review threads could not all be read is held with no actions', () => {
+  const ledger = emptyLedger();
+  ledger.prs['9'] = { fingerprint: 'old', mode: 'act', managedLabels: ['sdg:waiting'] };
+  const [row] = only([pr(9, { labels: ['sdg:waiting'], threadsIncomplete: true })], ledger);
+  assert.equal(row.skip, 'threads');
+  assert.equal(row.changed, false);
+  assert.deepEqual(row.actions, []);
+});
+
 test('decide: a PR with more labels than the snapshot read is skipped with no actions', () => {
   // A conflicting PR would otherwise get sdg:conflict, even if a label past
   // the ones read is automation-paused or another lifecycle label
