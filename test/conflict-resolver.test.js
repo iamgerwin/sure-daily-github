@@ -449,6 +449,41 @@ test('unionHunk keeps a decorator both sides added with each decorated function'
   ]);
 });
 
+// As blocks of their own, a #[test] both sides added was kept once and the
+// other side's function silently stopped being a test
+test('unionHunk keeps a Rust #[test] attribute both sides added with each function', () => {
+  const rust = (name) => ['#[test]\n', `fn ${name}() {\n`, '    assert!(true);\n', '}\n'];
+  assert.deepEqual(
+    unionHunk({ base: [], ours: rust('ours'), theirs: rust('theirs') }),
+    [...rust('ours'), ...rust('theirs')]
+  );
+  const asyncTest = (name) => ['#[tokio::test]\n', '#[ignore]\n', `async fn ${name}() {}\n`];
+  assert.deepEqual(
+    unionHunk({ base: [], ours: asyncTest('ours'), theirs: asyncTest('theirs') }),
+    [...asyncTest('ours'), ...asyncTest('theirs')]
+  );
+});
+
+test('unionHunk keeps an indented and a multi-line Rust attribute with each function', () => {
+  const inModule = (name) => ['    #[test]\n', `    fn ${name}() {\n`, '        assert!(true);\n', '    }\n'];
+  assert.deepEqual(
+    unionHunk({ base: [], ours: inModule('ours'), theirs: inModule('theirs') }),
+    [...inModule('ours'), ...inModule('theirs')]
+  );
+  const rust = (name) => ['#[cfg_attr(\n', '    feature = "slow",\n', '    ignore\n', ')]\n', `fn ${name}() {}\n`];
+  assert.deepEqual(
+    unionHunk({ base: [], ours: rust('ours'), theirs: rust('theirs') }),
+    [...rust('ours'), ...rust('theirs')]
+  );
+});
+
+test('unionHunk does not attach a Rust inner attribute to the next item', () => {
+  // #![...] applies to the enclosing module: both sides adding it keeps it once
+  const ours = ['#![allow(dead_code)]\n', 'fn ours() {}\n'];
+  const theirs = ['#![allow(dead_code)]\n', 'fn theirs() {}\n'];
+  assert.deepEqual(unionHunk({ base: [], ours, theirs }), ['#![allow(dead_code)]\n', 'fn ours() {}\n', 'fn theirs() {}\n']);
+});
+
 test('unionHunk keeps a multi-line decorator with its function', () => {
   const decorated = (name) => [
     '@pytest.mark.parametrize(\n', '    "x", [1, 2]\n', ')\n', `def test_${name}(x):\n`, '    pass\n'
