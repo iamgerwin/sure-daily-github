@@ -98,7 +98,8 @@ test('locateBlock tolerates a missing newline at end of file', () => {
 
 test('isTestFile matches test directories and .test/.spec files', () => {
   for (const file of ['test/a.js', 'test/unit/b.txt', 'tests/a.js', 'tests/unit/test_b.py', '__tests__/c.js',
-    'src/x.test.js', 'lib/deep/y.spec.js', 'z.test.js']) {
+    'src/x.test.js', 'lib/deep/y.spec.js', 'z.test.js',
+    'a.test.ts', 'src/b.spec.tsx', 'c.test.mjs', 'd.spec.cjs', 'e.test.jsx', 'f.test.mts', 'g.spec.cts']) {
     assert.equal(isTestFile(file), true, file);
   }
   // Jest's default testMatch finds __tests__ directories anywhere in the tree
@@ -106,7 +107,8 @@ test('isTestFile matches test directories and .test/.spec files', () => {
     assert.equal(isTestFile(file), true, file);
   }
   for (const file of ['src/test.js', 'src/test/a.js', 'src/tests/a.js', 'tests.js', 'testsuite/a.js', 'src/a.js',
-    'testing/a.js', 'src/__tests__.js', 'src/my__tests__/a.js', 'src/__tests__']) {
+    'testing/a.js', 'src/__tests__.js', 'src/my__tests__/a.js', 'src/__tests__',
+    'a.test.json', 'a.test.tsv', 'a.test.d', 'a.ts', 'src/test.ts', 'a.test.js.map']) {
     assert.equal(isTestFile(file), false, file);
   }
 });
