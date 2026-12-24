@@ -105,6 +105,15 @@ function validateLabels(labels, label, errors) {
   }
 }
 
+// Validation accepts a label whose trimmed text is non-empty and measures its
+// length trimmed, and uniqueLabels compares names trimmed, so the names sent
+// to GitHub are trimmed too (as babysit.label is): a quoted " bug" would
+// otherwise reach the issue request and the dry-run preview with its padding,
+// naming a label that is not the repository's "bug"
+function trimLabels(labels) {
+  return Array.isArray(labels) ? labels.map(name => name.trim()) : labels;
+}
+
 const isMissing = (value) => value === undefined || value === null || value === '';
 
 // An unquoted all-digit owner or repo (`repo: 2024`) reads from YAML as a
@@ -709,7 +718,7 @@ class ConfigLoader {
             ? 'daily-updates'
             : repoPathText(repo.path) || 'daily-updates',
           commitMessage: repo.commitMessage || 'docs: daily update ${date}',
-          labels: repo.labels || ['automated'],
+          labels: trimLabels(repo.labels) || ['automated'],
           weight: repo.weight || 1,
           // Consumed by AdvancedIssueHandler to space issues out across the day
           intervalMinutes: repo.intervalMinutes || null,
@@ -742,7 +751,9 @@ class ConfigLoader {
       },
       contentTemplate: config.contentTemplate || DEFAULT_CONTENT_TEMPLATE,
       // Randomly picked per issue by AdvancedIssueHandler
-      contentTemplates: config.contentTemplates || []
+      contentTemplates: (config.contentTemplates || []).map(template => (
+        Array.isArray(template?.labels) ? { ...template, labels: trimLabels(template.labels) } : template
+      ))
     };
   }
 
