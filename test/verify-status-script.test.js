@@ -23,6 +23,7 @@ function run(appDir, env = {}, { cwd } = {}) {
   delete baseEnv.SDG_ISSUE_STATE_FILE;
   delete baseEnv.SDG_STATE_FILE;
   delete baseEnv.SDG_HEARTBEAT_FILE;
+  delete baseEnv.HEARTBEAT_MAX_AGE_MINUTES;
   return execFileSync('bash', [path.join(appDir, 'scripts/verify-status.sh')], {
     encoding: 'utf8',
     cwd,
@@ -165,6 +166,96 @@ test('verify-status shows the last scheduler tick and the heartbeat age', (t) =>
 
   assert.match(output, /Last tick: 2026-11-04T01:30:00\.000Z \(4[56] minutes ago\)/);
   assert.doesNotMatch(output, /No scheduler heartbeat/);
+});
+
+// The heartbeat age only matters against the limit health-check.sh restarts on
+function writeHeartbeatAged(appDir, minutes) {
+  const mtime = Math.floor(Date.now() / 1000) - minutes * 60;
+  touch(path.join(appDir, 'data/scheduler-heartbeat.json'),
+    JSON.stringify({ lastTickAt: '2026-11-04T01:30:00.000Z', pid: 4242 }), mtime);
+}
+
+test('verify-status says nothing about the hang check when its limit is not found', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  writeHeartbeatAged(appDir, 200);
+
+  const output = run(appDir);
+
+  assert.doesNotMatch(output, /Hang check|HEARTBEAT_MAX_AGE_MINUTES|restarts the service/);
+});
+
+test('verify-status shows the hang check limit and a heartbeat still within it', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  writeHeartbeatAged(appDir, 45);
+
+  const output = run(appDir, { HEARTBEAT_MAX_AGE_MINUTES: ' 090 ' });
+
+  assert.match(output, /Hang check: restart after 90 minutes without a tick/);
+  assert.doesNotMatch(output, /older than the limit/);
+});
+
+test('verify-status warns that the next health check restarts a service past the hang limit', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  writeHeartbeatAged(appDir, 120);
+  // Read from the app .env when the environment does not set it, as health-check.sh does
+  fs.writeFileSync(path.join(appDir, '.env'), 'HEARTBEAT_MAX_AGE_MINUTES=90\n');
+
+  const output = run(appDir);
+
+  assert.match(output, /Hang check: restart after 90 minutes without a tick/);
+  assert.match(output, /Heartbeat is older than the limit; the next health check restarts the service/);
+});
+
+test('verify-status reports a heartbeat not refreshed since the last hang restart', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  writeHeartbeatAged(appDir, 120);
+  // health-check.sh restarted the service an hour ago; no tick has followed
+  touch(path.join(appDir, 'logs/health-check-hang-restart'), '', Math.floor(Date.now() / 1000) - 60 * 60);
+
+  const output = run(appDir, { HEARTBEAT_MAX_AGE_MINUTES: '90' });
+
+  assert.match(output, /Heartbeat not refreshed since the hang restart at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}; the health check will not restart again/);
+  assert.doesNotMatch(output, /the next health check restarts the service/);
+});
+
+test('verify-status flags a HEARTBEAT_MAX_AGE_MINUTES the health check ignores', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  writeHeartbeatAged(appDir, 120);
+
+  const output = run(appDir, { HEARTBEAT_MAX_AGE_MINUTES: '90m' });
+
+  assert.match(output, /HEARTBEAT_MAX_AGE_MINUTES is not whole minutes; the health check ignores it/);
+  assert.doesNotMatch(output, /Hang check: restart|restarts the service/);
+});
+
+test('verify-status treats a zero or blank hang limit as off and caps a huge one', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  writeHeartbeatAged(appDir, 120);
+
+  for (const value of ['0', '000', '   ']) {
+    assert.doesNotMatch(run(appDir, { HEARTBEAT_MAX_AGE_MINUTES: value }), /Hang check|HEARTBEAT_MAX_AGE_MINUTES/);
+  }
+  // Past 64-bit arithmetic: capped like health-check.sh instead of wrapping to 1
+  const output = run(appDir, { HEARTBEAT_MAX_AGE_MINUTES: '18446744073709551617' });
+  assert.match(output, /Hang check: restart after 999999999 minutes without a tick/);
+  assert.doesNotMatch(output, /older than the limit/);
+});
+
+test('verify-status shows the hang limit even when no heartbeat exists yet', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+
+  const output = run(appDir, { HEARTBEAT_MAX_AGE_MINUTES: '90' });
+
+  assert.match(output, /No scheduler heartbeat at/);
+  assert.match(output, /Hang check: restart after 90 minutes without a tick/);
+  assert.doesNotMatch(output, /older than the limit/);
 });
 
 test('verify-status honors SDG_HEARTBEAT_FILE', (t) => {
