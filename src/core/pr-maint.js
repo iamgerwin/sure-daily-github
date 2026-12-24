@@ -204,8 +204,16 @@ export function renderSticky(pr, row, { mode, owner = null }) {
   if (escalation) {
     const clear = clearConditionText(escalation.reason).replace(/\s+/g, '-');
     lines.push('', `<!-- sdg:escalation reason=${escalation.reason} clear=${clear} n=${escalation.history?.length || 1} -->`);
-    // The one mention the automation ever writes: the first escalation only
-    if (owner && (escalation.history?.length || 1) === 1) lines.push('', `@${owner} this pull request needs a human.`);
+    // The one mention the automation ever writes: the first escalation only.
+    // A login the text policy refuses on its own (`claude-dev`) would fail the
+    // whole sticky as an impossible write, tripping the breaker on every tick
+    // and never delivering the escalation, so the line goes without the mention.
+    if (owner && (escalation.history?.length || 1) === 1) {
+      const mention = `@${owner}`;
+      lines.push('', unsafeTextReason(mention)
+        ? 'This pull request needs a human.'
+        : `${mention} this pull request needs a human.`);
+    }
   }
   return lines.join('\n');
 }

@@ -179,6 +179,21 @@ test('decide: a pending escalation adds needs-human and mentions the owner once 
   assert.match(body, /@iamgerwin this pull request needs a human/);
 });
 
+test('decide: an owner login the text policy refuses is left out of the escalation sticky instead of failing it', () => {
+  for (const owner of ['claude-dev', 'Anthropic-bot', 'sk-ant-ops']) {
+    const ledger = emptyLedger();
+    ledger.prs['11'] = { fingerprint: fingerprint(pr(11)), mode: 'act' };
+    recordEscalation(ledger.escalations, 11, { reason: 'policy-denial', headSha: sha('a'), now: NOW });
+    const [row] = only([pr(11, { labels: ['sdg:waiting'] })], ledger, { owner });
+    const sticky = row.actions.find(a => a.type === 'comment.upsert');
+    assert.ok(sticky, owner);
+    assert.doesNotMatch(sticky.payload.body, /@/, owner);
+    assert.match(sticky.payload.body, /^This pull request needs a human\.$/m, owner);
+    const verdict = check(sticky, pr(11, { labels: ['sdg:waiting'] }), { mode: 'act', owner, authors: [OWNER], caps: {} });
+    assert.equal(verdict.rule === 'text-safety', false, `${owner}: ${verdict.reason}`);
+  }
+});
+
 test('decide: an escalation already decided (e.g. only logged in shadow mode) is not planned again every tick', () => {
   const ledger = emptyLedger();
   const escalation = recordEscalation(ledger.escalations, 11, { reason: 'policy-denial', headSha: sha('a'), now: NOW });
