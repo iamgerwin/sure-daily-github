@@ -161,7 +161,9 @@ and the `needs-human` rule enforces them again on the live PR (mergeability, and
 write; any other reason waits for a human. A pending escalation whose `needs-human` is already on GitHub is acknowledged
 in the ledger before anything else is decided, so a crash after the label write can't override a later human clear. The
 third escalation in 7 days sticks as `flapping`. `policy-denial`, `gate-weakening` and `flapping` are cleared by humans only. The first
-escalation mentions the owner once in the sticky comment. That's the only `@`-mention the automation ever writes.
+escalation mentions the owner once in the sticky comment. That's the only `@`-mention the automation ever writes. A
+login the `text-safety` rule refuses (such as `claude-dev`) is left out, and the line reads "This pull request needs a
+human." instead, so the sticky is still written.
 
 ### Policy engine
 
