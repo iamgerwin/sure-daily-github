@@ -449,6 +449,67 @@ test('unionHunk keeps a decorator both sides added with each decorated function'
   ]);
 });
 
+test('isTestFile matches .cs files in .NET test projects at any depth', () => {
+  for (const file of ['MyApp.Tests/CalculatorTests.cs', 'src/MyApp.UnitTests/Math/AddTests.cs',
+    'Company.Product.IntegrationTests/ApiTests.cs', 'MyApp.Test/A.cs']) {
+    assert.equal(isTestFile(file), true, file);
+  }
+  for (const file of ['MyApp/Calculator.cs', 'MyApp.Tests/MyApp.Tests.csproj', 'MyApp.Tests/fixture.json',
+    'MyApp.Tests.cs', 'src/Contests/A.cs', 'MyApp.Testing/A.cs', 'Tests.cs', 'MyApp.Tests/A.cs.orig']) {
+    assert.equal(isTestFile(file), false, file);
+  }
+});
+
+test('countTests counts xUnit, NUnit and MSTest test attributes in a C# file', () => {
+  const text = [
+    'namespace MyApp.Tests;\n',
+    '[TestFixture]\n',
+    '[TestClass]\n',
+    'public class CalculatorTests\n',
+    '{\n',
+    '    [Fact]\n',
+    '    public void Adds() { }\n',
+    '    [Fact(Skip = "flaky")]\n',
+    '    [Theory]\n',
+    '    [InlineData(1)]\n',
+    '    [Test, Category("slow")]\n',
+    '    [Trait("a", "b"), Fact]\n',
+    '    [Xunit.FactAttribute]\n',
+    '    [TestCase(1, 2)]\n',
+    '    [TestCaseSource(nameof(Cases))]\n',
+    '    [TestMethod]\n',
+    '    [DataTestMethod]\n',
+    '    [DataRow(1)]\n',
+    '    [SetUp]\n',
+    '    [Testable]\n',
+    '    // [Fact]\n',
+    '    var list = new[] { Test(1) };\n',
+    '}\n'
+  ].join('');
+  assert.equal(countTests(text, 'MyApp.Tests/CalculatorTests.cs'), 10);
+  // A C# file under tests/ is counted the same way, not as JavaScript
+  assert.equal(countTests(text, 'tests/CalculatorTests.cs'), 10);
+  assert.equal(countTests('public class Helper { }\n', 'MyApp.Tests/Helper.cs'), 0);
+});
+
+test('unionHunk keeps a C# test attribute both sides added with each method', () => {
+  const method = (name) => [
+    '\n', '    [Fact]\n', `    public void ${name}()\n`, '    {\n', '        Assert.True(true);\n', '    }\n'
+  ];
+  assert.deepEqual(
+    unionHunk({ base: [], ours: method('Ours'), theirs: method('Theirs') }, { file: 'App.Tests/AppTests.cs' }),
+    [...method('Ours'), ...method('Theirs')]
+  );
+  // Several attribute lines stay with the method they decorate
+  const theory = (name) => [
+    '    [Theory]\n', '    [InlineData(1)]\n', `    public void ${name}(int x)\n`, '    {\n', '    }\n'
+  ];
+  assert.deepEqual(
+    unionHunk({ base: [], ours: theory('Ours'), theirs: theory('Theirs') }, { file: 'App.Tests/AppTests.cs' }),
+    [...theory('Ours'), ...theory('Theirs')]
+  );
+});
+
 test('unionHunk keeps a multi-line decorator with its function', () => {
   const decorated = (name) => [
     '@pytest.mark.parametrize(\n', '    "x", [1, 2]\n', ')\n', `def test_${name}(x):\n`, '    pass\n'

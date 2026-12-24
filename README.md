@@ -180,7 +180,9 @@ and so are Go `*_test.go` files, whose guard counts `Test`, `Benchmark`,
 `Fuzz` and `Example` functions, and so are Python `test_*.py` and `*_test.py`
 files, whose guard counts `def test...(` functions, and so are Deno
 `*_test.ts` (and `.tsx`, `.mts`, `.js`, `.mjs`, `.jsx`) files, whose guard
-counts `Deno.test(...)` calls.
+counts `Deno.test(...)` calls, and so are `.cs` files in a .NET test project
+directory (`*.Tests/`, `*.UnitTests/`, ...), whose guard counts `[Fact]`,
+`[Theory]`, `[Test]`, `[TestCase]` and `[TestMethod]` attribute lines.
 Nothing runs until a repository is
 allowed in the `conflictFixer:` block (default: empty allowlist). Runs are
 idempotent via the run lock and a per-PR head-SHA ledger. See
