@@ -31,10 +31,30 @@ const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD']);
 // answers, so any other form keeps the default. This also keeps fractional
 // delays away from AbortSignal.timeout, which throws a RangeError for them and
 // would fail every GitHub request.
+// A set value that is ignored or capped is warned about once per distinct
+// value, as GITHUB_REQUEST_RETRIES is: a unit typo such as "30s" otherwise
+// keeps the 30-second default with no hint the setting was never applied.
+let reportedTimeoutValue = null;
+function reportTimeoutValue(raw, message) {
+  if (raw === reportedTimeoutValue) return;
+  reportedTimeoutValue = raw;
+  logger.warn(message, { value: raw });
+}
+
 export function getRequestTimeoutMs() {
-  const text = String(process.env.GITHUB_REQUEST_TIMEOUT_MS ?? '').trim();
+  const raw = process.env.GITHUB_REQUEST_TIMEOUT_MS;
+  const text = String(raw ?? '').trim();
+  if (text === '') return DEFAULT_REQUEST_TIMEOUT_MS;
   const value = Number(text);
-  return /^\d+$/.test(text) && value > 0 ? clampTimerMs(value) : DEFAULT_REQUEST_TIMEOUT_MS;
+  if (!/^\d+$/.test(text) || !(value > 0)) {
+    reportTimeoutValue(raw, `Ignoring GITHUB_REQUEST_TIMEOUT_MS (expected whole milliseconds above zero); using ${DEFAULT_REQUEST_TIMEOUT_MS}`);
+    return DEFAULT_REQUEST_TIMEOUT_MS;
+  }
+  const capped = clampTimerMs(value);
+  if (capped !== value) {
+    reportTimeoutValue(raw, `Capping GITHUB_REQUEST_TIMEOUT_MS at ${capped}`);
+  }
+  return capped;
 }
 
 // Plain whole digits only, ignoring surrounding whitespace (a systemd

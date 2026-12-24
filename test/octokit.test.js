@@ -803,6 +803,47 @@ test('getRequestTimeoutMs keeps the default unless GITHUB_REQUEST_TIMEOUT_MS is 
   }
 });
 
+test('getRequestTimeoutMs warns once per ignored or capped value', (t) => {
+  // Values no other test uses: the last reported value is module state
+  const warnings = captureWarnings(t);
+  try {
+    process.env.GITHUB_REQUEST_TIMEOUT_MS = '45s';
+    assert.equal(getRequestTimeoutMs(), DEFAULT_REQUEST_TIMEOUT_MS);
+    assert.equal(getRequestTimeoutMs(), DEFAULT_REQUEST_TIMEOUT_MS);
+    assert.equal(warnings.length, 1, 'the same value is reported once');
+    assert.match(warnings[0].message, /Ignoring GITHUB_REQUEST_TIMEOUT_MS/);
+    assert.equal(warnings[0].meta.value, '45s');
+
+    process.env.GITHUB_REQUEST_TIMEOUT_MS = '000';
+    assert.equal(getRequestTimeoutMs(), DEFAULT_REQUEST_TIMEOUT_MS);
+    assert.equal(warnings.length, 2, 'zero is not a usable deadline');
+    assert.match(warnings[1].message, /Ignoring GITHUB_REQUEST_TIMEOUT_MS/);
+
+    process.env.GITHUB_REQUEST_TIMEOUT_MS = '8888888888';
+    assert.equal(getRequestTimeoutMs(), MAX_TIMER_MS);
+    assert.equal(warnings.length, 3);
+    assert.match(warnings[2].message, /Capping GITHUB_REQUEST_TIMEOUT_MS/);
+    assert.equal(warnings[2].meta.value, '8888888888');
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+  }
+});
+
+test('getRequestTimeoutMs does not warn for unset, blank or valid values', (t) => {
+  const warnings = captureWarnings(t);
+  try {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+    getRequestTimeoutMs();
+    for (const value of ['', '  ', '1', ' 45000 ', String(MAX_TIMER_MS)]) {
+      process.env.GITHUB_REQUEST_TIMEOUT_MS = value;
+      getRequestTimeoutMs();
+    }
+    assert.deepEqual(warnings, []);
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+  }
+});
+
 test('getRequestTimeoutMs never returns a fractional delay for a fractional GITHUB_REQUEST_TIMEOUT_MS', () => {
   process.env.GITHUB_REQUEST_TIMEOUT_MS = '1500.7';
   try {
