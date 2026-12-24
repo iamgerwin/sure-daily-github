@@ -21,7 +21,11 @@ MemoryAccounting=yes
 
 # Timeout
 TimeoutStartSec=30
-TimeoutStopSec=10
+# On stop the scheduler waits for an in-flight execution so an issue or commit
+# it just created is recorded; one GitHub request alone may take about 3.5
+# minutes with the default timeout and retries, and SIGKILL at the deadline
+# would repeat that issue or commit on the next run
+TimeoutStopSec=300
 
 [Install]
 WantedBy=multi-user.target

@@ -5,6 +5,7 @@ import randomizer from '../utils/randomizer.js';
 import stateManager, { stripBom } from '../utils/state.js';
 import { getTemplateDateParts } from '../utils/template-date.js';
 import { DEFAULT_CONTENT_TEMPLATE } from '../config/loader.js';
+import { syncFile, syncParentDir } from '../utils/durable-file.js';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -140,7 +141,11 @@ class AdvancedIssueHandler {
       await fs.mkdir(path.dirname(this.stateFile), { recursive: true });
       // Write-then-rename so a crash mid-write cannot leave truncated JSON behind
       await fs.writeFile(tmpFile, JSON.stringify(state, null, 2));
+      // Flushed before and after the rename, so a power loss cannot leave an
+      // empty file that resets today's issue counts (see durable-file.js)
+      await syncFile(tmpFile);
       await fs.rename(tmpFile, this.stateFile);
+      await syncParentDir(this.stateFile);
     } catch (error) {
       await fs.rm(tmpFile, { force: true }).catch(() => {});
       logger.error('Failed to save state', { error: error.message });

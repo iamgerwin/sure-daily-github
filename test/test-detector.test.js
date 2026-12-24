@@ -514,6 +514,73 @@ test('detectTestCommand prefers testCommand, npm test, make test, Go and Cargo o
   assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
 });
 
+const ZIG_BUILD = [
+  'const std = @import("std");',
+  'pub fn build(b: *std.Build) void {',
+  '    const tests = b.addTest(.{ .root_source_file = b.path("src/main.zig") });',
+  '    const test_step = b.step("test", "Run unit tests");',
+  '    test_step.dependOn(&b.addRunArtifact(tests).step);',
+  '}',
+  ''
+].join('\n');
+
+test('detectTestCommand runs zig build test for a build.zig with a test step', (t) => {
+  const zig = repoDir(t, { 'build.zig': ZIG_BUILD });
+  assert.deepEqual(detectTestCommand(zig), { install: null, test: 'zig build test' });
+
+  // The step name may be on its own line, as zig fmt wraps long calls
+  const wrapped = repoDir(t, { 'build.zig': 'const s = b.step(\n    "test",\n    "Run tests",\n);\n' });
+  assert.deepEqual(detectTestCommand(wrapped), { install: null, test: 'zig build test' });
+
+  // zig build fetches build.zig.zon packages itself, even with installDeps on
+  const withPkg = repoDir(t, { 'build.zig': ZIG_BUILD, 'package.json': JSON.stringify({ dependencies: { x: '1' } }) });
+  assert.deepEqual(detectTestCommand(withPkg, {}, { installDeps: true }), { install: null, test: 'zig build test' });
+
+  // A configured testCommand still wins
+  assert.deepEqual(
+    detectTestCommand(zig, { testCommand: 'zig build test -Doptimize=ReleaseSafe' }),
+    { install: null, test: 'zig build test -Doptimize=ReleaseSafe' }
+  );
+});
+
+test('detectTestCommand skips a build.zig without a test step', (t) => {
+  // zig build test fails with "no step named 'test'" for these
+  const noStep = 'pub fn build(b: *std.Build) void {\n    _ = b.step("run", "Run the app");\n}\n';
+  assert.equal(detectTestCommand(repoDir(t, { 'build.zig': noStep })), null);
+  assert.equal(detectTestCommand(repoDir(t, { 'build.zig': '' })), null);
+
+  // A commented-out step is not registered
+  const commented = 'pub fn build(b: *std.Build) void {\n    // const t = b.step("test", "Run tests");\n}\n';
+  assert.equal(detectTestCommand(repoDir(t, { 'build.zig': commented })), null);
+
+  // Another step's description mentioning "test" is not a test step
+  const described = '_ = b.step("check", "Compile the test binaries");\n';
+  assert.equal(detectTestCommand(repoDir(t, { 'build.zig': described })), null);
+
+  // Only a regular file at the root counts
+  const dirNamed = repoDir(t);
+  fs.mkdirSync(path.join(dirNamed, 'build.zig'));
+  assert.equal(detectTestCommand(dirNamed), null);
+  const nested = repoDir(t);
+  fs.mkdirSync(path.join(nested, 'lib'));
+  fs.writeFileSync(path.join(nested, 'lib', 'build.zig'), ZIG_BUILD);
+  assert.equal(detectTestCommand(nested), null);
+});
+
+test('detectTestCommand prefers npm test, make test, Go and dotnet over zig', (t) => {
+  const npm = repoDir(t, { 'build.zig': ZIG_BUILD, 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = repoDir(t, { 'build.zig': ZIG_BUILD, Makefile: 'test:\n\tzig build test --summary all\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
+
+  const go = repoDir(t, { 'build.zig': ZIG_BUILD, 'go.mod': 'module x\n' });
+  assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
+
+  const dotnet = repoDir(t, { 'build.zig': ZIG_BUILD, 'App.csproj': '' });
+  assert.deepEqual(detectTestCommand(dotnet), { install: null, test: 'dotnet test' });
+});
+
 const TOX = { install: null, test: TOX_TEST_COMMAND };
 
 test('detectTestCommand runs tox for a tox.ini or tox.toml at the root', (t) => {
@@ -545,7 +612,7 @@ test('detectTestCommand skips tox config that is not a regular file at the root'
   assert.equal(detectTestCommand(repoDir(t, { 'pyproject.toml': '[project]\nname = "x"\n' })), null);
 });
 
-test('detectTestCommand prefers testCommand, npm test, make test, Go and dotnet over tox', (t) => {
+test('detectTestCommand prefers testCommand, npm test, make test, Go, dotnet and zig over tox', (t) => {
   const configured = repoDir(t, { 'tox.ini': '[tox]\n' });
   assert.deepEqual(detectTestCommand(configured, { testCommand: 'tox -e py312' }), { install: null, test: 'tox -e py312' });
 
@@ -560,8 +627,10 @@ test('detectTestCommand prefers testCommand, npm test, make test, Go and dotnet 
 
   const dotnet = repoDir(t, { 'tox.ini': '[tox]\n', 'App.csproj': '' });
   assert.deepEqual(detectTestCommand(dotnet), { install: null, test: 'dotnet test' });
-});
 
+  const zig = repoDir(t, { 'tox.ini': '[tox]\n', 'build.zig': ZIG_BUILD });
+  assert.deepEqual(detectTestCommand(zig), { install: null, test: 'zig build test' });
+});
 test('detectTestCommand returns null without a runnable suite', (t) => {
   assert.equal(detectTestCommand(repoDir(t, { Makefile: 'build:\n\tcc x.c\n' })), null);
   assert.equal(detectTestCommand(repoDir(t)), null);
