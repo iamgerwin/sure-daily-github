@@ -3,6 +3,7 @@ import { fitIssueTitle, fitIssueBody } from './issue-limits.js';
 import logger from '../utils/logger.js';
 import randomizer from '../utils/randomizer.js';
 import stateManager, { stripBom } from '../utils/state.js';
+import { resolveDataPath } from '../utils/data-path.js';
 import { getTemplateDateParts } from '../utils/template-date.js';
 import { DEFAULT_CONTENT_TEMPLATE } from '../config/loader.js';
 import { syncFile, syncParentDir } from '../utils/durable-file.js';
@@ -20,8 +21,7 @@ const DEFAULT_STATE_FILE = path.join(PROJECT_ROOT, 'data/issue-state.json');
 // pending intervals instead of starting a fresh file and creating them again.
 // Surrounding whitespace is ignored, and a blank value keeps the default.
 export function issueStateFilePath() {
-  const text = String(process.env.SDG_ISSUE_STATE_FILE ?? '').trim();
-  return text ? path.resolve(PROJECT_ROOT, text) : DEFAULT_STATE_FILE;
+  return resolveDataPath(process.env.SDG_ISSUE_STATE_FILE, DEFAULT_STATE_FILE);
 }
 
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);

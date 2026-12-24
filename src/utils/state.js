@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 // The default instance below reads SDG_STATE_FILE on import, before the config loader runs
 import '../config/env.js';
+import { resolveDataPath } from './data-path.js';
 import { syncFileSync, syncParentDirSync } from './durable-file.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -17,8 +18,7 @@ const DEFAULT_STATE_FILE = path.join(PROJECT_ROOT, 'data/state.json');
 // Surrounding whitespace (a systemd Environment= line) is ignored, and a blank
 // value keeps the default.
 export function stateFilePath() {
-  const text = String(process.env.SDG_STATE_FILE ?? '').trim();
-  return text ? path.resolve(PROJECT_ROOT, text) : DEFAULT_STATE_FILE;
+  return resolveDataPath(process.env.SDG_STATE_FILE, DEFAULT_STATE_FILE);
 }
 
 // A leading UTF-8 byte order mark, which JSON.parse does not accept
