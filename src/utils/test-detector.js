@@ -123,7 +123,7 @@ const NATIVE_TEST_COMMANDS = [
   ['Package.swift', 'swift test']
 ];
 
-// Maven and Gradle builds resolve their own dependencies, like Go and Cargo.
+// Maven, Gradle and sbt builds resolve their own dependencies, like Go and Cargo.
 // A committed wrapper pins the build tool version the project expects, so it
 // is preferred over a build tool on PATH; it runs through sh because a
 // wrapper committed from Windows often lacks its executable bit.
@@ -134,7 +134,11 @@ const JVM_BUILDS = [
     wrapper: 'gradlew',
     tool: 'gradle',
     args: 'test'
-  }
+  },
+  // sbt has no standard committed wrapper. With stdin closed, a failed build
+  // load would otherwise wait at sbt's "(r)etry, (q)uit" prompt; --batch makes
+  // it exit non-zero instead.
+  { manifests: ['build.sbt'], wrapper: null, tool: 'sbt', args: '--batch test' }
 ];
 
 const isFile = (dir, file) => {
@@ -150,7 +154,7 @@ function nativeTestCommand(dir) {
   if (native) return native;
   const build = JVM_BUILDS.find(({ manifests }) => manifests.some(file => fs.existsSync(path.join(dir, file))));
   if (!build) return null;
-  return isFile(dir, build.wrapper) ? `sh ./${build.wrapper} ${build.args}` : `${build.tool} ${build.args}`;
+  return build.wrapper && isFile(dir, build.wrapper) ? `sh ./${build.wrapper} ${build.args}` : `${build.tool} ${build.args}`;
 }
 
 // Deno reads deno.json or, failing that, deno.jsonc. A `test` task is the
@@ -219,7 +223,7 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
     return { install: installDeps ? COMPOSER_INSTALL : null, test: COMPOSER_TEST };
   }
 
-  // Go, Cargo, SwiftPM, Maven, Gradle and Deno fetch dependencies
+  // Go, Cargo, SwiftPM, Maven, Gradle, sbt and Deno fetch dependencies
   // themselves, so there is no install step
   const native = nativeTestCommand(dir) || denoTestCommand(dir);
   if (native) {
