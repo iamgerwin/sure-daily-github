@@ -205,6 +205,43 @@ function hasZigTestStep(dir) {
   return text !== null && ZIG_TEST_STEP.test(text.replace(/\/\/.*$/gm, ''));
 }
 
+// Bundler reads a Gemfile (locked in Gemfile.lock) or, failing that, gems.rb
+// (locked in gems.locked). A fresh clone has no gems, so the suite needs a
+// `bundle install` first. With a committed lockfile it runs frozen, like
+// `npm ci`: Bundler then refuses to rewrite the lockfile instead of changing
+// a tracked file the gate requires unmodified. Without one it writes a
+// lockfile that stays untracked and is never pushed.
+const BUNDLER_MANIFESTS = [['Gemfile', 'Gemfile.lock'], ['gems.rb', 'gems.locked']];
+const BUNDLE_INSTALL = 'bundle install';
+const BUNDLE_FROZEN_INSTALL = 'BUNDLE_FROZEN=true bundle install';
+const RAKEFILES = ['Rakefile', 'rakefile', 'Rakefile.rb', 'rakefile.rb'];
+
+const isDirectory = (dir, name) => {
+  try {
+    return fs.statSync(path.join(dir, name)).isDirectory();
+  } catch (_) {
+    return false;
+  }
+};
+
+// RSpec when the repository configures it (`.rspec`) or keeps a spec/
+// directory; otherwise Minitest or Test::Unit through rake's `test` task
+// (Rake::TestTask's default name and Rails' runner) when a Rakefile sits next
+// to a test/ directory. Returns null for a Ruby project with neither.
+function rubyTestCommand(dir, installDeps) {
+  const manifest = BUNDLER_MANIFESTS.find(([file]) => isFile(dir, file));
+  if (!manifest) return null;
+  let test = null;
+  if (isFile(dir, '.rspec') || isDirectory(dir, 'spec')) {
+    test = 'bundle exec rspec';
+  } else if (RAKEFILES.some(file => isFile(dir, file)) && isDirectory(dir, 'test')) {
+    test = 'bundle exec rake test';
+  }
+  if (!test) return null;
+  const install = installDeps ? (isFile(dir, manifest[1]) ? BUNDLE_FROZEN_INSTALL : BUNDLE_INSTALL) : null;
+  return { install, test };
+}
+
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
@@ -248,7 +285,10 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
     return { install: null, test: 'zig build test' };
   }
 
-  return null;
+  // Checked last: a repo with a Gemfile for tooling (Danger, Fastlane) next
+  // to another suite runs that suite. Its install is Bundler's alone, as
+  // Composer's is for PHP
+  return rubyTestCommand(dir, installDeps);
 }
 
 // Process groups of commands still running, so an interrupted run can kill them
