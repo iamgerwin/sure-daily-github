@@ -81,6 +81,7 @@ const SNAPSHOT_QUERY = `
                       ... on CheckRun { name status conclusion }
                       ... on StatusContext { context state }
                     }
+                    pageInfo { hasNextPage }
                   }
                 }
               }
@@ -127,6 +128,7 @@ const FRESH_CHECKS_QUERY = `
                     ... on CheckRun { name status conclusion }
                     ... on StatusContext { context state }
                   }
+                  pageInfo { hasNextPage }
                 }
               }
             }
@@ -196,8 +198,10 @@ export function restMergeable(data) {
 }
 
 // GitHub's own rollup counts our sdg/merge-policy status, so posting it would
-// change the fingerprint and wake the next tick; this one leaves it out
-export function rollupState(contexts = []) {
+// change the fingerprint and wake the next tick; this one leaves it out.
+// `truncated` means GitHub holds more contexts than the page read: an unread
+// one may have failed, so the result is at best PENDING, never SUCCESS.
+export function rollupState(contexts = [], { truncated = false } = {}) {
   const states = contexts
     .filter(c => c && c.context !== MERGE_POLICY_CONTEXT)
     .map(c => {
@@ -207,8 +211,9 @@ export function rollupState(contexts = []) {
       if (FAILED_CONCLUSIONS.has(outcome)) return 'FAILURE';
       return PASSING_CONCLUSIONS.has(outcome) ? 'SUCCESS' : 'PENDING';
     });
-  if (states.length === 0) return null;
   if (states.includes('FAILURE')) return 'FAILURE';
+  if (truncated) return 'PENDING';
+  if (states.length === 0) return null;
   if (states.includes('PENDING')) return 'PENDING';
   return 'SUCCESS';
 }
