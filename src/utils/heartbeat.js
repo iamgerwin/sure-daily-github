@@ -8,14 +8,19 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.join(__dirname, '../..');
 const DEFAULT_HEARTBEAT_FILE = path.join(PROJECT_ROOT, 'data/scheduler-heartbeat.json');
 
-// A relative override is anchored to the project root, as health-check.sh
-// anchors it to the app directory: resolved against the working directory, the
-// service would write one file while the health check watched another, and
-// restart a healthy scheduler as hung. Surrounding whitespace (a systemd
-// Environment= line) is ignored, and a blank value keeps the default.
+// The service and the health check must agree on this path, but they start in
+// different working directories (systemd's WorkingDirectory vs. cron's home
+// directory). A relative SDG_HEARTBEAT_FILE is therefore anchored to the
+// project root, as the scripts anchor it to their install directory.
+// An absolute value is used exactly as given, so a filename with leading or
+// trailing spaces still names that file. Otherwise surrounding whitespace is
+// ignored and a blank value keeps the default. The scripts apply the same rule.
 export function heartbeatFilePath() {
-  const text = String(process.env.SDG_HEARTBEAT_FILE ?? '').trim();
-  return text ? path.resolve(PROJECT_ROOT, text) : DEFAULT_HEARTBEAT_FILE;
+  const value = String(process.env.SDG_HEARTBEAT_FILE ?? '');
+  if (path.isAbsolute(value)) return value;
+  const text = value.trim();
+  if (!text) return DEFAULT_HEARTBEAT_FILE;
+  return path.resolve(PROJECT_ROOT, text);
 }
 
 // Minutes an execution may stay in flight before skipped ticks stop refreshing

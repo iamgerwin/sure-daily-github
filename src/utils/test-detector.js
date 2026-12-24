@@ -51,6 +51,13 @@ const COMPOSER_TEST = 'composer run-script --timeout=0 test';
 // but not a variable assignment such as `test := ...` or `test ::= ...`
 const MAKE_TEST_RULE = /^(?:[^\s:#=]+[ \t]+)*test(?:[ \t]+[^\s:#=]+)*[ \t]*::?(?![:=])/m;
 
+// Most repositories have a test/ directory. Unless the makefile declares
+// `.PHONY: test`, make takes that directory for the target, reports it
+// "up to date" without running the recipe and exits 0, so the gate would pass
+// without running a single test. Declaring it phony on the command line makes
+// the recipe always run; prerequisites are still built as usual.
+export const MAKE_TEST_COMMAND = "make --eval='.PHONY: test' test";
+
 function hasMakeTestTarget(dir) {
   // make reads only the first of these that exists, so a test target in a
   // later one is never reachable by `make test`
@@ -185,6 +192,19 @@ function hasDotnetEntry(dir) {
   return candidates.length === 1 && DOTNET_RUNNABLE.test(candidates[0].name);
 }
 
+// Zig builds have no implicit test step: `zig build test` runs only what the
+// build script registers as `b.step("test", ...)`, and fails with "no step
+// named 'test'" otherwise, which would block every PR on a repo without one.
+// Only a root build.zig that declares that step counts; line comments are
+// ignored so a commented-out step does not. zig build fetches the packages in
+// build.zig.zon itself, so there is no install step.
+const ZIG_TEST_STEP = /\.step\(\s*"test"\s*,/;
+
+function hasZigTestStep(dir) {
+  const text = readRegularFile(path.join(dir, 'build.zig'));
+  return text !== null && ZIG_TEST_STEP.test(text.replace(/\/\/.*$/gm, ''));
+}
+
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
@@ -203,7 +223,7 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
   }
 
   if (hasMakeTestTarget(dir)) {
-    return { install: null, test: 'make test' };
+    return { install: null, test: MAKE_TEST_COMMAND };
   }
 
   // Checked after npm and make, which a repo may use to wrap it; its install
@@ -222,6 +242,10 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
   // dotnet test restores packages itself, so there is no install step either
   if (hasDotnetEntry(dir)) {
     return { install: null, test: 'dotnet test' };
+  }
+
+  if (hasZigTestStep(dir)) {
+    return { install: null, test: 'zig build test' };
   }
 
   return null;

@@ -57,8 +57,60 @@ CONFIG_FILE="$(app_path CONFIG_PATH config/config.yaml)"
 # (range targets or intervalMinutes) keeps its own issue-state.json
 COUNTER_STATE_FILE="$(app_path SDG_STATE_FILE data/state.json)"
 ISSUE_STATE_FILE="$(app_path SDG_ISSUE_STATE_FILE data/issue-state.json)"
-HEARTBEAT_FILE="$(app_path SDG_HEARTBEAT_FILE data/scheduler-heartbeat.json)"
+
+# Sets HEARTBEAT_FILE from $1 the way heartbeatFilePath() in
+# src/utils/heartbeat.js does: an absolute value is used exactly as given;
+# otherwise surrounding whitespace is dropped, a blank value keeps the default
+# and a relative path is anchored to the install directory, so a run from
+# another working directory still finds the service's heartbeat.
+# Kept in step with the same function in health-check.sh.
+set_heartbeat_file() {
+  local value="$1" text
+  case "$value" in /*) HEARTBEAT_FILE="$value"; return ;; esac
+  text="${value#"${value%%[![:space:]]*}"}"
+  text="${text%"${text##*[![:space:]]}"}"
+  case "$text" in
+    "") HEARTBEAT_FILE="$APP_DIR/data/scheduler-heartbeat.json" ;;
+    /*) HEARTBEAT_FILE="$text" ;;
+    *) HEARTBEAT_FILE="$APP_DIR/$text" ;;
+  esac
+}
+
+# The heartbeat path is read the same way, except that an absolute value is
+# used exactly as given, as the scheduler uses it
+if [ -z "${SDG_HEARTBEAT_FILE+set}" ]; then
+  SDG_HEARTBEAT_FILE="$(dotenv_value SDG_HEARTBEAT_FILE)"
+fi
+set_heartbeat_file "${SDG_HEARTBEAT_FILE:-}"
 LOG_DIR="$APP_DIR/logs"
+# Touched by health-check.sh on every hang restart (same path as there)
+HANG_RESTART_MARKER="$LOG_DIR/health-check-hang-restart"
+
+# The hang check limit, read as health-check.sh reads it: the environment
+# wins, then the app's .env; surrounding whitespace is ignored and a limit
+# longer than 999999999 minutes is capped there. Empty when it is unset, blank
+# or 0 (the check is off); "invalid" when health-check.sh would ignore it.
+hang_check_limit() {
+  local value
+  if [ -n "${HEARTBEAT_MAX_AGE_MINUTES+set}" ]; then
+    value="$HEARTBEAT_MAX_AGE_MINUTES"
+  else
+    value="$(dotenv_value HEARTBEAT_MAX_AGE_MINUTES)"
+  fi
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  [ -z "$value" ] && return
+  if ! [[ "$value" =~ ^[0-9]+$ ]]; then
+    printf 'invalid'
+    return
+  fi
+  local digits="${value#"${value%%[!0]*}"}"
+  if [ "${#digits}" -gt 9 ]; then
+    printf '999999999'
+  elif [ -n "$digits" ]; then
+    printf '%s' "$(( 10#$digits ))"
+  fi
+}
 
 echo "=========================================="
 echo "  Sure Daily GitHub - Status Check"
@@ -151,6 +203,22 @@ if [ -f "$HEARTBEAT_FILE" ]; then
   echo "   Last tick: ${LAST_TICK:-unknown} ($(( AGE_SECONDS / 60 )) minutes ago)"
 else
   echo "   ❌ No scheduler heartbeat at $HEARTBEAT_FILE (the scheduler writes it on start and on every tick)"
+fi
+# Whether the health check would act on that age. The limit is often set only on the
+# health check's crontab line, which this script cannot see, so nothing is
+# printed when it is not found here.
+HANG_LIMIT="$(hang_check_limit)"
+if [ "$HANG_LIMIT" = "invalid" ]; then
+  echo "   ⚠️  HEARTBEAT_MAX_AGE_MINUTES is not whole minutes; the health check ignores it and skips the hang check"
+elif [ -n "$HANG_LIMIT" ]; then
+  echo "   Hang check: restart after ${HANG_LIMIT} minutes without a tick"
+  if [ -f "$HEARTBEAT_FILE" ] && [ "$AGE_SECONDS" -gt $(( HANG_LIMIT * 60 )) ]; then
+    if [ -f "$HANG_RESTART_MARKER" ] && ! [ "$HEARTBEAT_FILE" -nt "$HANG_RESTART_MARKER" ]; then
+      echo "   ❌ Heartbeat not refreshed since the hang restart at $(date -d "@$(stat -c %Y "$HANG_RESTART_MARKER")" '+%Y-%m-%d %H:%M:%S'); the health check will not restart again (see $LOG_DIR/health-check.log)"
+    else
+      echo "   ⚠️  Heartbeat is older than the limit; the next health check restarts the service"
+    fi
+  fi
 fi
 echo ""
 

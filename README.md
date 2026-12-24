@@ -169,7 +169,8 @@ the result (never forced) only if the repository's own tests pass
 `mvn -B test` or `gradle test` for a Maven or Gradle build, through its
 committed `mvnw`/`gradlew` wrapper when present, else
 `deno task test` or `deno test` for a `deno.json` or `deno.jsonc`, else
-`dotnet test` for a lone root solution or .NET project). Source
+`dotnet test` for a lone root solution or .NET project, else
+`zig build test` for a `build.zig` with a `test` step). Source
 hunks keep the newer change; `conflictFixer.sourceHunks` (`push` | `claude` |
 `escalate`) can send them to manual review instead. Test files
 (`test/**`, `tests/**`, `**/__tests__/**`, `*.test.js`, `*.spec.js`) are merged as a union of
@@ -178,7 +179,9 @@ file has fewer tests than either parent; `.test`/`.spec` files ending in
 `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts` or `.tsx` are test files too,
 and so are Go `*_test.go` files, whose guard counts `Test`, `Benchmark`,
 `Fuzz` and `Example` functions, and so are Python `test_*.py` and `*_test.py`
-files, whose guard counts `def test...(` functions.
+files, whose guard counts `def test...(` functions, and so are Deno
+`*_test.ts` (and `.tsx`, `.mts`, `.js`, `.mjs`, `.jsx`) files, whose guard
+counts `Deno.test(...)` calls.
 Nothing runs until a repository is
 allowed in the `conflictFixer:` block (default: empty allowlist). Runs are
 idempotent via the run lock and a per-PR head-SHA ledger. See
@@ -364,7 +367,7 @@ Every GitHub API call goes through a shared retry layer (`src/github/octokit.js`
 - Rate-limited requests (HTTP 429, a 403 with `retry-after` or `x-ratelimit-remaining: 0`, a secondary rate limit, or a GraphQL `RATE_LIMITED` error) are retried for any method, after the wait GitHub asks for (`retry-after`, or `x-ratelimit-reset` once the primary limit is spent). A rate-limited response without either header (a secondary rate limit, a bare 429, or a GraphQL `RATE_LIMITED` error) waits at least 60 seconds, as GitHub asks.
 - A required wait longer than 60 seconds is not slept through: the request fails and the run reports it, so a spent hourly quota cannot stall a scheduled execution.
 - Server errors (5xx), network failures and timeouts are retried with exponential backoff (1s, 2s, ...) only for reads (`GET`, `HEAD` and read-only GraphQL queries); a 5xx that carries `retry-after` (such as a 503 during maintenance) waits that long instead, and fails at once when the wait is longer than 60 seconds. A create that may already have been applied is never repeated.
-- `GITHUB_REQUEST_RETRIES` sets how many retries follow the first attempt (a whole number, default `2`; `0` disables them, and a blank or non-numeric value keeps the default) and `GITHUB_REQUEST_TIMEOUT_MS` aborts each attempt after that many milliseconds (a whole number above zero, default `30000`; any other value, such as `1.5` or `0x10`, keeps the default).
+- `GITHUB_REQUEST_RETRIES` sets how many retries follow the first attempt (a whole number, default `2`; `0` disables them, a number above `10` is capped at `10` with a warning, a non-numeric value keeps the default with a warning, and a blank value keeps it silently) and `GITHUB_REQUEST_TIMEOUT_MS` aborts each attempt after that many milliseconds (a whole number above zero, default `30000`; any other value, such as `1.5` or `0x10`, keeps the default).
 - Handlers also pause between write requests: 1 second between repositories, and 2 seconds between issues for the same repository in simple issue mode.
 
 Each retry is logged as a `GitHub request failed, retrying` warning with the method, URL, status, attempt and `delayMs`. The tool does not log the remaining quota; check it with `gh api rate_limit` (or `curl -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/rate_limit`). If runs keep failing on rate limits:
@@ -435,7 +438,7 @@ sure-daily-github/
 │       ├── state.js        # State management
 │       ├── run-lock.js     # Shared run lock
 │       ├── randomizer.js   # Range and selection randomization
-│       ├── test-detector.js     # Test command detection (npm / make / composer / go / cargo / swift / maven / gradle / deno / dotnet)
+│       ├── test-detector.js     # Test command detection (npm / make / composer / go / cargo / swift / maven / gradle / deno / dotnet / zig)
 │       └── *-ledger.js     # babysit and fix-conflicts ledgers
 ├── config/
 │   └── config.example.yaml

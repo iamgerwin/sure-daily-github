@@ -204,13 +204,14 @@ interpreter gap completely requires running the engine in a container.
    detected the same way as `fix-conflicts` (`npm test` after installing
    from the npm, pnpm, yarn or bun lockfile, `yarn test` for a yarn one, or with `npm install` when
    dependencies are declared but no lockfile is committed, a `Makefile`
-   `test` target, a `composer.json` `test` script after `composer install`,
+   `test` target (always run as if declared `.PHONY`), a `composer.json` `test` script after `composer install`,
    `go test ./...` for a `go.mod`, `cargo test` for a `Cargo.toml`,
    `swift test` for a `Package.swift`, or
    `mvn -B test` / `gradle test` for a Maven or Gradle build, via its
    `mvnw` / `gradlew` wrapper when committed, or `deno task test` (when a
    `test` task is defined) or `deno test` for a `deno.json` or `deno.jsonc`, or
-   `dotnet test` for a lone root solution or .NET project). If no test
+   `dotnet test` for a lone root solution or .NET project, or
+   `zig build test` for a `build.zig` that declares a `test` step). If no test
    command can be found, nothing is pushed. Set `testCommand: "true"` to opt a
    repository out deliberately. Afterwards HEAD must still be the tested
    commit and tracked files unmodified.
@@ -301,7 +302,8 @@ change the work tree after the engine is done.
 
 ## Per-comment memory (ledger)
 
-`data/babysitter-state.json` (override with `SDG_BABYSITTER_STATE_FILE`)
+`data/babysitter-state.json` (override with `SDG_BABYSITTER_STATE_FILE`; a
+relative value is resolved against the project root, not the working directory)
 records each comment, keyed by repository, PR, and comment id. Each entry
 holds its state, the PR head SHA at handling time, the action, the reply id,
 and the commit SHA. Writes are atomic (write, then rename). A corrupt or

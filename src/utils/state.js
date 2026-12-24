@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 // The default instance below reads SDG_STATE_FILE on import, before the config loader runs
 import '../config/env.js';
 import { resolveDataPath } from './data-path.js';
+import { syncFileSync, syncParentDirSync } from './durable-file.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.join(__dirname, '../..');
@@ -101,7 +102,11 @@ export class StateManager {
       // Write-then-rename so a crash mid-write cannot leave truncated JSON behind,
       // which load() would treat as corrupt and reset every counter to zero
       fs.writeFileSync(tmpFile, JSON.stringify(this.state, null, 2));
+      // Flushed before and after the rename, so a power loss cannot leave an
+      // empty state file that resets every counter (see durable-file.js)
+      syncFileSync(tmpFile);
       fs.renameSync(tmpFile, this.filePath);
+      syncParentDirSync(this.filePath);
     } catch (error) {
       try { fs.rmSync(tmpFile, { force: true }); } catch (_) {}
       throw new Error(`Could not save state to ${this.filePath}: ${error.message}`);

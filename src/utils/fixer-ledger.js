@@ -35,10 +35,12 @@ function normalizeKeys(entries) {
   return normalized;
 }
 
-// Whether `at` lies within `windowMs` of `now`. Measured as a distance, as the
-// run lock does: after the clock is stepped back (a reboot before NTP sync), a
-// timestamp from the future would otherwise keep a PR skipped, and its entry
-// unpruned, for the whole step on top of the configured window
+// Whether `at` lies within `windowMs` of `now`, measured as a distance as the
+// run lock and the pr-maint write budget do: after the clock is stepped back (a
+// reboot before NTP sync), an attempt stamped ahead of now would otherwise count
+// as fresh until the clock caught up with it, keeping that PR skipped on its
+// head SHA, and its entry unpruned, for the whole step on top of the configured
+// window. Non-numeric stamps are never within.
 function withinWindow(now, at, windowMs) {
   return Number.isFinite(at) && Math.abs(now - at) < windowMs;
 }
