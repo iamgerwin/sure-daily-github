@@ -39,6 +39,12 @@ const ANY_TEST_CALL = /\b(?:test|it)\b(?:\.\w+)*[ \t]*\(/;
 // of a line, optionally async. pytest collects `test`-prefixed functions and
 // methods by default, and unittest runs `test`-prefixed methods.
 const PYTHON_TEST_DEF = /^[ \t]*(?:async[ \t]+)?def[ \t]+test\w*[ \t]*\(/gm;
+// A Ruby test at the start of a line: a Minitest or Test::Unit `def test_...`
+// method, a Rails `test "..." do` block, or an RSpec (or Minitest::Spec)
+// example: `it`, `specify`, `example` or `scenario`, optionally focused (`f`)
+// or skipped (`x`), followed by its description, arguments or block.
+// `it_behaves_like` and `describe`/`context` groups are not tests.
+const RUBY_TEST = /^[ \t]*(?:def[ \t]+test_\w*|(?:[fx]?(?:it|specify|example|scenario)|test)(?=[ \t]*[('"{]|[ \t]+do\b))/gm;
 export const SOURCE_HUNK_STRATEGIES = ['push', 'claude', 'escalate'];
 
 // Raised for anything the newer-wins rule must not guess at; the PR is then
@@ -147,12 +153,19 @@ const PYTHON_TEST_FILE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/;
 // older side added. Deno.test registrations are counted like test(...) calls.
 const DENO_TEST_FILE = /_test\.(?:ts|tsx|mts|js|mjs|jsx)$/;
 
+// RSpec's default pattern (`spec/**/*_spec.rb`) and Minitest's and
+// Test::Unit's file names (`*_test.rb`, `test_*.rb`), at any depth so the
+// specs of an engine or a gem inside a monorepo are covered too. Resolved
+// newer-wins, a conflict there dropped the examples the older side added.
+const RUBY_TEST_FILE = /(?:^|\/)(?:[^/]*_spec|[^/]*_test|test_[^/]*)\.rb$/;
+
 export function isTestFile(file) {
   return TEST_FILE_PATTERNS.some(pattern => pattern.test(file))
     || TEST_FILE_SUFFIX.test(file)
     || GO_TEST_FILE.test(file)
     || PYTHON_TEST_FILE.test(file)
-    || DENO_TEST_FILE.test(file);
+    || DENO_TEST_FILE.test(file)
+    || RUBY_TEST_FILE.test(file);
 }
 
 const blankOut = (text) => text.replace(/[^\n]/g, ' ');
@@ -262,11 +275,13 @@ const GO_TEST_FUNC = /^func[ \t]+(?:\([^)\n]*\)[ \t]*)?(?:Test|Benchmark|Fuzz|Ex
 // Number of test registrations in `text`, or null when it cannot be told.
 // `file` picks the language: a *_test.go file counts Go test functions, a
 // Python file (`file` ending in .py, wherever it sits) counts `def test...(`
-// functions and methods, and anything else counts JavaScript test(...)/it(...)
-// registrations.
+// functions and methods, a Ruby file (ending in .rb) counts `def test_...`
+// methods and `it`/`test` examples, and anything else counts JavaScript
+// test(...)/it(...) registrations.
 export function countTests(text, file = '') {
   if (GO_TEST_FILE.test(file)) return (text.match(GO_TEST_FUNC) || []).length;
   if (/\.py$/.test(file)) return (text.match(PYTHON_TEST_DEF) || []).length;
+  if (/\.rb$/.test(file)) return (text.match(RUBY_TEST) || []).length;
   const count = (text.match(TEST_CALL) || []).length;
   return count === 0 && ANY_TEST_CALL.test(stripCommentsAndStrings(text)) ? null : count;
 }
@@ -276,6 +291,12 @@ const isBlank = (line) => normalize(line).trim() === '';
 
 // Unescaped backticks on a line; an odd count opens or closes a template literal
 const backticks = (line) => (line.match(/(?<!\\)(?:\\\\)*`/g) || []).length;
+
+// A line that closes the block above it rather than starting a new one: a
+// closing bracket, or a bare `end` (Ruby, Elixir, Lua) with at most a trailing
+// comment. As a block of its own, the `end` both sides' additions finish with
+// was shared and kept once, so one side's example lost its `end`.
+const CLOSES_BLOCK = /^[ \t]*(?:[)\]}]|end[ \t]*(?:#.*)?\r?\n?$)/;
 
 // Compared form of a block: blank lines at its edges are separator artifacts,
 // blank lines inside it (a template literal fixture, say) are content
@@ -289,7 +310,7 @@ function blockKey(block) {
 
 // Splits added lines into top-level blocks (a whole test(...) call with its
 // body and closing line). A block starts at a least-indented line that does not
-// close a bracket and is not inside a template literal, and takes the blank
+// close a bracket or an `end` block and is not inside a template literal, and takes the blank
 // lines just before it. Decorators (`@pytest.mark.slow`, `@Test()`) stay in the
 // block of the definition they decorate: as blocks of their own, a decorator
 // both sides added identically was kept once, so one side's function lost it.
@@ -306,7 +327,7 @@ function splitBlocks(lines) {
       blanks.push(line);
       continue;
     }
-    const topLevel = !inTemplate && indentOf(line) === minIndent && !/^[ \t]*[)\]}]/.test(line);
+    const topLevel = !inTemplate && indentOf(line) === minIndent && !CLOSES_BLOCK.test(line);
     const decorator = topLevel && /^[ \t]*@/.test(line);
     if (blocks.length === 0 || (topLevel && !decorating)) {
       blocks.push([...blanks, line]);

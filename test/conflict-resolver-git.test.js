@@ -632,6 +632,53 @@ test('resolveConflicts runs the test-count guard on a Python test file', async (
   assert.match(result.reason, /resolution keeps \d+ tests, fewer than/);
 });
 
+function rubySpecFile(...names) {
+  const examples = names.map(name => `  it "${name}" do\n    expect(${name.length}).to be > 0\n  end\n`);
+  return `RSpec.describe App do\n${examples.join('\n')}end\n`;
+}
+
+// RSpec and Minitest files were source files: newer-wins kept only one side's
+// examples. In test/, the union also lost one side's `end` as a shared block.
+test('resolveConflicts keeps Ruby examples added on both sides, each with its end', async (t) => {
+  for (const file of ['spec/app_spec.rb', 'lib/app_test.rb', 'test/app_test.rb']) {
+    const dir = await conflictedRepo(t, {
+      base: { [file]: rubySpecFile('base') },
+      master: [[{ [file]: rubySpecFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+      feature: [[{ [file]: rubySpecFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+    });
+
+    const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+    assert.equal(result.resolved, true, `${file}: ${result.reason}`);
+    assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+    assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), rubySpecFile('base', 'feature', 'master'), file);
+  }
+});
+
+test('resolveConflicts runs the test-count guard on a Ruby spec file', async (t) => {
+  const filler = Array.from({ length: 6 }, (_, i) => `  # spacer ${i + 1}\n`).join('');
+  const file = (top, bottom) => [
+    'RSpec.describe App do\n',
+    ...top.map(name => `  it "${name}" do; end\n`),
+    filler,
+    '  it "three" do; end\n',
+    ...bottom.map(name => `  it "${name}" do; end\n`),
+    'end\n'
+  ].join('');
+  // master deletes "three" cleanly; both sides add an example at the top
+  const dir = await conflictedRepo(t, {
+    base: { 'spec/app_spec.rb': file([], ['four']) },
+    master: [[{ 'spec/app_spec.rb': file(['master'], []).replace('  it "three" do; end\n', '') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'spec/app_spec.rb': file(['feature'], ['four']) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.equal(result.file, 'spec/app_spec.rb');
+  assert.match(result.reason, /resolution keeps \d+ tests, fewer than/);
+});
+
 test('resolveConflicts resolves a file that already had a marker-like line outside the hunks', async (t) => {
   // A Markdown heading underlined with exactly seven "=" reads like a separator
   const readme = (overrides) => `License\n=======\n\n${numbered(overrides)}`;
