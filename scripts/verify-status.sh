@@ -6,19 +6,20 @@
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # The value of $1 in the app's .env, read the way the service's dotenv reads it
-# (optional `export`, quotes stripped, unquoted `#` comments and surrounding
-# whitespace dropped, last line wins). Fails when the file or key is missing.
+# (optional `export`, `KEY=value` or `KEY: value`, double, single or backtick
+# quotes stripped, unquoted `#` comments and surrounding whitespace dropped,
+# last line wins). Fails when the file or key is missing.
 # Kept in step with the copy in health-check.sh.
 dotenv_value() {
   local key="$1" file="$APP_DIR/.env" line value="" found=1
-  local assign="^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=[[:space:]]*(.*)$"
-  local double_quoted='^"([^"]*)"' single_quoted="^'([^']*)'"
+  local assign="^[[:space:]]*(export[[:space:]]+)?${key}([[:space:]]*=|:[[:space:]])[[:space:]]*(.*)$"
+  local double_quoted='^"([^"]*)"' single_quoted="^'([^']*)'" backtick_quoted='^`([^`]*)`'
   [ -r "$file" ] || return 1
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
     [[ "$line" =~ $assign ]] || continue
-    value="${BASH_REMATCH[2]}"
-    if [[ "$value" =~ $double_quoted ]] || [[ "$value" =~ $single_quoted ]]; then
+    value="${BASH_REMATCH[3]}"
+    if [[ "$value" =~ $double_quoted ]] || [[ "$value" =~ $single_quoted ]] || [[ "$value" =~ $backtick_quoted ]]; then
       value="${BASH_REMATCH[1]}"
     else
       value="${value%%#*}"

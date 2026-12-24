@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
 import { writeHeartbeat, heartbeatFilePath, maxExecutionMs, invalidMaxExecutionMinutes } from '../src/utils/heartbeat.js';
 import logger from '../src/utils/logger.js';
 import scheduler from '../src/core/scheduler.js';
@@ -382,6 +383,21 @@ test('health-check reads an unquoted .env value without its comment or trailing 
     dotenv: `SDG_HEARTBEAT_FILE = ${heartbeat}   # moved off the data volume\r\n`
   });
   assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
+});
+
+// dotenv also accepts backtick quotes and a `KEY: value` line, so the service
+// uses the heartbeat and limit written that way; the health check must too
+test('health-check reads backtick-quoted and KEY: value lines from the app .env as dotenv does', (t) => {
+  const dir = tmpDir(t);
+  const heartbeat = path.join(dir, 'elsewhere', 'tick.json');
+  const dotenvText = `SDG_HEARTBEAT_FILE=\`${heartbeat}\` # moved\nexport HEARTBEAT_MAX_AGE_MINUTES: 90\n`;
+  const parsed = dotenv.parse(dotenvText);
+  assert.equal(parsed.SDG_HEARTBEAT_FILE, heartbeat);
+  assert.equal(parsed.HEARTBEAT_MAX_AGE_MINUTES, '90');
+
+  const { calls, log } = runHealthCheck(t, { dir, heartbeat, heartbeatAgeMinutes: 120, dotenv: dotenvText });
+  assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
+  assert.match(log, /\(limit 90,/);
 });
 
 test('health-check resolves a relative SDG_HEARTBEAT_FILE against the app directory', (t) => {
