@@ -82,13 +82,23 @@ export function summarizeResults(results = []) {
   };
 }
 
-// One "owner/repo: reason" line per failed repository for the CLI summary
+// Error text folded onto one line. A GitHub error whose body is not JSON (the
+// HTML page of a 502 from a proxy or load balancer) becomes the error message
+// as is, so it can span many lines.
+function oneLine(text) {
+  return String(text ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+}
+
+// One "owner/repo: reason" line per failed repository for the CLI summary.
+// The reason is folded onto that line: printed raw, a multi-line error's
+// later lines started at column 0 under the indented list and read as other
+// repositories' entries. A reason that is only whitespace reads as unknown.
 export function describeFailures(results = []) {
   return results
     .filter(r => !r.success)
     .map(r => {
-      const error = r.error || r.details?.find(d => d && !d.success)?.error || 'unknown error';
-      return `${r.owner}/${r.repo}: ${error}`;
+      const error = r.error || r.details?.find(d => d && !d.success)?.error;
+      return `${r.owner}/${r.repo}: ${oneLine(error) || 'unknown error'}`;
     });
 }
 
