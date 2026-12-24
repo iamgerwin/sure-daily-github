@@ -47,6 +47,15 @@ function hasComposerTestScript(dir) {
 const COMPOSER_INSTALL = 'composer install --no-interaction --no-progress';
 const COMPOSER_TEST = 'composer run-script --timeout=0 test';
 
+// Every Mix project (mix.exs at the root, umbrellas included) has a built-in
+// `test` task that runs in the test environment. Unlike Go or Cargo, it does
+// not fetch dependencies itself: a fresh clone without deps/ stops with
+// "Unchecked dependencies", so they are fetched first. Hex must already be
+// installed; with stdin closed Mix cannot ask to install it and the install
+// step fails instead of changing the host's Mix setup.
+const MIX_INSTALL = 'mix deps.get';
+const MIX_TEST = 'mix test';
+
 // A rule line whose target list includes `test` (`test:`, `test::`, `unit test:`),
 // but not a variable assignment such as `test := ...` or `test ::= ...`
 const MAKE_TEST_RULE = /^(?:[^\s:#=]+[ \t]+)*test(?:[ \t]+[^\s:#=]+)*[ \t]*::?(?![:=])/m;
@@ -246,6 +255,11 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
 
   if (hasZigTestStep(dir)) {
     return { install: null, test: 'zig build test' };
+  }
+
+  // Like a composer test, its install is Mix's alone
+  if (fs.existsSync(path.join(dir, 'mix.exs'))) {
+    return { install: installDeps ? MIX_INSTALL : null, test: MIX_TEST };
   }
 
   return null;
