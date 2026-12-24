@@ -68,11 +68,17 @@ test('runGit works in cwd even when the environment points git at another reposi
   assert.equal((await runGit(['config', 'user.name', 'fixer'], { cwd: work, baseEnv })).code, 0);
 
   assert.equal(fs.existsSync(path.join(work, '.git')), true);
-  const outerName = await runGit(['config', '--local', 'user.name'], { cwd: outer });
-  assert.notEqual(outerName.code, 0, 'outer repository config must stay untouched');
-  assert.equal((await runGit(['config', 'user.name'], { cwd: work, baseEnv })).stdout.trim(), 'fixer');
+  // Absence checks read only the repository's own config (--local) with a
+  // clean environment, so neither host git config nor a GIT_DIR inherited by
+  // the test runner can make them pass or fail
+  const cleanEnv = { ...scrubEnv(process.env), GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
+  const outerName = await runGit(['config', '--local', '--get', 'user.name'], { cwd: outer, baseEnv: cleanEnv });
+  assert.equal(outerName.code, 1, 'outer repository config must stay untouched');
+  assert.equal((await runGit(['config', '--local', '--get', 'user.name'], { cwd: work, baseEnv: cleanEnv })).stdout.trim(), 'fixer');
   // The injected GIT_CONFIG_* pair is dropped along with GIT_CONFIG_PARAMETERS
-  assert.notEqual((await runGit(['config', 'user.email'], { cwd: work, baseEnv })).code, 0);
+  const email = await runGit(['config', '--local', '--get', 'user.email'], { cwd: work, baseEnv });
+  assert.equal(email.code, 1);
+  assert.equal(email.stdout, '');
 });
 
 test('runGit drops non-repository GIT_* variables from the base environment too', async () => {
