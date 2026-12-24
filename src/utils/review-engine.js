@@ -41,6 +41,8 @@ export function opencodePolicy() {
       bash[`*/${command} *`] = 'deny';
     }
   }
+  // One git rule covers every git subcommand and global option run by path
+  // (/usr/bin/git push, ./git -c ...).
   bash['*/git *'] = 'deny';
   return {
     permission: {
