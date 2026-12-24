@@ -498,6 +498,54 @@ test('a caller signal is not left on the client defaults for later requests', as
   assert.equal(signals[1].aborted, false);
 });
 
+test('a GET with a caller signal still times out a stalled attempt and retries', async () => {
+  const srv = await startStallingServer();
+  process.env.GITHUB_REQUEST_TIMEOUT_MS = '200';
+  const controller = new AbortController();
+  try {
+    const octokit = createOctokit({ baseUrl: srv.baseUrl, retry: { baseDelayMs: 5 } });
+    const { data } = await octokit.request('GET /user', { request: { signal: controller.signal } });
+    assert.equal(data.login, 'me');
+    assert.equal(srv.calls(), 2);
+    assert.equal(controller.signal.aborted, false);
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+    srv.close();
+  }
+});
+
+for (const [name, any] of [['AbortSignal.any', AbortSignal.any], ['the Node 18 fallback', undefined]]) {
+  test(`attemptSignal aborts on the deadline or the caller with ${name}`, async (t) => {
+    const original = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+    Object.defineProperty(AbortSignal, 'any', { value: any, configurable: true, writable: true });
+    t.after(() => Object.defineProperty(AbortSignal, 'any', original));
+
+    const idle = new AbortController();
+    const timedOut = attemptSignal(idle.signal, 20);
+    await new Promise(resolve => timedOut.addEventListener('abort', resolve, { once: true }));
+    assert.equal(timedOut.reason.name, 'TimeoutError');
+    assert.equal(idle.signal.aborted, false);
+
+    const caller = new AbortController();
+    const reason = new Error('scan canceled');
+    const canceled = attemptSignal(caller.signal, 60000);
+    assert.equal(canceled.aborted, false);
+    caller.abort(reason);
+    assert.equal(canceled.aborted, true);
+    assert.equal(canceled.reason, reason);
+
+    const already = new AbortController();
+    already.abort(reason);
+    assert.equal(attemptSignal(already.signal, 60000).reason, reason);
+  });
+}
+
+test('attemptSignal without a caller signal is the deadline alone', async () => {
+  const signal = attemptSignal(undefined, 20);
+  await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+  assert.equal(signal.reason.name, 'TimeoutError');
+});
+
 test('getRetryDelayMs refuses to wait for a distant rate limit reset', () => {
   const reset = Math.floor(Date.now() / 1000) + 3600;
   const error = { status: 403, response: { headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(reset) } } };

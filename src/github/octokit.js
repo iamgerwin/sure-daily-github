@@ -157,14 +157,24 @@ export function getRetryDelayMs(error, request, attempt, baseDelayMs = DEFAULT_R
   return null;
 }
 
-// The per-attempt deadline, combined with the caller's cancellation signal when
-// there is one. Using the caller's signal alone would drop the deadline, so a
-// stalled connection would hang until the caller gave up, if ever. Node before
-// 20.3 lacks AbortSignal.any and keeps that older behavior.
+// The per-attempt deadline, combined with the caller's signal when there is one:
+// a caller that may cancel (a babysit scan) still needs the timeout, or a
+// stalled connection hangs until the caller gives up, which may be never.
+// AbortSignal.any is Node 20.3+; package.json allows Node 18.
 export function attemptSignal(callerSignal, timeoutMs) {
   const deadline = AbortSignal.timeout(timeoutMs);
   if (!callerSignal) return deadline;
-  return typeof AbortSignal.any === 'function' ? AbortSignal.any([callerSignal, deadline]) : callerSignal;
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any([callerSignal, deadline]);
+  const controller = new AbortController();
+  const forward = signal => () => controller.abort(signal.reason);
+  for (const signal of [callerSignal, deadline]) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      break;
+    }
+    signal.addEventListener('abort', forward(signal), { once: true, signal: controller.signal });
+  }
+  return controller.signal;
 }
 
 // Every GitHub API call gets an abort deadline (per attempt) so a stalled
