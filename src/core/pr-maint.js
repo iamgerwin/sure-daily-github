@@ -424,6 +424,36 @@ function summarize(results) {
   return summary;
 }
 
+const terminalLine = (text) => String(text ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+
+// The terminal lines `pr-maint` prints for one repository result, each with
+// the stream it goes to (`error: true` for stderr). Every entry is one line: a
+// GraphQL failure's message is "Request failed due to following response
+// errors:" followed by one line per error, and printed raw those lines started
+// at column 0 and read as further rows of the list. An outcome without a
+// policy rule (a write that failed) still shows its reason, the error.
+export function describePrMaintResult(r) {
+  const name = `${r.owner}/${r.repo}`;
+  if (r.error) return [{ error: true, text: `❌ ${name}: ${terminalLine(r.error)}` }];
+  if (r.skipped || r.paused) {
+    return [{ error: false, text: `⏭️  ${name}: ${r.paused ? 'paused by the dashboard issue' : terminalLine(r.reason)}` }];
+  }
+  const lines = [`📋 ${name} (dashboard ${r.dashboard})`];
+  if (r.notOpen) lines.push(`   #${r.notOpen} is not an open pull request; no pull request was acted on`);
+  for (const p of r.prs || []) {
+    const state = p.skip ? `skipped (${terminalLine(p.skip)})` : (p.lifecycle || 'none');
+    const notes = [p.priority, p.changed ? null : 'unchanged'].filter(Boolean).join(', ');
+    lines.push(`   #${String(p.number).padEnd(5)} ${state}${notes ? ` [${notes}]` : ''}`);
+    if (!p.outcomes.length && p.pending.length) lines.push(`      pending  ${p.pending.map(terminalLine).join('; ')}`);
+    for (const o of p.outcomes) {
+      // A failed write has no policy rule, only its error as the reason
+      const why = o.rule ? `${o.rule}: ${terminalLine(o.reason)}` : terminalLine(o.reason);
+      lines.push(`      ${o.status.padEnd(8)} ${terminalLine(o.detail)}${why ? ` (${why})` : ''}`);
+    }
+  }
+  return lines.map(text => ({ error: false, text }));
+}
+
 // Like `run`: exits 1 when the tick errored or any repository or write failed
 export function getPrMaintExitCode(result) {
   if (!result?.success) return 1;
