@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import AdvancedIssueHandler, { uniqueLabels } from '../src/github/advanced-issue-handler.js';
+import AdvancedIssueHandler, { uniqueLabels, pendingIssueTime } from '../src/github/advanced-issue-handler.js';
 import { describeFailures } from '../src/core/executor.js';
 import loader, { DEFAULT_CONTENT_TEMPLATE } from '../src/config/loader.js';
 import logger from '../src/utils/logger.js';
@@ -498,7 +498,9 @@ test('status reports unparseable stored times as absent instead of throwing', as
     }
   });
 
-  const { lastDailyReset, repositories: [status] } = await handler.getStatus([repo()], 'UTC');
+  // An interval wide enough that 1e20 is not beyond it, so it still holds the run back
+  const wide = repo({ intervalMinutes: { min: 1, max: 2e15 } });
+  const { lastDailyReset, repositories: [status] } = await handler.getStatus([wide], 'UTC');
 
   assert.equal(lastDailyReset, null);
   // Present but unreadable is not the same as never set; 1e20 still holds the run back
@@ -1212,7 +1214,9 @@ test('status reports unreadable stored issue times instead of throwing', async (
     }
   });
 
-  const { repositories: [demo, other] } = await handler.getStatus([repo(), repo({ repo: 'other' })], 'UTC');
+  // demo's interval is wide enough that 1e20 is not beyond it, so it still holds the run back
+  const wide = repo({ intervalMinutes: { min: 1, max: 2e15 } });
+  const { repositories: [demo, other] } = await handler.getStatus([wide, repo({ repo: 'other' })], 'UTC');
 
   assert.equal(demo.lastIssueTime, 'Unknown');
   assert.equal(demo.nextIssueTime, 'Unknown');
@@ -1255,6 +1259,65 @@ test('processRepositories takes its clock reading from the caller', async () => 
   const state = readState(handler);
   assert.equal(state.lastDailyReset, at.toISOString());
   assert.equal(state.repositories['me/demo'].lastIssueTime, at.getTime());
+});
+
+test('pendingIssueTime keeps a wait within intervalMinutes and drops one beyond it', () => {
+  const now = Date.UTC(2026, 11, 15, 12);
+  const minutes = (n) => now + n * 60 * 1000;
+  const interval = { min: 30, max: 90 };
+
+  assert.equal(pendingIssueTime(minutes(90), interval, now), minutes(90));
+  assert.equal(pendingIssueTime(minutes(91), interval, now), null);
+  // Elapsed, absent or non-numeric values do not hold the repository back
+  assert.equal(pendingIssueTime(now, interval, now), null);
+  assert.equal(pendingIssueTime(null, interval, now), null);
+  assert.equal(pendingIssueTime('soon', interval, now), null);
+  // Without intervalMinutes (or its max) the default 180-minute maximum applies
+  assert.equal(pendingIssueTime(minutes(180), null, now), minutes(180));
+  assert.equal(pendingIssueTime(minutes(181), { min: 30 }, now), null);
+});
+
+test('a next issue time further ahead than intervalMinutes allows does not block the repository', async () => {
+  const { handler, created } = createHandler();
+  // Set before the clock was stepped back by a day
+  const next = Date.now() + 24 * 60 * 60 * 1000;
+  writeState(handler, {
+    lastDailyReset: new Date().toISOString(),
+    repositories: {
+      'me/demo': { issuesCreatedToday: 1, lastIssueTime: next - 60 * 60 * 1000, todayTarget: 3, nextIssueTime: next }
+    }
+  });
+  const interval = repo({ intervalMinutes: { min: 30, max: 120 } });
+
+  const { repositories: [status] } = await handler.getStatus([interval], 'UTC');
+  assert.equal(status.nextIssueTime, 'Any time');
+
+  await handler.processRepositories([interval], {}, false, config);
+
+  assert.equal(created.length, 1);
+  const saved = readState(handler).repositories['me/demo'];
+  assert.equal(saved.issuesCreatedToday, 2);
+  // A fresh interval is rolled from now, within the configured range
+  const wait = saved.nextIssueTime - saved.lastIssueTime;
+  assert.ok(wait >= 30 * 60 * 1000 && wait <= 120 * 60 * 1000);
+});
+
+test('a wait within intervalMinutes still holds the repository back', async () => {
+  const { handler, created } = createHandler();
+  const next = Date.now() + 100 * 60 * 1000;
+  writeState(handler, {
+    lastDailyReset: new Date().toISOString(),
+    repositories: {
+      'me/demo': { issuesCreatedToday: 1, lastIssueTime: Date.now(), todayTarget: 3, nextIssueTime: next }
+    }
+  });
+  const interval = repo({ intervalMinutes: { min: 30, max: 120 } });
+
+  const results = await handler.processRepositories([interval], {}, false, config);
+
+  assert.equal(created.length, 0);
+  assert.match(results[0].reason, /Waiting for interval \(100 minutes remaining\)/);
+  assert.equal(readState(handler).repositories['me/demo'].nextIssueTime, next);
 });
 
 test('a created issue schedules the next one within intervalMinutes', async () => {

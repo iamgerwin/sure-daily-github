@@ -72,10 +72,12 @@ test('advanced issue-mode status dates a next issue that falls on a later day', 
     '    repo: "demo"',
     '    enabled: true',
     '    dailyTarget: { min: 1, max: 3 }',
+    '    intervalMinutes: { min: 60, max: 3000 }',
     ''
   ].join('\n'));
 
-  // Two days ahead is on another day whatever the current time of day
+  // Two days ahead is on another day whatever the current time of day,
+  // and within the configured intervalMinutes
   const now = Date.now();
   const next = new Date(now + 48 * 60 * 60 * 1000);
   fs.writeFileSync(issueStateFile, JSON.stringify({
@@ -276,6 +278,8 @@ test('advanced issue-mode status prints unreadable stored times instead of crash
     '    repo: "demo"',
     '    enabled: true',
     '    dailyTarget: { min: 1, max: 3 }',
+    // Wide enough that a 1e20 next issue time is not beyond it, so it still holds the run back
+    '    intervalMinutes: { min: 1, max: 2000000000000000 }',
     ''
   ].join('\n'));
 

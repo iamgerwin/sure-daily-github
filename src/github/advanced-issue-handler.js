@@ -33,6 +33,40 @@ const toIsoOrNull = (value) => {
   const date = new Date(value);
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 };
+// Interval bounds in minutes when intervalMinutes leaves one out
+const DEFAULT_INTERVAL_MIN = 60;
+const DEFAULT_INTERVAL_MAX = 180;
+
+// The pending nextIssueTime a repository still waits for at `now`, or null.
+// A run sets it to at most intervalMinutes.max ahead, so one further ahead was
+// not rolled at that clock reading: the clock was stepped back after it was
+// set (a reboot before NTP sync, a corrected VM clock) or the file was edited.
+// Honoring it would hold the repository back until the clock catches up, for
+// hours or years, so it counts as elapsed, as run-lock.js treats a lock dated
+// in the future. A repository without intervalMinutes keeps a pending wait up
+// to the default maximum.
+export function pendingIssueTime(nextIssueTime, intervalMinutes, now = Date.now()) {
+  if (!Number.isFinite(nextIssueTime) || nextIssueTime <= now) return null;
+  const maxMinutes = intervalMinutes?.max || DEFAULT_INTERVAL_MAX;
+  return nextIssueTime - now > maxMinutes * 60 * 1000 ? null : nextIssueTime;
+}
+
+// The nextIssueTime a run keeps at `now` given the longest wait the
+// repository's intervalMinutes allows (0 without intervalMinutes). A wait
+// within that bound is kept as is. One further ahead is not:
+// - if its gap from lastIssueTime fits the interval, it was rolled under the
+//   current setting and the clock has since been stepped back, so it counts as
+//   elapsed (null), as pendingIssueTime treats it;
+// - otherwise (written while the clock ran ahead, before intervalMinutes was
+//   shortened, or edited) it is capped to the longest wait from now;
+// - without intervalMinutes a leftover wait is cleared (null).
+export function boundedIssueTime(nextIssueTime, lastIssueTime, longestWaitMs, now = Date.now()) {
+  if (typeof nextIssueTime !== 'number' || !(nextIssueTime > now + longestWaitMs)) return nextIssueTime;
+  if (longestWaitMs <= 0) return null;
+  const rolled = Number.isFinite(lastIssueTime) && nextIssueTime - lastIssueTime <= longestWaitMs;
+  return rolled ? null : now + longestWaitMs;
+}
+
 // The loader normalizes dailyTarget to { min, max }; a bare number is one value
 const targetBounds = (dailyTarget) => (typeof dailyTarget === 'object'
   ? dailyTarget
@@ -246,7 +280,7 @@ class AdvancedIssueHandler {
   // with the same default as the roll after each issue; 0 without an interval
   longestIntervalMs(repo) {
     if (!repo.intervalMinutes) return 0;
-    return (repo.intervalMinutes.max || 180) * 60 * 1000;
+    return (repo.intervalMinutes.max || DEFAULT_INTERVAL_MAX) * 60 * 1000;
   }
 
   getRandomElement(array) {
@@ -393,27 +427,37 @@ class AdvancedIssueHandler {
         continue;
       }
       
-      // A stored wait longer than the configured interval allows from now was
-      // written while the clock ran ahead, or before intervalMinutes was
-      // shortened or removed; honored as is, it would hold the repository back
-      // for that whole stale wait (possibly for good). Capped here and saved
-      // with the rest of the state, so the cap does not move with each run.
+      // A stored wait longer than the configured interval allows from now is
+      // not honored as is: it would hold the repository back for that whole
+      // stale wait (possibly for good). boundedIssueTime drops one rolled under
+      // the current interval before the clock was stepped back, and caps any
+      // other (clock ran ahead, intervalMinutes shortened or removed). The
+      // result is saved with the rest of the state, so the cap does not move
+      // with each run.
       const longestWaitMs = this.longestIntervalMs(repo);
-      if (typeof repoState.nextIssueTime === 'number' && repoState.nextIssueTime > now + longestWaitMs) {
-        const capped = longestWaitMs > 0 ? now + longestWaitMs : null;
-        logger.warn('Next issue time is further ahead than intervalMinutes allows, capping it', {
-          repo: `${repo.owner}/${repo.repo}`,
-          stored: new Date(repoState.nextIssueTime).toISOString(),
-          capped: capped === null ? null : new Date(capped).toISOString()
-        });
-        repoState.nextIssueTime = capped;
+      const bounded = boundedIssueTime(repoState.nextIssueTime, repoState.lastIssueTime, longestWaitMs, now);
+      if (bounded !== repoState.nextIssueTime) {
+        if (bounded === null && longestWaitMs > 0) {
+          logger.warn(`Ignoring next issue time beyond intervalMinutes for ${repo.repo}`, {
+            nextIssueTime: toIsoOrNull(repoState.nextIssueTime),
+            maxMinutes: repo.intervalMinutes?.max || DEFAULT_INTERVAL_MAX
+          });
+        } else {
+          logger.warn('Next issue time is further ahead than intervalMinutes allows, capping it', {
+            repo: `${repo.owner}/${repo.repo}`,
+            stored: toIsoOrNull(repoState.nextIssueTime),
+            capped: toIsoOrNull(bounded)
+          });
+        }
+        repoState.nextIssueTime = bounded;
       }
 
       // Check if enough time has passed since last issue
-      if (repoState.nextIssueTime && now < repoState.nextIssueTime) {
+      const pending = pendingIssueTime(repoState.nextIssueTime, repo.intervalMinutes, now);
+      if (pending !== null) {
         // Rounded up: a wait under half a minute would otherwise read as
         // "0 minutes remaining" while the repository is still held back
-        const minutesRemaining = Math.ceil((repoState.nextIssueTime - now) / 60000);
+        const minutesRemaining = Math.ceil((pending - now) / 60000);
         results.push({
           success: true,
           skipped: true,
@@ -471,8 +515,8 @@ class AdvancedIssueHandler {
           
           // Calculate next issue time with random interval
           if (repo.intervalMinutes) {
-            const intervalMin = repo.intervalMinutes.min || 60;
-            const intervalMax = repo.intervalMinutes.max || 180;
+            const intervalMin = repo.intervalMinutes.min || DEFAULT_INTERVAL_MIN;
+            const intervalMax = repo.intervalMinutes.max || DEFAULT_INTERVAL_MAX;
             const randomInterval = this.getRandomInt(intervalMin, intervalMax);
             repoState.nextIssueTime = now + (randomInterval * 60 * 1000);
           }
@@ -508,8 +552,8 @@ class AdvancedIssueHandler {
           
           // Calculate next issue time with random interval
           if (repo.intervalMinutes) {
-            const intervalMin = repo.intervalMinutes.min || 60;
-            const intervalMax = repo.intervalMinutes.max || 180;
+            const intervalMin = repo.intervalMinutes.min || DEFAULT_INTERVAL_MIN;
+            const intervalMax = repo.intervalMinutes.max || DEFAULT_INTERVAL_MAX;
             const randomInterval = this.getRandomInt(intervalMin, intervalMax);
             repoState.nextIssueTime = now + (randomInterval * 60 * 1000);
             
@@ -579,13 +623,17 @@ class AdvancedIssueHandler {
     for (const repo of repositories) {
       const repoState = state.repositories[this.findRepoKey(state, repo)] || {};
       const todayState = stale ? {} : repoState;
-      // The next run's reset keeps a pending interval, so it still applies
-      const nextIssueTime = stale && repoState.nextIssueTime > now
-        ? repoState.nextIssueTime
-        : todayState.nextIssueTime;
-      // An elapsed interval no longer holds the repo back (processRepositories
-      // only waits while now < nextIssueTime), so it must not read as a future time
-      const waiting = nextIssueTime && now < nextIssueTime;
+      // The next run's reset keeps a pending interval, so it still applies.
+      // An elapsed interval, or one further ahead than intervalMinutes allows,
+      // no longer holds the repo back (processRepositories applies the same
+      // pendingIssueTime check), so it must not read as a future time.
+      // With intervalMinutes the next run bounds a stale wait first
+      // (boundedIssueTime), so a capped wait reads as the capped time.
+      const stored = repo.intervalMinutes
+        ? boundedIssueTime(repoState.nextIssueTime, repoState.lastIssueTime, this.longestIntervalMs(repo), now)
+        : repoState.nextIssueTime;
+      const pending = pendingIssueTime(stored, repo.intervalMinutes, now);
+      const nextIssueAt = pending === null ? null : toIsoOrNull(pending);
       // A target rolled for a dailyTarget that has since been edited is
       // replaced by the next run, so it is not the target that run works to
       const targetApplies = !repo.dailyTarget || this.keepsTodayTarget(todayState, repo.dailyTarget);
@@ -596,7 +644,7 @@ class AdvancedIssueHandler {
         // A stored time that is no instant reads as Unknown, not as absent
         lastIssueTime: repoState.lastIssueTime ? (toIsoOrNull(repoState.lastIssueTime) ?? 'Unknown') : 'Never',
         // A pending value that is no instant still holds the run back
-        nextIssueTime: waiting ? (toIsoOrNull(nextIssueTime) ?? 'Unknown') : 'Any time'
+        nextIssueTime: pending !== null ? (nextIssueAt ?? 'Unknown') : 'Any time'
       });
     }
     
