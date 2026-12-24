@@ -807,3 +807,89 @@ test('tailLines keeps blank lines between output lines', () => {
   assert.equal(tailLines('a\n\nb', 3), 'a\n\nb');
   assert.equal(tailLines(undefined), '');
 });
+
+const BUNDLE = 'bundle install';
+const BUNDLE_FROZEN = 'BUNDLE_FROZEN=true bundle install';
+
+function rubyRepo(t, files = {}, dirs = []) {
+  const dir = repoDir(t, files);
+  for (const name of dirs) fs.mkdirSync(path.join(dir, name));
+  return dir;
+}
+
+test('detectTestCommand runs rspec for a Bundler repo with .rspec or a spec directory', (t) => {
+  const dotRspec = rubyRepo(t, { Gemfile: "source 'https://rubygems.org'\n", '.rspec': '--require spec_helper\n' });
+  assert.deepEqual(detectTestCommand(dotRspec), { install: BUNDLE, test: 'bundle exec rspec' });
+
+  const specDir = rubyRepo(t, { Gemfile: '' }, ['spec']);
+  assert.deepEqual(detectTestCommand(specDir), { install: BUNDLE, test: 'bundle exec rspec' });
+
+  // RSpec wins over a Rakefile and test/ directory in the same repo
+  const both = rubyRepo(t, { Gemfile: '', Rakefile: '', '.rspec': '' }, ['test']);
+  assert.deepEqual(detectTestCommand(both), { install: BUNDLE, test: 'bundle exec rspec' });
+});
+
+test('detectTestCommand runs rake test for a Bundler repo with a Rakefile and test directory', (t) => {
+  for (const rakefile of ['Rakefile', 'rakefile', 'Rakefile.rb', 'rakefile.rb']) {
+    const dir = rubyRepo(t, { Gemfile: '', [rakefile]: "require 'rake/testtask'\nRake::TestTask.new\n" }, ['test']);
+    assert.deepEqual(detectTestCommand(dir), { install: BUNDLE, test: 'bundle exec rake test' }, rakefile);
+  }
+
+  // A Rakefile without test/, or test/ without a Rakefile, is not a suite
+  assert.equal(detectTestCommand(rubyRepo(t, { Gemfile: '', Rakefile: '' })), null);
+  assert.equal(detectTestCommand(rubyRepo(t, { Gemfile: '' }, ['test'])), null);
+});
+
+test('detectTestCommand installs Ruby gems frozen only when the lockfile is committed', (t) => {
+  const locked = rubyRepo(t, { Gemfile: '', 'Gemfile.lock': 'GEM\n' }, ['spec']);
+  assert.deepEqual(detectTestCommand(locked), { install: BUNDLE_FROZEN, test: 'bundle exec rspec' });
+
+  // gems.rb is Bundler's alternative manifest, locked in gems.locked
+  const gemsRb = rubyRepo(t, { 'gems.rb': '' }, ['spec']);
+  assert.deepEqual(detectTestCommand(gemsRb), { install: BUNDLE, test: 'bundle exec rspec' });
+  const gemsLocked = rubyRepo(t, { 'gems.rb': '', 'gems.locked': 'GEM\n' }, ['spec']);
+  assert.deepEqual(detectTestCommand(gemsLocked), { install: BUNDLE_FROZEN, test: 'bundle exec rspec' });
+  // Gemfile.lock does not lock a gems.rb
+  const mismatched = rubyRepo(t, { 'gems.rb': '', 'Gemfile.lock': '' }, ['spec']);
+  assert.deepEqual(detectTestCommand(mismatched), { install: BUNDLE, test: 'bundle exec rspec' });
+
+  // No install when the caller turns installs off
+  assert.deepEqual(detectTestCommand(locked, {}, { installDeps: false }), { install: null, test: 'bundle exec rspec' });
+});
+
+test('detectTestCommand needs a regular Gemfile and real directories for Ruby', (t) => {
+  // Without a Bundler manifest there is no Ruby suite
+  assert.equal(detectTestCommand(rubyRepo(t, { '.rspec': '' }, ['spec'])), null);
+
+  // A directory named Gemfile is not a manifest
+  const gemfileDir = rubyRepo(t, { '.rspec': '' }, ['Gemfile']);
+  assert.equal(detectTestCommand(gemfileDir), null);
+
+  // A file named spec or test is not a test directory
+  assert.equal(detectTestCommand(rubyRepo(t, { Gemfile: '', spec: '' })), null);
+  assert.equal(detectTestCommand(rubyRepo(t, { Gemfile: '', Rakefile: '', test: '' })), null);
+});
+
+test('detectTestCommand prefers testCommand, npm, make, native toolchains and dotnet over Ruby', (t) => {
+  const configured = rubyRepo(t, { Gemfile: '', '.rspec': '' });
+  assert.deepEqual(
+    detectTestCommand(configured, { testCommand: 'bin/rails test' }),
+    { install: null, test: 'bin/rails test' }
+  );
+
+  const npm = rubyRepo(t, { Gemfile: '', '.rspec': '', 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = rubyRepo(t, { Gemfile: '', '.rspec': '', Makefile: 'test:\n\tbundle exec rspec\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
+
+  const go = rubyRepo(t, { Gemfile: '', '.rspec': '', 'go.mod': 'module x\n' });
+  assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
+
+  const dotnet = rubyRepo(t, { Gemfile: '', '.rspec': '', 'App.sln': '' });
+  assert.deepEqual(detectTestCommand(dotnet), { install: null, test: 'dotnet test' });
+
+  // An npm lockfile does not serve a Ruby suite
+  const withLock = rubyRepo(t, { Gemfile: '', '.rspec': '', 'package-lock.json': '{}' });
+  assert.deepEqual(detectTestCommand(withLock), { install: BUNDLE, test: 'bundle exec rspec' });
+});
