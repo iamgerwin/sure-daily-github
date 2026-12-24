@@ -377,6 +377,30 @@ test('detectTestCommand runs Maven and Gradle builds, preferring a committed wra
   assert.deepEqual(detectTestCommand(gradleWrapper), { install: null, test: 'sh ./gradlew test' });
 });
 
+test('detectTestCommand runs sbt in batch mode for a build.sbt', (t) => {
+  const sbt = repoDir(t, { 'build.sbt': 'scalaVersion := "3.3.1"\n' });
+  assert.deepEqual(detectTestCommand(sbt), { install: null, test: 'sbt --batch test' });
+
+  // sbt resolves its own dependencies, so a package.json without a test
+  // script adds no npm install
+  const withPkg = repoDir(t, { 'build.sbt': '\n', 'package.json': JSON.stringify({ devDependencies: { x: '1' } }) });
+  assert.deepEqual(detectTestCommand(withPkg), { install: null, test: 'sbt --batch test' });
+});
+
+test('detectTestCommand prefers npm test, make test, Maven and Gradle over sbt', (t) => {
+  const npm = repoDir(t, { 'build.sbt': '\n', 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = repoDir(t, { 'build.sbt': '\n', Makefile: 'test:\n\tsbt test\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
+
+  const maven = repoDir(t, { 'build.sbt': '\n', 'pom.xml': '<project/>\n' });
+  assert.deepEqual(detectTestCommand(maven), { install: null, test: 'mvn -B test' });
+
+  const gradle = repoDir(t, { 'build.sbt': '\n', 'build.gradle': '\n', gradlew: '#!/bin/sh\n' });
+  assert.deepEqual(detectTestCommand(gradle), { install: null, test: 'sh ./gradlew test' });
+});
+
 test('detectTestCommand ignores a wrapper path that is not a regular file', (t) => {
   const dir = repoDir(t, { 'build.gradle': '\n' });
   fs.mkdirSync(path.join(dir, 'gradlew'));
