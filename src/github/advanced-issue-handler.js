@@ -242,6 +242,18 @@ class AdvancedIssueHandler {
     return Number.isInteger(target) && sameRange && target >= min && target <= max;
   }
 
+  // The time status reports for the repository's next issue. A wait is drawn
+  // from intervalMinutes, so it never legitimately reaches past
+  // now + intervalMinutes.max; a stored time beyond that (the system clock was
+  // stepped back, a hand edit, or max was lowered since) is shown at that bound,
+  // as the next run caps it. Without intervalMinutes the stored time is shown
+  // as is.
+  effectiveNextIssueTime(repoState, repo, now = Date.now()) {
+    const next = repoState?.nextIssueTime;
+    if (!Number.isFinite(next) || !repo?.intervalMinutes) return next;
+    return Math.min(next, now + this.longestIntervalMs(repo));
+  }
+
   // The longest wait between issues the repository's intervalMinutes allows,
   // with the same default as the roll after each issue; 0 without an interval
   longestIntervalMs(repo) {
@@ -579,10 +591,12 @@ class AdvancedIssueHandler {
     for (const repo of repositories) {
       const repoState = state.repositories[this.findRepoKey(state, repo)] || {};
       const todayState = stale ? {} : repoState;
-      // The next run's reset keeps a pending interval, so it still applies
-      const nextIssueTime = stale && repoState.nextIssueTime > now
-        ? repoState.nextIssueTime
-        : todayState.nextIssueTime;
+      // The next run's reset keeps a pending interval, so it still applies,
+      // bounded by intervalMinutes.max as the run bounds it
+      const pending = this.effectiveNextIssueTime(repoState, repo, now);
+      const nextIssueTime = stale
+        ? (pending > now ? pending : undefined)
+        : pending;
       // An elapsed interval no longer holds the repo back (processRepositories
       // only waits while now < nextIssueTime), so it must not read as a future time
       const waiting = nextIssueTime && now < nextIssueTime;
