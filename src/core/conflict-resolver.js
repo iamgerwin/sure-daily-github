@@ -39,6 +39,12 @@ const ANY_TEST_CALL = /\b(?:test|it)\b(?:\.\w+)*[ \t]*\(/;
 // of a line, optionally async. pytest collects `test`-prefixed functions and
 // methods by default, and unittest runs `test`-prefixed methods.
 const PYTHON_TEST_DEF = /^[ \t]*(?:async[ \t]+)?def[ \t]+test\w*[ \t]*\(/gm;
+// A Swift test: a line whose attributes include Swift Testing's `@Test`
+// (with or without arguments, after other attributes such as `@MainActor`),
+// or an XCTest `func test...(` method, optionally after attributes and
+// modifiers (`override`, `public`, `@MainActor`). Each line counts once, so
+// `@Test func testX()` is one test. Look-alikes such as `@Testable` are not.
+const SWIFT_TEST_LINE = /^[ \t]*(?:@[\w.]+(?:\([^()\n]*\))?[ \t]+)*(?:@(?:Testing\.)?Test(?![\w.])|(?:(?:public|internal|private|fileprivate|open|final|override|nonisolated|static|class)[ \t]+)*func[ \t]+test\w*[ \t]*\()/gm;
 export const SOURCE_HUNK_STRATEGIES = ['push', 'claude', 'escalate'];
 
 // Raised for anything the newer-wins rule must not guess at; the PR is then
@@ -147,12 +153,20 @@ const PYTHON_TEST_FILE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/;
 // older side added. Deno.test registrations are counted like test(...) calls.
 const DENO_TEST_FILE = /_test\.(?:ts|tsx|mts|js|mjs|jsx)$/;
 
+// Swift Package Manager keeps test targets under Tests/ (Tests/<Target>/...),
+// in the root package or a nested one, and the test gate runs `swift test` for
+// a Package.swift. The lowercase tests/ rule above does not match it, so a
+// conflict there kept only the newer side's test methods. Only .swift files
+// count; fixtures and resources under Tests/ stay source files.
+const SWIFT_TEST_FILE = /(?:^|\/)Tests\/.+\.swift$/;
+
 export function isTestFile(file) {
   return TEST_FILE_PATTERNS.some(pattern => pattern.test(file))
     || TEST_FILE_SUFFIX.test(file)
     || GO_TEST_FILE.test(file)
     || PYTHON_TEST_FILE.test(file)
-    || DENO_TEST_FILE.test(file);
+    || DENO_TEST_FILE.test(file)
+    || SWIFT_TEST_FILE.test(file);
 }
 
 const blankOut = (text) => text.replace(/[^\n]/g, ' ');
@@ -262,11 +276,12 @@ const GO_TEST_FUNC = /^func[ \t]+(?:\([^)\n]*\)[ \t]*)?(?:Test|Benchmark|Fuzz|Ex
 // Number of test registrations in `text`, or null when it cannot be told.
 // `file` picks the language: a *_test.go file counts Go test functions, a
 // Python file (`file` ending in .py, wherever it sits) counts `def test...(`
-// functions and methods, and anything else counts JavaScript test(...)/it(...)
-// registrations.
+// functions and methods, a Swift file counts `@Test` and XCTest `func test...(`
+// methods, and anything else counts JavaScript test(...)/it(...) registrations.
 export function countTests(text, file = '') {
   if (GO_TEST_FILE.test(file)) return (text.match(GO_TEST_FUNC) || []).length;
   if (/\.py$/.test(file)) return (text.match(PYTHON_TEST_DEF) || []).length;
+  if (/\.swift$/.test(file)) return (text.match(SWIFT_TEST_LINE) || []).length;
   const count = (text.match(TEST_CALL) || []).length;
   return count === 0 && ANY_TEST_CALL.test(stripCommentsAndStrings(text)) ? null : count;
 }
