@@ -287,12 +287,19 @@ function blockKey(block) {
   return block.slice(start, end).map(normalize).join('\n');
 }
 
+// A line that annotates the definition after it: a decorator or annotation
+// (`@pytest.mark.slow`, `@Test`) or an outer attribute (Rust `#[test]`,
+// `#[tokio::test]`). A Rust inner attribute (`#![...]`)
+// applies to the enclosing item, not the next one, and is not matched.
+const DECORATOR_LINE = /^[ \t]*(?:@|#\[)/;
+
 // Splits added lines into top-level blocks (a whole test(...) call with its
 // body and closing line). A block starts at a least-indented line that does not
 // close a bracket and is not inside a template literal, and takes the blank
-// lines just before it. Decorators (`@pytest.mark.slow`, `@Test()`) stay in the
-// block of the definition they decorate: as blocks of their own, a decorator
-// both sides added identically was kept once, so one side's function lost it.
+// lines just before it. Decorators and attributes (`@pytest.mark.slow`,
+// `@Test()`, `#[test]`) stay in the block of the definition they decorate: as
+// blocks of their own, a decorator both sides added identically was kept once,
+// so one side's function lost it.
 function splitBlocks(lines) {
   const filled = lines.filter(line => !isBlank(line));
   const minIndent = Math.min(...filled.map(indentOf));
@@ -307,7 +314,7 @@ function splitBlocks(lines) {
       continue;
     }
     const topLevel = !inTemplate && indentOf(line) === minIndent && !/^[ \t]*[)\]}]/.test(line);
-    const decorator = topLevel && /^[ \t]*@/.test(line);
+    const decorator = topLevel && DECORATOR_LINE.test(line);
     if (blocks.length === 0 || (topLevel && !decorating)) {
       blocks.push([...blanks, line]);
       decorating = decorator;

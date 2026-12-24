@@ -609,6 +609,30 @@ test('resolveConflicts keeps Python test functions added on both sides', async (
   }
 });
 
+function rustTestFile(...names) {
+  const parts = ['use app::run;\n'];
+  for (const name of names) parts.push(`\n#[test]\nfn ${name}() {\n    assert!(run());\n}\n`);
+  return parts.join('');
+}
+
+// The shared #[test] line was kept once, so the older side's function lost it
+// and cargo test passed without running it
+test('resolveConflicts keeps the #[test] attribute on Rust test functions added on both sides', async (t) => {
+  const dir = await conflictedRepo(t, {
+    base: { 'tests/app.rs': rustTestFile('base') },
+    master: [[{ 'tests/app.rs': rustTestFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'tests/app.rs': rustTestFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file: 'tests/app.rs', hunks: ['union'] }]);
+  const merged = fs.readFileSync(path.join(dir, 'tests/app.rs'), 'utf8');
+  assert.equal(merged, rustTestFile('base', 'feature', 'master'));
+  assert.equal((merged.match(/#\[test\]/g) || []).length, 3);
+});
+
 test('resolveConflicts runs the test-count guard on a Python test file', async (t) => {
   const filler = Array.from({ length: 6 }, (_, i) => `# spacer ${i + 1}\n`).join('');
   const file = (top, bottom) => [
