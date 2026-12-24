@@ -108,8 +108,6 @@ test('runGit still applies repository variables the caller passes explicitly', a
 });
 
 test('runGit ignores ambient GIT_* variables that would redirect it to another repository', async () => {
-  const fs = await import('node:fs');
-  const path = await import('node:path');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-git-env-'));
   try {
     const outer = path.join(root, 'outer');
