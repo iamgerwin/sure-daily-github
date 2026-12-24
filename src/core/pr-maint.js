@@ -236,6 +236,10 @@ function decidePr(pr, repoLedger, opts) {
   };
 
   if (pr.labels.includes(PAUSED)) return { ...row, skip: 'paused', blocker: `\`${PAUSED}\`` };
+  // A partial label list can hide automation-paused or needs-human (whose
+  // absence ends an escalation as cleared by a human): hold the PR, with no
+  // write and no ledger update, until every label is read
+  if (pr.labelsIncomplete) return { ...row, skip: 'labels', blocker: 'labels could not all be read' };
   // Planning on a partial label list could miss the kill switch or an
   // escalation, or add a second lifecycle label: leave the PR for a human
   if (pr.labelsComplete === false) {
