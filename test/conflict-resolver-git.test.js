@@ -632,6 +632,54 @@ test('resolveConflicts runs the test-count guard on a Python test file', async (
   assert.match(result.reason, /resolution keeps \d+ tests, fewer than/);
 });
 
+function junitTestFile(...names) {
+  const parts = ['package com.acme;\n\nimport org.junit.jupiter.api.Test;\n\nclass AppTest {\n'];
+  for (const name of names) parts.push(`\n    @Test\n    void ${name}() {\n        assert true;\n    }\n`);
+  parts.push('}\n');
+  return parts.join('');
+}
+
+// Maven/Gradle tests were source files: newer-wins kept only one side's methods
+test('resolveConflicts keeps JUnit test methods added on both sides', async (t) => {
+  const file = 'core/src/test/java/com/acme/AppTest.java';
+  const dir = await conflictedRepo(t, {
+    base: { [file]: junitTestFile('base') },
+    master: [[{ [file]: junitTestFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ [file]: junitTestFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), junitTestFile('base', 'feature', 'master'));
+});
+
+test('resolveConflicts runs the test-count guard on a JUnit test file', async (t) => {
+  const file = 'src/test/java/AppTest.java';
+  const filler = Array.from({ length: 6 }, (_, i) => `    // spacer ${i + 1}\n`).join('');
+  const body = (top, bottom) => [
+    'class AppTest {\n',
+    ...top.map(name => `    @Test void ${name}() {}\n`),
+    filler,
+    '    @Test void three() {}\n',
+    ...bottom.map(name => `    @Test void ${name}() {}\n`),
+    '}\n'
+  ].join('');
+  // master deletes three() cleanly; both sides add a test at the top
+  const dir = await conflictedRepo(t, {
+    base: { [file]: body([], ['four']) },
+    master: [[{ [file]: body(['master'], []).replace('    @Test void three() {}\n', '') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ [file]: body(['feature'], ['four']) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.equal(result.file, file);
+  assert.match(result.reason, /resolution keeps \d+ tests, fewer than/);
+});
+
 test('resolveConflicts resolves a file that already had a marker-like line outside the hunks', async (t) => {
   // A Markdown heading underlined with exactly seven "=" reads like a separator
   const readme = (overrides) => `License\n=======\n\n${numbered(overrides)}`;

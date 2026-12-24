@@ -458,3 +458,45 @@ test('unionHunk keeps a multi-line decorator with its function', () => {
     [...decorated('ours'), ...decorated('theirs')]
   );
 });
+
+test('isTestFile matches Java and Kotlin files under a Maven or Gradle src/test tree', () => {
+  for (const file of ['src/test/java/com/acme/AppTest.java', 'core/src/test/java/a/B.java',
+    'src/test/kotlin/com/acme/AppTest.kt', 'modules/api/src/test/kotlin/ApiTest.kt', 'src/test/java/Mixed.kt']) {
+    assert.equal(isTestFile(file), true, file);
+  }
+  for (const file of ['src/main/java/com/acme/App.java', 'src/test/a.js', 'src/test/resources/data.json',
+    'src/test/java/App.java.orig', 'src/test/scala/AppSpec.scala', 'src/test/java/', 'mysrc/test/java/A.java',
+    'src/testing/java/A.java']) {
+    assert.equal(isTestFile(file), false, file);
+  }
+});
+
+test('countTests counts JUnit-annotated test methods in a Java or Kotlin file', () => {
+  const java = [
+    'class AppTest {\n',
+    '    @Test\n',
+    '    void plain() {}\n',
+    '    @Test(expected = IllegalStateException.class)\n',
+    '    public void junit4() {}\n',
+    '    @ParameterizedTest\n',
+    '    @ValueSource(ints = {1, 2})\n',
+    '    void parameterized(int n) {}\n',
+    '    @RepeatedTest(3)\n',
+    '    void repeated() {}\n',
+    '    @TestFactory Stream<DynamicTest> factory() { return Stream.empty(); }\n',
+    '    @Disabled @Test void disabled() {}\n',
+    '    @org.junit.jupiter.api.Test\n',
+    '    void qualified() {}\n',
+    '    @TestInstance(Lifecycle.PER_CLASS)\n',
+    '    @Tests\n',
+    '    @BeforeEach void setUp() {}\n',
+    '    void testHelper() { new Test(); }\n',
+    '}\n'
+  ].join('');
+  assert.equal(countTests(java, 'src/test/java/AppTest.java'), 7);
+  assert.equal(countTests('class ApiTest {\n    @Test fun works() {}\n    @Test\n    fun other() {}\n}\n',
+    'src/test/kotlin/ApiTest.kt'), 2);
+  // A Java file under the root test/ directory is counted the same way
+  assert.equal(countTests(java, 'test/AppTest.java'), 7);
+  assert.equal(countTests('class Helper {}\n', 'src/test/java/Helper.java'), 0);
+});
