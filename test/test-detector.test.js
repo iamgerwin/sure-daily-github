@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { scrubEnv } from '../src/utils/git.js';
-import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure, MAKE_TEST_COMMAND } from '../src/utils/test-detector.js';
+import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure, MAKE_TEST_COMMAND, TOX_TEST_COMMAND } from '../src/utils/test-detector.js';
 
 function repoDir(t, files = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-detect-'));
@@ -581,6 +581,56 @@ test('detectTestCommand prefers npm test, make test, Go and dotnet over zig', (t
   assert.deepEqual(detectTestCommand(dotnet), { install: null, test: 'dotnet test' });
 });
 
+const TOX = { install: null, test: TOX_TEST_COMMAND };
+
+test('detectTestCommand runs tox for a tox.ini or tox.toml at the root', (t) => {
+  assert.equal(TOX_TEST_COMMAND, 'tox');
+  for (const file of ['tox.ini', 'tox.toml']) {
+    const dir = repoDir(t, { [file]: '[tox]\nenvlist = py\n', 'pyproject.toml': '[project]\nname = "x"\n' });
+    assert.deepEqual(detectTestCommand(dir), TOX, file);
+    // tox installs into its own environments, even with installDeps on
+    assert.deepEqual(detectTestCommand(dir, {}, { installDeps: true }), TOX, file);
+    assert.deepEqual(detectTestCommand(dir, {}, { installDeps: false }), TOX, file);
+  }
+
+  // A package.json with dependencies but no test script does not add an npm install
+  const withDeps = repoDir(t, { 'tox.ini': '[tox]\n', 'package.json': JSON.stringify({ name: 'x', devDependencies: { a: '1' } }) });
+  assert.deepEqual(detectTestCommand(withDeps), TOX);
+});
+
+test('detectTestCommand skips tox config that is not a regular file at the root', (t) => {
+  const dirNamed = repoDir(t);
+  fs.mkdirSync(path.join(dirNamed, 'tox.ini'));
+  assert.equal(detectTestCommand(dirNamed), null);
+
+  const nested = repoDir(t);
+  fs.mkdirSync(path.join(nested, 'python'));
+  fs.writeFileSync(path.join(nested, 'python', 'tox.ini'), '[tox]\n');
+  assert.equal(detectTestCommand(nested), null);
+
+  // A Python project without tox has no command the gate can run
+  assert.equal(detectTestCommand(repoDir(t, { 'pyproject.toml': '[project]\nname = "x"\n' })), null);
+});
+
+test('detectTestCommand prefers testCommand, npm test, make test, Go, dotnet and zig over tox', (t) => {
+  const configured = repoDir(t, { 'tox.ini': '[tox]\n' });
+  assert.deepEqual(detectTestCommand(configured, { testCommand: 'tox -e py312' }), { install: null, test: 'tox -e py312' });
+
+  const npm = repoDir(t, { 'tox.ini': '[tox]\n', 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = repoDir(t, { 'tox.ini': '[tox]\n', Makefile: 'test:\n\tpytest\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
+
+  const go = repoDir(t, { 'tox.toml': '', 'go.mod': 'module x\n' });
+  assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
+
+  const dotnet = repoDir(t, { 'tox.ini': '[tox]\n', 'App.csproj': '' });
+  assert.deepEqual(detectTestCommand(dotnet), { install: null, test: 'dotnet test' });
+
+  const zig = repoDir(t, { 'tox.ini': '[tox]\n', 'build.zig': ZIG_BUILD });
+  assert.deepEqual(detectTestCommand(zig), { install: null, test: 'zig build test' });
+});
 test('detectTestCommand returns null without a runnable suite', (t) => {
   assert.equal(detectTestCommand(repoDir(t, { Makefile: 'build:\n\tcc x.c\n' })), null);
   assert.equal(detectTestCommand(repoDir(t)), null);

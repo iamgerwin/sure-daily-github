@@ -205,6 +205,16 @@ function hasZigTestStep(dir) {
   return text !== null && ZIG_TEST_STEP.test(text.replace(/\/\/.*$/gm, ''));
 }
 
+// A tox.ini or tox.toml at the root is a Python project's own way to run its
+// suite: tox builds each environment, installs the project and its test
+// dependencies into it and runs the configured commands, so there is no
+// install step. Plain `tox` runs the default env list; an interpreter it
+// lists that the host lacks fails the gate rather than being skipped, so a
+// skipped-everything run can never pass it. Set testCommand (e.g.
+// `tox -e py312`) to pick environments. Only a regular file counts.
+const TOX_CONFIG_FILES = ['tox.ini', 'tox.toml'];
+export const TOX_TEST_COMMAND = 'tox';
+
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
@@ -246,6 +256,11 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
 
   if (hasZigTestStep(dir)) {
     return { install: null, test: 'zig build test' };
+  }
+
+  // tox installs into its own environments, so no npm install runs for it
+  if (TOX_CONFIG_FILES.some(file => isFile(dir, file))) {
+    return { install: null, test: TOX_TEST_COMMAND };
   }
 
   return null;

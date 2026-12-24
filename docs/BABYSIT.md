@@ -211,7 +211,8 @@ interpreter gap completely requires running the engine in a container.
    `mvnw` / `gradlew` wrapper when committed, or `deno task test` (when a
    `test` task is defined) or `deno test` for a `deno.json` or `deno.jsonc`, or
    `dotnet test` for a lone root solution or .NET project, or
-   `zig build test` for a `build.zig` that declares a `test` step). If no test
+   `zig build test` for a `build.zig` that declares a `test` step, or `tox`
+   for a root `tox.ini` or `tox.toml`). If no test
    command can be found, nothing is pushed. Set `testCommand: "true"` to opt a
    repository out deliberately. Afterwards HEAD must still be the tested
    commit and tracked files unmodified.
