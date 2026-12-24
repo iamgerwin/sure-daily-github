@@ -114,8 +114,44 @@ test('a corrupt ledger reports that the original was kept at .bak', (t) => {
   new BabysitterLedger({ filePath });
 
   assert.equal(errors.length, 1);
-  assert.match(errors[0], /babysitter ledger/);
+  assert.match(errors[0], /Error loading babysitter ledger/);
   assert.ok(errors[0].includes(`the original is kept at ${filePath}.bak`), errors[0]);
+});
+
+test('a ledger that cannot be copied to .bak is not reported as kept there', (t) => {
+  const filePath = tmpLedgerPath();
+  // A directory at the ledger path fails both the read and the copy
+  fs.mkdirSync(filePath, { recursive: true });
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
+
+  const ledger = new BabysitterLedger({ filePath });
+  assert.deepEqual(ledger.data, { version: 1, comments: {}, prs: {}, deliveries: {}, pushIntents: {}, cursor: null });
+  assert.equal(fs.existsSync(`${filePath}.bak`), false);
+  assert.equal(errors.length, 1);
+  assert.doesNotMatch(errors[0], /is kept at/);
+  assert.match(errors[0], /could not be copied to .*\.bak .*the next save replaces it/);
+});
+
+const permissionSkip = process.platform === 'win32'
+  ? 'chmod does not restrict reads on Windows'
+  : (process.getuid?.() === 0 && 'root reads any file');
+
+test('an unreadable (permission denied) ledger starts empty and says no backup was kept', { skip: permissionSkip }, (t) => {
+  const filePath = tmpLedgerPath();
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, JSON.stringify({ comments: { [key]: { state: 'noted' } } }));
+  fs.chmodSync(filePath, 0o000);
+  t.after(() => fs.chmodSync(filePath, 0o600));
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
+
+  const ledger = new BabysitterLedger({ filePath });
+  assert.equal(ledger.shouldProcess(key), true);
+  assert.equal(fs.existsSync(`${filePath}.bak`), false);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /EACCES/);
+  assert.match(errors[0], /could not be copied/);
 });
 
 test('a ledger whose backup cannot be written says the next save replaces it', (t) => {
