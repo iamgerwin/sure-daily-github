@@ -45,12 +45,16 @@ function lockFilePath() {
 // lock refresh re-reading it does not repeat the warning.
 let warnedStaleValue;
 
+function parseStaleMs(raw) {
+  const text = String(raw ?? '').trim();
+  const ms = Number(text);
+  return { text, ms, valid: /^[0-9]+$/.test(text) && Number.isSafeInteger(ms) && ms > 0 };
+}
+
 export function staleMs(...args) {
   const fromEnv = args.length === 0;
   const raw = fromEnv ? process.env.SDG_RUN_LOCK_STALE_MS : args[0];
-  const text = String(raw ?? '').trim();
-  const ms = Number(text);
-  const valid = /^[0-9]+$/.test(text) && Number.isSafeInteger(ms) && ms > 0;
+  const { text, ms, valid } = parseStaleMs(raw);
   if (fromEnv && (valid || text === '')) warnedStaleValue = undefined;
   if (valid) return ms;
   if (fromEnv && text !== '' && warnedStaleValue !== raw) {
@@ -58,6 +62,16 @@ export function staleMs(...args) {
     logger.warn('Ignoring SDG_RUN_LOCK_STALE_MS (expected a positive whole number of milliseconds); using the 2-hour default', { value: raw });
   }
   return DEFAULT_STALE_MS;
+}
+
+// The raw SDG_RUN_LOCK_STALE_MS when it is set but not a positive whole number
+// of milliseconds (`4h`, `-1`, `0`, `1e7`), else null. Such a value falls back
+// to the 2-hour default (staleMs warns about it once), so a run raised past 2
+// hours on purpose (long test suites) can have its lock reclaimed by a
+// concurrent run that then races it.
+export function invalidRunLockStaleMs(raw = process.env.SDG_RUN_LOCK_STALE_MS) {
+  const { text, valid } = parseStaleMs(raw);
+  return text === '' || valid ? null : raw;
 }
 
 // Contents of each lock this process currently holds, by path. A lock naming
