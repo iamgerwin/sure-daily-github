@@ -66,8 +66,9 @@ if [ -z "${HEARTBEAT_MAX_AGE_MINUTES+set}" ]; then
   HEARTBEAT_MAX_AGE_MINUTES="$(dotenv_value HEARTBEAT_MAX_AGE_MINUTES)"
 fi
 HEARTBEAT_MAX_AGE_MINUTES="${HEARTBEAT_MAX_AGE_MINUTES:-0}"
-# Touched on every hang restart; a heartbeat not newer than it means the
-# restarted scheduler never wrote one, so another restart would not help
+# Rewritten on every hang restart with the heartbeat's mtime at that moment; a
+# heartbeat not newer than it, or still at that mtime, means the restarted
+# scheduler never wrote one, so another restart would not help
 HANG_RESTART_MARKER="$APP_DIR/logs/health-check-hang-restart"
 
 mkdir -p "$(dirname "$LOG_FILE")"
@@ -130,14 +131,33 @@ if [ "$HEARTBEAT_MAX_AGE_MINUTES" -gt 0 ]; then
   if [ ! -f "$HEARTBEAT_FILE" ]; then
     log "⚠️  No scheduler heartbeat at $HEARTBEAT_FILE yet; skipping the hang check"
   else
-    AGE_SECONDS=$(( $(date +%s) - $(stat -c %Y "$HEARTBEAT_FILE") ))
-    if [ "$AGE_SECONDS" -gt $(( HEARTBEAT_MAX_AGE_MINUTES * 60 )) ]; then
+    HEARTBEAT_MTIME=$(stat -c %Y "$HEARTBEAT_FILE")
+    AGE_SECONDS=$(( $(date +%s) - HEARTBEAT_MTIME ))
+    # Measured as a distance, as the run lock and the conflict-fixer ledger
+    # measure their timestamps: after the clock is stepped back (a reboot
+    # before NTP sync, a corrected RTC), a heartbeat written before the step is
+    # dated in the future. A plain difference is then negative, so a scheduler
+    # that hangs would go unnoticed until the clock caught up with its last
+    # tick, which may be hours or years later. A live scheduler rewrites the
+    # heartbeat on its next tick, so only a step larger than the limit counts.
+    if [ "$AGE_SECONDS" -lt 0 ]; then
+      HEARTBEAT_AGE_TEXT="$(( -AGE_SECONDS / 60 )) minutes in the future (the clock was set back after it was written)"
+      AGE_DISTANCE=$(( -AGE_SECONDS ))
+    else
+      HEARTBEAT_AGE_TEXT="$(( AGE_SECONDS / 60 )) minutes old"
+      AGE_DISTANCE=$AGE_SECONDS
+    fi
+    if [ "$AGE_DISTANCE" -gt $(( HEARTBEAT_MAX_AGE_MINUTES * 60 )) ]; then
       HEARTBEAT_INFO="owner $(stat -c %U "$HEARTBEAT_FILE"), directory owner $(stat -c %U "$(dirname "$HEARTBEAT_FILE")")"
-      if [ -f "$HANG_RESTART_MARKER" ] && ! [ "$HEARTBEAT_FILE" -nt "$HANG_RESTART_MARKER" ]; then
-        log "❌ Scheduler heartbeat is $(( AGE_SECONDS / 60 )) minutes old and was not refreshed after the hang restart at $(date -d "@$(stat -c %Y "$HANG_RESTART_MARKER")" '+%Y-%m-%d %H:%M:%S'). Not restarting again: check that the service can write $HEARTBEAT_FILE ($HEARTBEAT_INFO) and that it uses the same SDG_HEARTBEAT_FILE"
+      # A heartbeat dated in the future is always newer than the marker, so the
+      # marker also records the heartbeat's mtime at the restart: the same
+      # mtime afterwards means the restarted scheduler never rewrote it either
+      if [ -f "$HANG_RESTART_MARKER" ] && { ! [ "$HEARTBEAT_FILE" -nt "$HANG_RESTART_MARKER" ] \
+          || [ "$(cat "$HANG_RESTART_MARKER" 2>/dev/null)" = "$HEARTBEAT_MTIME" ]; }; then
+        log "❌ Scheduler heartbeat is $HEARTBEAT_AGE_TEXT and was not refreshed after the hang restart at $(date -d "@$(stat -c %Y "$HANG_RESTART_MARKER")" '+%Y-%m-%d %H:%M:%S'). Not restarting again: check that the service can write $HEARTBEAT_FILE ($HEARTBEAT_INFO) and that it uses the same SDG_HEARTBEAT_FILE"
       else
-        log "⚠️  Scheduler heartbeat is $(( AGE_SECONDS / 60 )) minutes old (limit ${HEARTBEAT_MAX_AGE_MINUTES}, $HEARTBEAT_INFO). Restarting hung service..."
-        touch "$HANG_RESTART_MARKER"
+        log "⚠️  Scheduler heartbeat is $HEARTBEAT_AGE_TEXT (limit ${HEARTBEAT_MAX_AGE_MINUTES}, $HEARTBEAT_INFO). Restarting hung service..."
+        printf '%s\n' "$HEARTBEAT_MTIME" > "$HANG_RESTART_MARKER"
         restart_service
       fi
     fi

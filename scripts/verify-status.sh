@@ -198,9 +198,19 @@ echo ""
 echo "6️⃣  Scheduler Heartbeat:"
 if [ -f "$HEARTBEAT_FILE" ]; then
   LAST_TICK=$(sed -n 's/.*"lastTickAt"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$HEARTBEAT_FILE")
-  AGE_SECONDS=$(( $(date +%s) - $(stat -c %Y "$HEARTBEAT_FILE") ))
-  [ "$AGE_SECONDS" -lt 0 ] && AGE_SECONDS=0
-  echo "   Last tick: ${LAST_TICK:-unknown} ($(( AGE_SECONDS / 60 )) minutes ago)"
+  HEARTBEAT_MTIME=$(stat -c %Y "$HEARTBEAT_FILE")
+  AGE_SECONDS=$(( $(date +%s) - HEARTBEAT_MTIME ))
+  # A heartbeat dated in the future (the clock was stepped back after it was
+  # written) is as far from now as one that old; health-check.sh measures it
+  # as that distance, so the hang check below does too
+  HEARTBEAT_AGE_WORD="older"
+  if [ "$AGE_SECONDS" -lt 0 ]; then
+    AGE_SECONDS=$(( -AGE_SECONDS ))
+    HEARTBEAT_AGE_WORD="further in the future"
+    echo "   Last tick: ${LAST_TICK:-unknown} ($(( AGE_SECONDS / 60 )) minutes in the future; the clock was set back after it was written)"
+  else
+    echo "   Last tick: ${LAST_TICK:-unknown} ($(( AGE_SECONDS / 60 )) minutes ago)"
+  fi
 else
   echo "   ❌ No scheduler heartbeat at $HEARTBEAT_FILE (the scheduler writes it on start and on every tick)"
 fi
@@ -213,10 +223,13 @@ if [ "$HANG_LIMIT" = "invalid" ]; then
 elif [ -n "$HANG_LIMIT" ]; then
   echo "   Hang check: restart after ${HANG_LIMIT} minutes without a tick"
   if [ -f "$HEARTBEAT_FILE" ] && [ "$AGE_SECONDS" -gt $(( HANG_LIMIT * 60 )) ]; then
-    if [ -f "$HANG_RESTART_MARKER" ] && ! [ "$HEARTBEAT_FILE" -nt "$HANG_RESTART_MARKER" ]; then
+    # The marker holds the heartbeat's mtime at the restart, as health-check.sh
+    # writes it, so a future-dated heartbeat left unchanged is caught as well
+    if [ -f "$HANG_RESTART_MARKER" ] && { ! [ "$HEARTBEAT_FILE" -nt "$HANG_RESTART_MARKER" ] \
+        || [ "$(cat "$HANG_RESTART_MARKER" 2>/dev/null)" = "$HEARTBEAT_MTIME" ]; }; then
       echo "   ❌ Heartbeat not refreshed since the hang restart at $(date -d "@$(stat -c %Y "$HANG_RESTART_MARKER")" '+%Y-%m-%d %H:%M:%S'); the health check will not restart again (see $LOG_DIR/health-check.log)"
     else
-      echo "   ⚠️  Heartbeat is older than the limit; the next health check restarts the service"
+      echo "   ⚠️  Heartbeat is $HEARTBEAT_AGE_WORD than the limit; the next health check restarts the service"
     fi
   fi
 fi
