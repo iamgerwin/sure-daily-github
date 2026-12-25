@@ -1540,3 +1540,77 @@ test('a timed-out test gate logs the output tail, as a failed one does', async (
   assert.equal(warn.mock.calls[1].arguments[0], 'Babysit test gate failed');
   assert.equal(warn.mock.calls[1].arguments[1].output, meta.output);
 });
+
+// Runs one fix for inlineAlice with the given engine work and repository
+// config, and checks that the guard stopped it before anything was pushed
+async function assertFixRefused(t, { implement, repoCfg = {} }, expected) {
+  const state = useTmpState(t);
+  const remote = setupRemote();
+  const { client, calls } = stubClient({ pulls: { 7: pull(remote.headSha) }, reviewComments: [inlineAlice] });
+  const { engine } = stubEngine({
+    actions: { 'review_comment:11': 'fix' },
+    implement: (ctx) => {
+      implement(ctx, remote);
+      return { ok: true, report: implemented(ctx.items) };
+    }
+  });
+  const repositories = [{ owner: 'me', repo: 'demo', enabled: true, testCommand: 'test ! -f broken.txt', ...repoCfg }];
+
+  const result = await babysitter(remote, client, engine).execute(makeConfig({}, repositories));
+  const pr = result.results[0];
+  assert.equal(pr.success, false);
+  assert.equal(pr.commitSha, null);
+  assert.equal(pr.counts.addressed, 0);
+  assert.match(pr.failures[0].error, expected);
+  assert.equal(remote.remote('rev-parse', 'refs/heads/feature'), remote.headSha, 'nothing pushed');
+  assert.equal(calls.replies.length, 0, 'no reply while a retry is pending');
+  const entry = state.ledger().comments['me/demo#7/review_comment:11'];
+  assert.equal(entry.attempts, 1);
+  assert.notEqual(entry.state, 'addressed');
+}
+
+test('a fix reported as implemented without any change is not pushed', async (t) => {
+  await assertFixRefused(t, { implement: () => {} }, /engine made no changes/);
+});
+
+test('a fix that amends the PR head commit is refused as rewritten history', async (t) => {
+  await assertFixRefused(t, {
+    implement: ({ cwd }) => {
+      fs.writeFileSync(path.join(cwd, 'app.txt'), 'v3\n');
+      execFileSync('git', ['commit', '-q', '-a', '--amend', '--no-edit'], { cwd });
+    }
+  }, /engine rewrote existing PR history/);
+});
+
+test('a fix that adds a merge commit on top of the PR head is refused', async (t) => {
+  await assertFixRefused(t, {
+    implement: ({ cwd }) => {
+      execFileSync('git', ['checkout', '-q', '-b', 'side'], { cwd });
+      commitFile(cwd, 'side.txt', 'fix: side change');
+      execFileSync('git', ['checkout', '-q', '-'], { cwd });
+      commitFile(cwd, 'main-line.txt', 'fix: main-line change');
+      execFileSync('git', ['merge', '-q', '--no-ff', '--no-edit', 'side'], { cwd });
+    }
+  }, /engine created merge commits/);
+});
+
+test('a test command that commits is refused: only the tested commit may be pushed', async (t) => {
+  await assertFixRefused(t, {
+    implement: ({ cwd }) => commitFile(cwd, 'fix.txt', 'fix: thing'),
+    repoCfg: { testCommand: 'git commit -q --allow-empty -m "chore: sneaked in by the tests"' }
+  }, /tests moved HEAD away from the tested commit/);
+});
+
+test('a test command that edits a tracked file is refused', async (t) => {
+  await assertFixRefused(t, {
+    implement: ({ cwd }) => commitFile(cwd, 'fix.txt', 'fix: thing'),
+    repoCfg: { testCommand: 'echo tampered >> app.txt' }
+  }, /tests modified tracked files/);
+});
+
+test('a test command that stages a change to a tracked file is refused', async (t) => {
+  await assertFixRefused(t, {
+    implement: ({ cwd }) => commitFile(cwd, 'fix.txt', 'fix: thing'),
+    repoCfg: { testCommand: 'echo tampered >> app.txt && git add app.txt' }
+  }, /tests modified tracked files/);
+});
