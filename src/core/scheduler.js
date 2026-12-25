@@ -18,6 +18,9 @@ class Scheduler {
     this.running = false;
     this.executing = false;
     this.executionStartedAt = null;
+    // 'execution' or 'babysit' while a tick is in flight, else null. The hang
+    // limit covers the whole tick, so the logs name which part is running.
+    this.phase = null;
     // Set by a shutdown signal that arrived mid-execution; called once it ends
     this.pendingExit = null;
   }
@@ -27,14 +30,17 @@ class Scheduler {
   async runScheduledTask(config) {
     if (this.executing) {
       const startedAt = new Date(this.executionStartedAt).toISOString();
+      const phase = this.phase;
       const limitMs = maxExecutionMs();
       if (limitMs > 0 && Date.now() - this.executionStartedAt > limitMs) {
-        // A hung execution: withhold the heartbeat so the health check restarts us
-        logger.error('Previous execution exceeded SDG_MAX_EXECUTION_MINUTES, not refreshing the heartbeat', { startedAt });
+        // A hung execution: withhold the heartbeat so the health check restarts
+        // us. The limit spans the babysit scan too, so name the running phase:
+        // a long but healthy scan here means the limit is set too low.
+        logger.error('Previous execution exceeded SDG_MAX_EXECUTION_MINUTES, not refreshing the heartbeat', { startedAt, phase });
       } else {
         // A skipped tick still proves the timer fires
         writeHeartbeat();
-        logger.warn('Previous execution still in progress, skipping this run', { startedAt });
+        logger.warn('Previous execution still in progress, skipping this run', { startedAt, phase });
       }
       return { skipped: true };
     }
@@ -43,6 +49,7 @@ class Scheduler {
 
     this.executing = true;
     this.executionStartedAt = Date.now();
+    this.phase = 'execution';
     logger.info('Scheduled task triggered');
     try {
       const result = await executor.execute(config);
@@ -56,7 +63,10 @@ class Scheduler {
         logger.error('Scheduled task had failures', { summary: result.summary, failures: describeFailures(result.results) });
       }
       // A shutdown requested during the execution skips the babysit scan
-      if (!this.pendingExit) await this.runScheduledBabysit(config);
+      if (!this.pendingExit && config.babysit?.enabled) {
+        this.phase = 'babysit';
+        await this.runScheduledBabysit(config);
+      }
       return result;
     } catch (error) {
       logger.error('Scheduled task failed', { error: error.message });
@@ -64,6 +74,7 @@ class Scheduler {
     } finally {
       this.executing = false;
       this.executionStartedAt = null;
+      this.phase = null;
       if (this.pendingExit) {
         const exit = this.pendingExit;
         this.pendingExit = null;

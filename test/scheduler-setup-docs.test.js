@@ -45,3 +45,13 @@ test('the scheduler guide log examples carry the fields the code logs', () => {
 
   assert.deepEqual(Object.keys(exampleMeta('Execution completed')), Object.keys(summarizeResults([])));
 });
+
+// The scheduler keeps a tick in flight through the babysit scan, so a limit
+// sized for the commit/issue execution alone restarts a healthy scan
+test('the scheduler guide says SDG_MAX_EXECUTION_MINUTES covers the babysit scan', () => {
+  const hung = section('Hung scheduler detection');
+  assert.match(hung, /babysit scan that follows the execution counts as in flight/);
+  assert.match(hung, /`phase` field \(`execution` or `babysit`\)/);
+  const scheduler = fs.readFileSync(path.join(root, 'src/core/scheduler.js'), 'utf8');
+  assert.match(scheduler, /this\.phase = 'babysit'/);
+});
