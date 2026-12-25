@@ -35,17 +35,39 @@ export const REPLY_MARKER = '<!-- sdg-babysit -->';
 export const ATTRIBUTION_PATTERN = /Co-Authored-By|Generated[ -]with|^[ \t]*[A-Za-z][\w-]*-by:.*(?:\bClaude\b|\bAnthropic\b|@anthropic\.com)|\u{1F916}/imu;
 
 // Credentials a reply must never publish: GitHub classic, OAuth, user, server
-// and refresh tokens, fine-grained PATs, and Anthropic API keys. The engine
+// and refresh tokens, fine-grained PATs, Anthropic API keys, AWS access key
+// IDs and PEM private keys (the last two below). The engine
 // reads the PR checkout and its own output, so a key from a planted file or a
 // failing command can end up in its reasoning; the length floor leaves bare
 // prefixes and identifiers such as `ghs_token` readable.
 const SECRET_TOKEN_PATTERN = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,})/g;
+// AWS access key IDs (long-term AKIA and temporary ASIA): the fixed prefix and
+// exactly 16 upper-case letters or digits, so ordinary words never match
+const AWS_ACCESS_KEY_PATTERN = /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g;
+// A PEM private key (RSA, EC, DSA, OPENSSH, PKCS#8, encrypted), from its BEGIN
+// line through its END line. A block cut short (truncated reasoning, a quoted
+// head of the file) has no END line, so it is redacted to the end of the text:
+// even a partial key body must not be posted.
+const PRIVATE_KEY_PATTERN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g;
 export const REDACTED = '[redacted]';
 
 // Replies are queued in the ledger and posted publicly, so engine-written text
 // is redacted rather than refused: the reviewer still gets the reply.
+// A trailing REPLY_MARKER is kept even when an unterminated key block runs
+// into it, so the reply is still recognized as babysit's own and never triaged.
 export function redactSecrets(text) {
-  return String(text).replace(SECRET_TOKEN_PATTERN, REDACTED);
+  const value = String(text);
+  const marked = value.endsWith(REPLY_MARKER);
+  const body = marked ? value.slice(0, -REPLY_MARKER.length) : value;
+  const redacted = body
+    .replace(PRIVATE_KEY_PATTERN, REDACTED)
+    .replace(SECRET_TOKEN_PATTERN, REDACTED)
+    .replace(AWS_ACCESS_KEY_PATTERN, REDACTED);
+  if (!marked) return redacted;
+  // An unterminated block also takes the line break(s) before the marker;
+  // put them back so the marker stays on its own line
+  const gap = /\s$/.test(redacted) ? '' : body.match(/\s*$/)[0];
+  return `${redacted}${gap}${REPLY_MARKER}`;
 }
 
 // GitHub rejects a comment body over 65,536 characters with a 422. The body is

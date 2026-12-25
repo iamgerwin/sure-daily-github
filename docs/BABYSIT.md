@@ -241,7 +241,11 @@ interpreter gap completely requires running the engine in a container.
    Every reply body, and the reasoning kept in the ledger, has credentials
    replaced with `[redacted]` before it is queued: GitHub tokens (`ghp_`,
    `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`) and Anthropic keys
-   (`sk-ant-`) of 20 or more characters after the prefix. The engine reads
+   (`sk-ant-`) of 20 or more characters after the prefix, AWS access key IDs
+   (`AKIA` or `ASIA` followed by exactly 16 upper-case letters or digits), and
+   PEM private keys (`-----BEGIN ... PRIVATE KEY-----` through its matching
+   `-----END ... PRIVATE KEY-----` line, or to the end of the text when the
+   block was cut short, so a partial key is never posted). The engine reads
    PR code and command output, so its reasoning can quote a key; the reply is
    still posted, without it.
 

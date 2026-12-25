@@ -13,7 +13,9 @@ import {
   mentionFor,
   normalizeComments,
   redactSecrets,
-  REDACTED
+  REDACTED,
+  inlineReplyBody,
+  summaryCommentBody
 } from '../src/core/babysitter.js';
 import { BABYSIT_DEFAULTS } from '../src/config/loader.js';
 import { MAX_ATTEMPTS } from '../src/utils/babysitter-ledger.js';
@@ -195,6 +197,55 @@ test('redactSecrets hides GitHub tokens and Anthropic keys but leaves prefixes a
   const text = 'Tokens start with ghp_ or github_pat_; rename ghs_token and gho_cache_dir. Mail a@b.c';
   assert.equal(redactSecrets(text), text);
   assert.equal(redactSecrets(`${FAKE_TOKENS.classic}\n${FAKE_TOKENS.anthropic}`), `${REDACTED}\n${REDACTED}`);
+});
+
+// Built from pieces so no scanner flags the fixtures as real credentials
+const FAKE_AWS_KEYS = ['AK' + 'IA' + 'IOSFODNN7EXAMPLE', 'AS' + 'IA' + 'Y34FZKBOKMUTVV7A'];
+const PEM_BEGIN = '-----BEGIN ' + 'RSA PRIVATE KEY-----';
+const PEM_END = '-----END ' + 'RSA PRIVATE KEY-----';
+const FAKE_PEM = `${PEM_BEGIN}\nMIIEowIBAAKCAQEA${'q'.repeat(60)}\n${'Z'.repeat(64)}\n${PEM_END}`;
+
+test('redactSecrets hides AWS access key IDs but leaves look-alike words', () => {
+  for (const key of FAKE_AWS_KEYS) {
+    assert.equal(redactSecrets(`aws_access_key_id = ${key}`), `aws_access_key_id = ${REDACTED}`);
+  }
+  // Too short, too long, lower case, or another prefix: not a key ID
+  const text = 'AKIA123 AKIAIOSFODNN7EXAMPLEX akiaiosfodnn7example AKIDIOSFODNN7EXAMPLE';
+  assert.equal(redactSecrets(text), text);
+});
+
+test('redactSecrets hides a whole PEM private key block and keeps the text around it', () => {
+  assert.equal(redactSecrets(`found in fixtures/id_rsa:\n${FAKE_PEM}\nrotate it`), `found in fixtures/id_rsa:\n${REDACTED}\nrotate it`);
+  const openssh = `${'-----BEGIN ' + 'OPENSSH PRIVATE KEY-----'}\nb3BlbnNzaC1rZXktdjEA\n${'-----END ' + 'OPENSSH PRIVATE KEY-----'}`;
+  assert.equal(redactSecrets(`a ${openssh} b ${FAKE_PEM} c`), `a ${REDACTED} b ${REDACTED} c`);
+  // Public keys and certificates are not secrets
+  const cert = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----';
+  assert.equal(redactSecrets(cert), cert);
+});
+
+test('redactSecrets hides an unterminated private key to the end but keeps the reply marker', () => {
+  const partial = `${PEM_BEGIN}\nMIIEowIBAAKCAQEA${'q'.repeat(60)}`;
+  assert.equal(redactSecrets(`the file starts with ${partial}`), `the file starts with ${REDACTED}`);
+  assert.equal(
+    redactSecrets(`the file starts with ${partial}\n\n${REPLY_MARKER}`),
+    `the file starts with ${REDACTED}\n\n${REPLY_MARKER}`
+  );
+  // A terminated block before the marker leaves the separator as it was
+  assert.equal(redactSecrets(`key:\n${FAKE_PEM}\n\n${REPLY_MARKER}`), `key:\n${REDACTED}\n\n${REPLY_MARKER}`);
+});
+
+test('reply and summary bodies quoting a cut-off private key still end with the marker', () => {
+  const human = { login: 'alice', type: 'User' };
+  const partial = `${PEM_BEGIN}\nMIIEowIBAAKCAQEA${'q'.repeat(60)}`;
+  const inline = inlineReplyBody({ user: human }, { action: 'wontfix', reasoning: `the fixture is ${partial}` }, null);
+  assert.equal(inline, `Not changing this: the fixture is ${REDACTED}\n\n${REPLY_MARKER}`);
+
+  const summary = summaryCommentBody([{
+    comment: { kind: 'issue', author: 'alice', user: human, url: 'https://github.com/o/r/pull/1#issuecomment-1' },
+    decision: { action: 'note', reasoning: `key ${partial}` }
+  }], null);
+  assert.ok(!summary.includes('MIIEow'), summary);
+  assert.ok(summary.endsWith(`**noted**: key ${REDACTED}\n\n${REPLY_MARKER}`), summary);
 });
 
 test('stripAttribution removes other trailers naming Claude or Anthropic and robot-emoji lines', () => {
