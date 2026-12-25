@@ -525,8 +525,53 @@ test('health-check restarts a hang again once the heartbeat was refreshed after 
   const old = new Date(Date.now() - 300 * 60 * 1000);
   fs.utimesSync(marker, old, old);
 
+  // A rewritten heartbeat never keeps the mtime recorded at the restart
   fs.rmSync(path.join(dir, 'systemctl-calls'));
-  const { calls } = runHealthCheck(t, { dir, heartbeatAgeMinutes: 120, maxAge: 90 });
+  const { calls } = runHealthCheck(t, { dir, heartbeatAgeMinutes: 100, maxAge: 90 });
+  assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
+});
+
+// The clock was stepped back after the last tick: the heartbeat is dated ahead
+// of now. A plain age is negative, which hid a hung scheduler until the clock
+// caught up with the stamp; the distance from now is what counts.
+test('health-check restarts a running service whose heartbeat is further in the future than the limit', (t) => {
+  const { calls, log, status } = runHealthCheck(t, { heartbeatAgeMinutes: -180, maxAge: 90 });
+  assert.equal(status, 0);
+  assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
+  assert.match(log, /heartbeat is 1(79|80) minutes in the future \(the clock was set back after it was written\)/);
+});
+
+test('health-check leaves a service alone when its heartbeat is less than the limit in the future', (t) => {
+  // A small step back, and the next tick rewrites the heartbeat at the new time
+  const { calls } = runHealthCheck(t, { heartbeatAgeMinutes: -30, maxAge: 90 });
+  assert.ok(!calls.some(c => c.startsWith('restart')), calls.join('\n'));
+});
+
+test('health-check does not restart again when a future-dated heartbeat was left unchanged by the last hang restart', (t) => {
+  const dir = tmpDir(t);
+  const first = runHealthCheck(t, { dir, heartbeatAgeMinutes: -180, maxAge: 90 });
+  assert.ok(first.calls.includes('restart sure-daily-github'), first.calls.join('\n'));
+
+  // The restarted service never rewrote the heartbeat; it is still newer than
+  // the marker, so only the recorded mtime tells that nothing changed
+  fs.rmSync(path.join(dir, 'systemctl-calls'));
+  const second = runHealthCheck(t, { dir, maxAge: 90 });
+  assert.equal(second.status, 0);
+  assert.ok(!second.calls.some(c => c.startsWith('restart')), second.calls.join('\n'));
+  assert.match(second.log, /in the future .*was not refreshed after the hang restart.*Not restarting again/);
+});
+
+test('health-check restarts a hang again once a future-dated heartbeat was rewritten after the last restart', (t) => {
+  const dir = tmpDir(t);
+  runHealthCheck(t, { dir, heartbeatAgeMinutes: -180, maxAge: 90 });
+  // The restarted scheduler ticked, and later stopped: the heartbeat now has a
+  // different mtime than the one recorded at the restart (and is older than it)
+  const marker = path.join(dir, 'logs', 'health-check-hang-restart');
+  const old = new Date(Date.now() - 300 * 60 * 1000);
+  fs.utimesSync(marker, old, old);
+
+  fs.rmSync(path.join(dir, 'systemctl-calls'));
+  const { calls } = runHealthCheck(t, { dir, heartbeatAgeMinutes: 110, maxAge: 90 });
   assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
 });
 

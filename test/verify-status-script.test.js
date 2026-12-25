@@ -222,6 +222,44 @@ test('verify-status reports a heartbeat not refreshed since the last hang restar
   assert.doesNotMatch(output, /the next health check restarts the service/);
 });
 
+test('verify-status reports a heartbeat dated in the future and the restart the health check makes for it', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  // The clock was set back three hours after the last tick
+  writeHeartbeatAged(appDir, -180);
+
+  const output = run(appDir, { HEARTBEAT_MAX_AGE_MINUTES: '90' });
+
+  assert.match(output, /Last tick: .* \(1(79|80) minutes in the future; the clock was set back after it was written\)/);
+  assert.doesNotMatch(output, /minutes ago/);
+  assert.match(output, /Heartbeat is further in the future than the limit; the next health check restarts the service/);
+});
+
+test('verify-status does not warn about a heartbeat less than the limit in the future', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  writeHeartbeatAged(appDir, -30);
+
+  const output = run(appDir, { HEARTBEAT_MAX_AGE_MINUTES: '90' });
+
+  assert.match(output, /minutes in the future/);
+  assert.doesNotMatch(output, /restarts the service|not refreshed since the hang restart/);
+});
+
+test('verify-status reports a future-dated heartbeat left unchanged by the last hang restart', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  writeHeartbeatAged(appDir, -180);
+  // health-check.sh records the heartbeat's mtime in the marker when it restarts
+  const mtime = fs.statSync(path.join(appDir, 'data/scheduler-heartbeat.json')).mtimeMs;
+  touch(path.join(appDir, 'logs/health-check-hang-restart'), `${Math.floor(mtime / 1000)}\n`, Math.floor(Date.now() / 1000) - 60 * 60);
+
+  const output = run(appDir, { HEARTBEAT_MAX_AGE_MINUTES: '90' });
+
+  assert.match(output, /Heartbeat not refreshed since the hang restart at .*; the health check will not restart again/);
+  assert.doesNotMatch(output, /the next health check restarts the service/);
+});
+
 test('verify-status flags a HEARTBEAT_MAX_AGE_MINUTES the health check ignores', (t) => {
   const appDir = makeAppDir();
   t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
