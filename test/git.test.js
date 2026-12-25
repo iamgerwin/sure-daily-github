@@ -155,6 +155,23 @@ test('runGit still applies GIT_* variables passed explicitly in env', async () =
   assert.match(result.stdout, /^Explicit <explicit@example\.com>/);
 });
 
+test('runGit applies the gitAuthEnv header over inherited GIT_CONFIG_* settings', async () => {
+  const key = 'http.https://github.com/.extraheader';
+  const baseEnv = {
+    ...process.env,
+    GIT_CONFIG_PARAMETERS: `'${key}'='AUTHORIZATION: basic ambient-params'`,
+    GIT_CONFIG_COUNT: '2',
+    GIT_CONFIG_KEY_0: key,
+    GIT_CONFIG_VALUE_0: 'AUTHORIZATION: basic ambient-0',
+    GIT_CONFIG_KEY_1: key,
+    GIT_CONFIG_VALUE_1: 'AUTHORIZATION: basic ambient-1'
+  };
+  const auth = gitAuthEnv('ghp_secret');
+  const result = await runGit(['config', '--get-all', key], { cwd: os.tmpdir(), baseEnv, env: auth });
+  assert.equal(result.code, 0);
+  assert.deepEqual(result.stdout.trim().split('\n'), [auth.GIT_CONFIG_VALUE_0]);
+});
+
 // A home directory whose ~/.gitconfig and XDG config set user.name and an
 // alias, standing in for the operator's own git configuration
 function fakeHome(t) {
