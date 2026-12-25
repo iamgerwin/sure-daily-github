@@ -581,6 +581,91 @@ test('detectTestCommand prefers npm test, make test, Go and dotnet over zig', (t
   assert.deepEqual(detectTestCommand(dotnet), { install: null, test: 'dotnet test' });
 });
 
+const DART_PUBSPEC = 'name: x\nenvironment:\n  sdk: ^3.0.0\ndev_dependencies:\n  test: ^1.24.0\n';
+const FLUTTER_PUBSPEC = 'name: app\ndependencies:\n  flutter:\n    sdk: flutter\ndev_dependencies:\n  flutter_test:\n    sdk: flutter\n';
+
+// A repo with the given root files plus an empty test/ directory
+function pubRepo(t, files) {
+  const dir = repoDir(t, files);
+  fs.mkdirSync(path.join(dir, 'test'));
+  return dir;
+}
+
+test('detectTestCommand runs dart test with a pub get for a Dart package', (t) => {
+  const dart = pubRepo(t, { 'pubspec.yaml': DART_PUBSPEC });
+  assert.deepEqual(detectTestCommand(dart), { install: 'dart pub get', test: 'dart test' });
+
+  // A committed lock is enforced rather than rewritten
+  const locked = pubRepo(t, { 'pubspec.yaml': DART_PUBSPEC, 'pubspec.lock': 'packages: {}\n' });
+  assert.deepEqual(detectTestCommand(locked), { install: 'dart pub get --enforce-lockfile', test: 'dart test' });
+
+  // installDeps off leaves out the install step only
+  assert.deepEqual(detectTestCommand(locked, {}, { installDeps: false }), { install: null, test: 'dart test' });
+
+  // A pubspec.lock that is not a regular file is not a committed lock
+  const dirLock = pubRepo(t, { 'pubspec.yaml': DART_PUBSPEC });
+  fs.mkdirSync(path.join(dirLock, 'pubspec.lock'));
+  assert.deepEqual(detectTestCommand(dirLock), { install: 'dart pub get', test: 'dart test' });
+
+  // pub's install is used, not npm's, for a repo that also has a package.json
+  const withPkg = pubRepo(t, { 'pubspec.yaml': DART_PUBSPEC, 'package.json': JSON.stringify({ dependencies: { x: '1' } }) });
+  assert.deepEqual(detectTestCommand(withPkg), { install: 'dart pub get', test: 'dart test' });
+});
+
+test('detectTestCommand runs flutter test for a package on the Flutter SDK', (t) => {
+  const app = pubRepo(t, { 'pubspec.yaml': FLUTTER_PUBSPEC, 'pubspec.lock': '' });
+  assert.deepEqual(detectTestCommand(app), { install: 'flutter pub get --enforce-lockfile', test: 'flutter test' });
+
+  // flutter_test on the SDK alone is enough
+  const devOnly = pubRepo(t, { 'pubspec.yaml': 'name: x\ndev_dependencies:\n  flutter_test:\n    sdk: flutter\n' });
+  assert.deepEqual(detectTestCommand(devOnly), { install: 'flutter pub get', test: 'flutter test' });
+
+  // A hosted package named flutter_test is not the SDK
+  const hosted = pubRepo(t, { 'pubspec.yaml': 'name: x\ndependencies:\n  flutter_lints: ^3.0.0\ndev_dependencies:\n  flutter_test: ^1.0.0\n' });
+  assert.deepEqual(detectTestCommand(hosted), { install: 'dart pub get', test: 'dart test' });
+
+  // A configured testCommand still wins, with the npm-style install rules
+  assert.deepEqual(
+    detectTestCommand(app, { testCommand: 'flutter test --coverage' }),
+    { install: null, test: 'flutter test --coverage' }
+  );
+});
+
+test('detectTestCommand skips a pubspec.yaml without a runnable suite', (t) => {
+  // dart test and flutter test fail without a test/ directory
+  assert.equal(detectTestCommand(repoDir(t, { 'pubspec.yaml': DART_PUBSPEC })), null);
+  const testFile = repoDir(t, { 'pubspec.yaml': DART_PUBSPEC, test: '' });
+  assert.equal(detectTestCommand(testFile), null);
+
+  // pub refuses a pubspec that is not a YAML mapping
+  assert.equal(detectTestCommand(pubRepo(t, { 'pubspec.yaml': 'name: [unclosed\n' })), null);
+  assert.equal(detectTestCommand(pubRepo(t, { 'pubspec.yaml': '- a\n- b\n' })), null);
+  assert.equal(detectTestCommand(pubRepo(t, { 'pubspec.yaml': '' })), null);
+
+  // Only a regular file at the root counts
+  const dirNamed = pubRepo(t);
+  fs.mkdirSync(path.join(dirNamed, 'pubspec.yaml'));
+  assert.equal(detectTestCommand(dirNamed), null);
+  const nested = pubRepo(t);
+  fs.mkdirSync(path.join(nested, 'packages'));
+  fs.writeFileSync(path.join(nested, 'packages', 'pubspec.yaml'), DART_PUBSPEC);
+  assert.equal(detectTestCommand(nested), null);
+});
+
+test('detectTestCommand prefers npm test, make test, Go and zig over dart', (t) => {
+  const npm = pubRepo(t, { 'pubspec.yaml': DART_PUBSPEC, 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = pubRepo(t, { 'pubspec.yaml': DART_PUBSPEC, Makefile: 'test:\n\tdart test\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
+
+  const go = pubRepo(t, { 'pubspec.yaml': DART_PUBSPEC, 'go.mod': 'module x\n' });
+  assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
+
+  const zig = pubRepo(t, { 'pubspec.yaml': DART_PUBSPEC, 'build.zig': ZIG_BUILD });
+  assert.deepEqual(detectTestCommand(zig), { install: null, test: 'zig build test' });
+});
+
 test('detectTestCommand returns null without a runnable suite', (t) => {
   assert.equal(detectTestCommand(repoDir(t, { Makefile: 'build:\n\tcc x.c\n' })), null);
   assert.equal(detectTestCommand(repoDir(t)), null);

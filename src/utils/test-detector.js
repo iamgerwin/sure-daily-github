@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { spawn } from 'child_process';
+import yaml from 'js-yaml';
 import { clampTimerMs, keepTail } from './process.js';
 
 // Keep only the end of the output: that is where test runners print failures
@@ -145,6 +146,14 @@ const isFile = (dir, file) => {
   }
 };
 
+const isDirectory = (dir, name) => {
+  try {
+    return fs.statSync(path.join(dir, name)).isDirectory();
+  } catch (_) {
+    return false;
+  }
+};
+
 function nativeTestCommand(dir) {
   const native = NATIVE_TEST_COMMANDS.find(([file]) => fs.existsSync(path.join(dir, file)))?.[1];
   if (native) return native;
@@ -205,6 +214,35 @@ function hasZigTestStep(dir) {
   return text !== null && ZIG_TEST_STEP.test(text.replace(/\/\/.*$/gm, ''));
 }
 
+// Dart and Flutter packages declare themselves in a root pubspec.yaml. Both
+// `dart test` and `flutter test` run test/ by default and fail when it is
+// missing ("No test files were found" / 'Test directory "test" not found'),
+// so a package without a root test/ directory is not a suite. A package that
+// depends on the Flutter SDK (`flutter: { sdk: flutter }`) needs the Flutter
+// tool; anything else is plain Dart. Dependencies are fetched with `pub get`
+// first: left to the implicit resolution inside `dart test`, a stale
+// pubspec.lock would be rewritten in the work tree. A committed lock is
+// enforced instead (fail rather than change it), as npm ci and
+// --frozen-lockfile do. A pubspec that is not valid YAML is no suite either:
+// pub refuses to read it, so every test run would fail.
+function dartTestCommands(dir, installDeps) {
+  const text = readRegularFile(path.join(dir, 'pubspec.yaml'));
+  if (text === null || !isDirectory(dir, 'test')) return null;
+  let pubspec;
+  try {
+    pubspec = yaml.load(text);
+  } catch (_) {
+    return null;
+  }
+  if (!pubspec || typeof pubspec !== 'object' || Array.isArray(pubspec)) return null;
+  const sdkDependency = (field, name) => pubspec[field]?.[name]?.sdk === 'flutter';
+  const tool = sdkDependency('dependencies', 'flutter') || sdkDependency('dev_dependencies', 'flutter_test')
+    ? 'flutter'
+    : 'dart';
+  const enforce = isFile(dir, 'pubspec.lock') ? ' --enforce-lockfile' : '';
+  return { install: installDeps ? `${tool} pub get${enforce}` : null, test: `${tool} test` };
+}
+
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
@@ -247,6 +285,10 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
   if (hasZigTestStep(dir)) {
     return { install: null, test: 'zig build test' };
   }
+
+  // Its install is pub's alone, as Composer's is for a PHP suite
+  const dart = dartTestCommands(dir, installDeps);
+  if (dart) return dart;
 
   return null;
 }
