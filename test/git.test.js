@@ -75,9 +75,16 @@ test('runGit works in cwd even when the environment points git at another reposi
   const outerName = await runGit(['config', '--local', '--get', 'user.name'], { cwd: outer, baseEnv: cleanEnv });
   assert.equal(outerName.code, 1, 'outer repository config must stay untouched');
   assert.equal((await runGit(['config', '--local', '--get', 'user.name'], { cwd: work, baseEnv: cleanEnv })).stdout.trim(), 'fixer');
-  // The injected GIT_CONFIG_* pair is dropped along with GIT_CONFIG_PARAMETERS
-  const email = await runGit(['config', '--local', '--get', 'user.email'], { cwd: work, baseEnv });
-  assert.equal(email.code, 1);
+  // The injected GIT_CONFIG_PARAMETERS and GIT_CONFIG_* pair are dropped. These
+  // reads go through the injected environment without --local, so they see
+  // command-scope config too; runGit's own GIT_CONFIG_GLOBAL/GIT_CONFIG_NOSYSTEM
+  // keep host config out of them
+  const name = await runGit(['config', '--show-origin', '--get', 'user.name'], { cwd: work, baseEnv });
+  assert.equal(name.code, 0);
+  assert.doesNotMatch(name.stdout, /^command line:/, 'injected GIT_CONFIG_PARAMETERS must not apply');
+  assert.match(name.stdout.trim(), /^file:.*\tfixer$/);
+  const email = await runGit(['config', '--show-origin', '--get', 'user.email'], { cwd: work, baseEnv });
+  assert.equal(email.code, 1, 'injected GIT_CONFIG_COUNT/KEY_0/VALUE_0 must not apply');
   assert.equal(email.stdout, '');
 });
 
