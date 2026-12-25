@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { readLedgerObject, ledgerFilePath } from './ledger-file.js';
+import { syncFileSync, syncParentDirSync } from './durable-file.js';
 
 // SDG_BABYSITTER_STATE_FILE, a relative value anchored to the project root
 export const babysitterLedgerFilePath = () => ledgerFilePath('SDG_BABYSITTER_STATE_FILE', 'data/babysitter-state.json');
@@ -83,7 +84,11 @@ export class BabysitterLedger {
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
       fs.writeFileSync(tmpFile, JSON.stringify(this.data, null, 2));
+      // Flushed before and after the rename, so a power loss cannot leave an
+      // empty ledger that resets every recorded attempt and budget (see durable-file.js)
+      syncFileSync(tmpFile);
       fs.renameSync(tmpFile, this.filePath);
+      syncParentDirSync(this.filePath);
     } catch (error) {
       try { fs.rmSync(tmpFile, { force: true }); } catch (_) {}
       throw new Error(`Failed to save babysitter ledger: ${error.message}`);
