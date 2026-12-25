@@ -38,9 +38,83 @@ test('runGit resolves non-zero exits instead of throwing', async () => {
   assert.notEqual(failed.code, 0);
 });
 
+function tmpDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-git-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('runGit works in cwd even when the environment points git at another repository', async (t) => {
+  const root = tmpDir(t);
+  const outer = path.join(root, 'outer');
+  const work = path.join(root, 'work');
+  fs.mkdirSync(outer);
+  fs.mkdirSync(work);
+  assert.equal((await runGit(['init', '-q'], { cwd: outer })).code, 0);
+
+  // What git exports to a hook running in `outer`, plus injected config
+  const baseEnv = {
+    ...process.env,
+    GIT_DIR: path.join(outer, '.git'),
+    GIT_WORK_TREE: outer,
+    GIT_INDEX_FILE: path.join(outer, '.git', 'index'),
+    GIT_CONFIG_PARAMETERS: "'user.name'='injected'",
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'user.email',
+    GIT_CONFIG_VALUE_0: 'injected@example.com'
+  };
+
+  assert.equal((await runGit(['init', '-q'], { cwd: work, baseEnv })).code, 0);
+  assert.equal((await runGit(['config', 'user.name', 'fixer'], { cwd: work, baseEnv })).code, 0);
+
+  assert.equal(fs.existsSync(path.join(work, '.git')), true);
+  // These checks use --local, which reads only the repository's own .git/config,
+  // so host git config cannot affect them; scrubEnv leaves no GIT_* variable, so
+  // a GIT_DIR inherited by the test runner cannot redirect them either
+  const cleanEnv = scrubEnv(process.env);
+  const outerName = await runGit(['config', '--local', '--get', 'user.name'], { cwd: outer, baseEnv: cleanEnv });
+  assert.equal(outerName.code, 1, 'outer repository config must stay untouched');
+  assert.equal((await runGit(['config', '--local', '--get', 'user.name'], { cwd: work, baseEnv: cleanEnv })).stdout.trim(), 'fixer');
+  // The injected GIT_CONFIG_PARAMETERS and GIT_CONFIG_* pair are dropped. These
+  // reads go through the injected environment without --local, so they see
+  // command-scope config too; runGit's own GIT_CONFIG_GLOBAL/GIT_CONFIG_NOSYSTEM
+  // keep host config out of them
+  const name = await runGit(['config', '--show-origin', '--get', 'user.name'], { cwd: work, baseEnv });
+  assert.equal(name.code, 0);
+  assert.doesNotMatch(name.stdout, /^command line:/, 'injected GIT_CONFIG_PARAMETERS must not apply');
+  assert.match(name.stdout.trim(), /^file:.*\tfixer$/);
+  const email = await runGit(['config', '--show-origin', '--get', 'user.email'], { cwd: work, baseEnv });
+  assert.equal(email.code, 1, 'injected GIT_CONFIG_COUNT/KEY_0/VALUE_0 must not apply');
+  assert.equal(email.stdout, '');
+});
+
+test('runGit drops non-repository GIT_* variables from the base environment too', async () => {
+  const baseEnv = { ...process.env, GIT_TRACE: '1', GIT_SSH_COMMAND: 'false', GIT_SSL_CAINFO: '/nonexistent' };
+  const ambient = await runGit(['version'], { cwd: os.tmpdir(), baseEnv });
+  assert.equal(ambient.code, 0);
+  assert.equal(ambient.stderr, '', 'inherited GIT_TRACE must not reach git');
+
+  // The same variable passed in env is honored
+  const explicit = await runGit(['version'], { cwd: os.tmpdir(), baseEnv, env: { GIT_TRACE: '1' } });
+  assert.equal(explicit.code, 0);
+  assert.match(explicit.stderr, /trace/);
+});
+
+test('runGit still applies repository variables the caller passes explicitly', async (t) => {
+  const root = tmpDir(t);
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(repo);
+  assert.equal((await runGit(['init', '-q'], { cwd: repo })).code, 0);
+
+  const result = await runGit(['rev-parse', '--absolute-git-dir'], {
+    cwd: root,
+    env: { GIT_DIR: path.join(repo, '.git') }
+  });
+  assert.equal(result.code, 0);
+  assert.equal(fs.realpathSync(result.stdout.trim()), fs.realpathSync(path.join(repo, '.git')));
+});
+
 test('runGit ignores ambient GIT_* variables that would redirect it to another repository', async () => {
-  const fs = await import('node:fs');
-  const path = await import('node:path');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-git-env-'));
   try {
     const outer = path.join(root, 'outer');
@@ -79,6 +153,23 @@ test('runGit still applies GIT_* variables passed explicitly in env', async () =
   });
   assert.equal(result.code, 0);
   assert.match(result.stdout, /^Explicit <explicit@example\.com>/);
+});
+
+test('runGit applies the gitAuthEnv header over inherited GIT_CONFIG_* settings', async () => {
+  const key = 'http.https://github.com/.extraheader';
+  const baseEnv = {
+    ...process.env,
+    GIT_CONFIG_PARAMETERS: `'${key}'='AUTHORIZATION: basic ambient-params'`,
+    GIT_CONFIG_COUNT: '2',
+    GIT_CONFIG_KEY_0: key,
+    GIT_CONFIG_VALUE_0: 'AUTHORIZATION: basic ambient-0',
+    GIT_CONFIG_KEY_1: key,
+    GIT_CONFIG_VALUE_1: 'AUTHORIZATION: basic ambient-1'
+  };
+  const auth = gitAuthEnv('ghp_secret');
+  const result = await runGit(['config', '--get-all', key], { cwd: os.tmpdir(), baseEnv, env: auth });
+  assert.equal(result.code, 0);
+  assert.deepEqual(result.stdout.trim().split('\n'), [auth.GIT_CONFIG_VALUE_0]);
 });
 
 // A home directory whose ~/.gitconfig and XDG config set user.name and an

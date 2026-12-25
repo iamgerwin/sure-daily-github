@@ -8,9 +8,17 @@ export const DEFAULT_GIT_TIMEOUT_MS = 10 * 60 * 1000;
 const SAFE_ENV = /^(PATH|HOME|TMPDIR|TZ|LANG|LC_\w+|CI)$/;
 
 // Drops every GIT_* variable. Run from a git hook or alias, the process inherits
-// GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE or GIT_CONFIG_PARAMETERS, which would
-// point `git init`, `config` and `checkout` at the caller's repository instead
-// of the temporary clone in cwd, or inject config the clone never set.
+// GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE or GIT_CONFIG_PARAMETERS (and the
+// numbered GIT_CONFIG_COUNT / GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n pairs), which
+// would point `git init`, `config` and `checkout` at the caller's repository
+// instead of the temporary clone in cwd, or inject config the clone never set.
+// This covers every name in `git rev-parse --local-env-vars`, and deliberately
+// also drops the rest (GIT_SSH_COMMAND, GIT_SSL_CAINFO, GIT_TRACE, ...): a caller
+// that needs one of those must pass it in `env`. No caller does: fix-conflicts
+// and babysit only talk to https://github.com with the gitAuthEnv header,
+// GIT_TERMINAL_PROMPT=0 rules out askpass prompts, and babysit's and the
+// fixer's credential and post-test calls already pass scrubEnv(process.env),
+// which drops every GIT_* variable as well.
 function withoutGitVars(env) {
   return Object.fromEntries(Object.entries(env || {}).filter(([key]) => !key.startsWith('GIT_')));
 }
