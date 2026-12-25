@@ -127,13 +127,19 @@ const NATIVE_TEST_COMMANDS = [
 // A committed wrapper pins the build tool version the project expects, so it
 // is preferred over a build tool on PATH; it runs through sh because a
 // wrapper committed from Windows often lacks its executable bit.
+// Gradle runs builds in a background daemon by default. The daemon detaches
+// into its own session, so the process-group kill in runTestCommand cannot
+// reach it: it outlives the gate and the deleted clone, holding memory for up
+// to three idle hours, and a later gate run (another PR, another repository)
+// can reuse that JVM after this PR's build scripts ran inside it.
+// --no-daemon keeps each build in a process that ends with the command.
 const JVM_BUILDS = [
   { manifests: ['pom.xml'], wrapper: 'mvnw', tool: 'mvn', args: '-B test' },
   {
     manifests: ['build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts'],
     wrapper: 'gradlew',
     tool: 'gradle',
-    args: 'test'
+    args: '--no-daemon test'
   }
 ];
 

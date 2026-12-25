@@ -370,17 +370,28 @@ test('detectTestCommand runs Maven and Gradle builds, preferring a committed wra
 
   for (const manifest of ['build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts']) {
     const gradle = repoDir(t, { [manifest]: '\n' });
-    assert.deepEqual(detectTestCommand(gradle), { install: null, test: 'gradle test' }, manifest);
+    assert.deepEqual(detectTestCommand(gradle), { install: null, test: 'gradle --no-daemon test' }, manifest);
   }
 
   const gradleWrapper = repoDir(t, { 'build.gradle.kts': '\n', gradlew: '#!/bin/sh\n' });
-  assert.deepEqual(detectTestCommand(gradleWrapper), { install: null, test: 'sh ./gradlew test' });
+  assert.deepEqual(detectTestCommand(gradleWrapper), { install: null, test: 'sh ./gradlew --no-daemon test' });
+});
+
+test('detectTestCommand runs Gradle without a daemon that would outlive the gate', (t) => {
+  // The Gradle daemon detaches from the gate's process group, so only
+  // --no-daemon guarantees no JVM from this PR's build survives the run
+  // (or is reused by the next gate) for either launcher
+  const tool = repoDir(t, { 'settings.gradle.kts': '\n' });
+  const wrapper = repoDir(t, { 'build.gradle': '\n', gradlew: '#!/bin/sh\n' });
+  for (const dir of [tool, wrapper]) {
+    assert.match(detectTestCommand(dir).test, /(?:^gradle|\/gradlew) --no-daemon test$/);
+  }
 });
 
 test('detectTestCommand ignores a wrapper path that is not a regular file', (t) => {
   const dir = repoDir(t, { 'build.gradle': '\n' });
   fs.mkdirSync(path.join(dir, 'gradlew'));
-  assert.deepEqual(detectTestCommand(dir), { install: null, test: 'gradle test' });
+  assert.deepEqual(detectTestCommand(dir), { install: null, test: 'gradle --no-daemon test' });
 });
 
 test('detectTestCommand prefers npm test, make test, Go and Cargo over Maven and Gradle', (t) => {

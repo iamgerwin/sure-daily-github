@@ -166,7 +166,7 @@ the result (never forced) only if the repository's own tests pass
 `composer.json` `test` script after `composer install`, else
 `go test ./...`, `cargo test` or `swift test` for a `go.mod`, `Cargo.toml` or
 `Package.swift`, else
-`mvn -B test` or `gradle test` for a Maven or Gradle build, through its
+`mvn -B test` or `gradle --no-daemon test` for a Maven or Gradle build, through its
 committed `mvnw`/`gradlew` wrapper when present, else
 `deno task test` or `deno test` for a `deno.json` or `deno.jsonc`, else
 `dotnet test` for a lone root solution or .NET project, else
