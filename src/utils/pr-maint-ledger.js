@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { readLedgerObject, ledgerFilePath } from './ledger-file.js';
+import { syncFileSync, syncParentDirSync } from './durable-file.js';
 
 // SDG_PR_MAINT_STATE_FILE, a relative value anchored to the project root
 export const prMaintLedgerFilePath = () => ledgerFilePath('SDG_PR_MAINT_STATE_FILE', 'data/pr-maint-state.json');
@@ -65,7 +66,11 @@ export class PrMaintLedger {
     const tmpFile = `${this.filePath}.${process.pid}.tmp`;
     try {
       fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2));
+      // Flushed before and after the rename, so a power loss cannot leave an
+      // empty ledger that resets every recorded attempt and budget (see durable-file.js)
+      syncFileSync(tmpFile);
       fs.renameSync(tmpFile, this.filePath);
+      syncParentDirSync(this.filePath);
     } catch (error) {
       try { fs.rmSync(tmpFile, { force: true }); } catch (_) {}
       throw error;

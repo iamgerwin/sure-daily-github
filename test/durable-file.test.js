@@ -7,6 +7,9 @@ import path from 'node:path';
 import { StateManager } from '../src/utils/state.js';
 import AdvancedIssueHandler from '../src/github/advanced-issue-handler.js';
 import { syncFileSync, syncDirSync, syncFile } from '../src/utils/durable-file.js';
+import { FixerLedger } from '../src/utils/fixer-ledger.js';
+import { BabysitterLedger } from '../src/utils/babysitter-ledger.js';
+import { PrMaintLedger } from '../src/utils/pr-maint-ledger.js';
 
 const errorWithCode = (code) => Object.assign(new Error(`simulated ${code}`), { code });
 
@@ -183,3 +186,75 @@ test('advanced issue state save that cannot flush the temp file fails and keeps 
   assert.equal(await fsp.readFile(handler.stateFile, 'utf8'), before);
   assert.deepEqual(await fsp.readdir(dir), ['issue-state.json']);
 });
+
+// Each ledger holds per-PR attempts and lifetime budgets that automation must
+// never reset, so a power loss right after a save must not empty the file
+const LEDGERS = [
+  {
+    name: 'conflict-fixer ledger',
+    file: 'conflict-fixer-state.json',
+    save: (filePath, value) => new FixerLedger({ filePath }).save({ 'me/demo#1': { headSha: value, status: 'fixed' } }),
+    read: (filePath) => new FixerLedger({ filePath }).load()['me/demo#1'].headSha
+  },
+  {
+    name: 'babysitter ledger',
+    file: 'babysitter-state.json',
+    save: (filePath, value) => {
+      const ledger = new BabysitterLedger({ filePath });
+      ledger.data.prs['me/demo#1'] = { headSha: value };
+      ledger.save();
+    },
+    read: (filePath) => new BabysitterLedger({ filePath }).data.prs['me/demo#1'].headSha
+  },
+  {
+    name: 'pr-maint ledger',
+    file: 'pr-maint-state.json',
+    save: (filePath, value) => new PrMaintLedger({ filePath }).save({ breaker: null, writes: [Date.parse(value)], repos: {} }),
+    read: (filePath) => new Date(new PrMaintLedger({ filePath }).load().writes[0]).toISOString()
+  }
+];
+
+for (const ledger of LEDGERS) {
+  test(`${ledger.name} save flushes the temp file before the rename and the directory after it`, (t) => {
+    const dir = tmpDir();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const filePath = path.join(dir, ledger.file);
+    const tmpFile = `${filePath}.${process.pid}.tmp`;
+    const events = traceSyncCalls(t);
+
+    ledger.save(filePath, '2026-12-25T00:00:00.000Z');
+
+    assert.deepEqual(events, [
+      ['fsync', tmpFile],
+      ['rename', tmpFile, filePath],
+      ['fsync', dir]
+    ]);
+    assert.equal(ledger.read(filePath), '2026-12-25T00:00:00.000Z');
+  });
+
+  test(`${ledger.name} save that cannot flush the temp file fails and keeps the previous ledger`, (t) => {
+    const dir = tmpDir();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const filePath = path.join(dir, ledger.file);
+    ledger.save(filePath, '2026-12-24T00:00:00.000Z');
+    const before = fs.readFileSync(filePath, 'utf8');
+
+    t.mock.method(fs, 'fsyncSync', () => { throw errorWithCode('EIO'); });
+    assert.throws(() => ledger.save(filePath, '2026-12-25T00:00:00.000Z'), /simulated EIO/);
+    fs.fsyncSync.mock.restore();
+
+    assert.equal(fs.readFileSync(filePath, 'utf8'), before);
+    assert.deepEqual(fs.readdirSync(dir), [ledger.file]);
+  });
+
+  test(`${ledger.name} save still succeeds where the filesystem cannot flush`, (t) => {
+    const dir = tmpDir();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const filePath = path.join(dir, ledger.file);
+    t.mock.method(fs, 'fsyncSync', () => { throw errorWithCode('ENOTSUP'); });
+
+    ledger.save(filePath, '2026-12-25T00:00:00.000Z');
+
+    assert.equal(ledger.read(filePath), '2026-12-25T00:00:00.000Z');
+  });
+}
