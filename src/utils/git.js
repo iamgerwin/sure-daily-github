@@ -2,6 +2,7 @@ import { execFile } from 'child_process';
 import os from 'os';
 
 export const DEFAULT_GIT_TIMEOUT_MS = 10 * 60 * 1000;
+export const DEFAULT_GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
 // The only variables code from the repository being tested may see; anything
 // else (tokens, cloud credentials, injected git config) is dropped
@@ -34,11 +35,22 @@ function subcommand(args) {
   return null;
 }
 
-function describeFailure(error, args, timeoutMs, stderr) {
+function formatBytes(bytes) {
+  const mib = 1024 * 1024;
+  return bytes % mib === 0 ? `${bytes / mib} MB` : `${bytes} bytes`;
+}
+
+function describeFailure(error, args, timeoutMs, stderr, maxBuffer) {
   const name = subcommand(args);
   const command = name ? `git ${name}` : 'git';
   let message = null;
-  if (error.killed && timeoutMs > 0) {
+  // execFile kills git once its output passes maxBuffer and rejects with a
+  // bare "stdout maxBuffer length exceeded" that names no command, so a fix
+  // attempt reading a huge file would fail with no hint which step it was
+  if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    const stream = /^stderr/.test(error.message) ? 'stderr' : 'stdout';
+    message = `${command} wrote more than ${formatBytes(maxBuffer)} to ${stream} and was stopped`;
+  } else if (error.killed && timeoutMs > 0) {
     message = `${command} timed out after ${formatDuration(timeoutMs)}`;
   } else if (error.signal) {
     message = `${command} was killed by ${error.signal}`;
@@ -52,18 +64,19 @@ function describeFailure(error, args, timeoutMs, stderr) {
 }
 
 // Runs git without a shell. Non-zero exits resolve ({ code, stdout, stderr }) so
-// callers can branch on merge/push outcomes; spawn failures, timeouts and
-// signal kills reject (the last two with a message naming the cause).
+// callers can branch on merge/push outcomes; spawn failures, timeouts, signal
+// kills and output past maxBuffer reject (all but the first with a message
+// naming the git subcommand and the cause).
 // The user's global and system git config, and any ambient GIT_* variables, are
 // ignored so hooks, rerere, signing, a custom merge driver or an inherited
 // GIT_DIR cannot change what the fixer does. Only `env` may set GIT_* variables.
-export function runGit(args, { cwd, env = {}, baseEnv = process.env, timeoutMs = DEFAULT_GIT_TIMEOUT_MS, encoding = 'utf8' } = {}) {
+export function runGit(args, { cwd, env = {}, baseEnv = process.env, timeoutMs = DEFAULT_GIT_TIMEOUT_MS, maxBuffer = DEFAULT_GIT_MAX_BUFFER, encoding = 'utf8' } = {}) {
   return new Promise((resolve, reject) => {
     execFile('git', args, {
       cwd,
       encoding,
       timeout: timeoutMs,
-      maxBuffer: 64 * 1024 * 1024,
+      maxBuffer,
       env: {
         ...withoutGitVars(baseEnv),
         GIT_CONFIG_GLOBAL: os.devNull,
@@ -73,7 +86,7 @@ export function runGit(args, { cwd, env = {}, baseEnv = process.env, timeoutMs =
       }
     }, (error, stdout, stderr) => {
       if (error && typeof error.code !== 'number') {
-        reject(describeFailure(error, args, timeoutMs, stderr));
+        reject(describeFailure(error, args, timeoutMs, stderr, maxBuffer));
         return;
       }
       resolve({ code: error ? error.code : 0, stdout, stderr });
