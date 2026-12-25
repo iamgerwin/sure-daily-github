@@ -205,6 +205,25 @@ function hasZigTestStep(dir) {
   return text !== null && ZIG_TEST_STEP.test(text.replace(/\/\/.*$/gm, ''));
 }
 
+// A Python project managed by uv commits uv.lock next to its pyproject.toml.
+// `uv run` creates the project's .venv and installs from the lockfile itself,
+// so there is no install step (and no system pip, which PEP 668 distributions
+// refuse to install into). --locked fails instead of rewriting a uv.lock that
+// no longer matches pyproject.toml, as --frozen-lockfile does for pnpm and
+// yarn; --all-extras also installs a `test` extra, while the default `dev`
+// dependency group is installed anyway. Only a pyproject.toml that names
+// pytest (or a pytest-* plugin, which requires it) counts: without it, `uv run
+// pytest` fails with "No such file or directory" and would block every PR.
+// Whole-line `#` comments are ignored so a commented-out dependency does not.
+export const UV_PYTEST_COMMAND = 'uv run --locked --all-extras pytest';
+const PYTEST_DEPENDENCY = /["']pytest\b/;
+
+function hasUvPytest(dir) {
+  if (!isFile(dir, 'uv.lock')) return false;
+  const text = readRegularFile(path.join(dir, 'pyproject.toml'));
+  return text !== null && PYTEST_DEPENDENCY.test(text.replace(/^[ \t]*#.*$/gm, ''));
+}
+
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
@@ -246,6 +265,10 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
 
   if (hasZigTestStep(dir)) {
     return { install: null, test: 'zig build test' };
+  }
+
+  if (hasUvPytest(dir)) {
+    return { install: null, test: UV_PYTEST_COMMAND };
   }
 
   return null;

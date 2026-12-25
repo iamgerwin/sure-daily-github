@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { scrubEnv } from '../src/utils/git.js';
-import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure, MAKE_TEST_COMMAND } from '../src/utils/test-detector.js';
+import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure, MAKE_TEST_COMMAND, UV_PYTEST_COMMAND } from '../src/utils/test-detector.js';
 
 function repoDir(t, files = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-detect-'));
@@ -579,6 +579,78 @@ test('detectTestCommand prefers npm test, make test, Go and dotnet over zig', (t
 
   const dotnet = repoDir(t, { 'build.zig': ZIG_BUILD, 'App.csproj': '' });
   assert.deepEqual(detectTestCommand(dotnet), { install: null, test: 'dotnet test' });
+});
+
+const UV_PYPROJECT = [
+  '[project]',
+  'name = "app"',
+  'dependencies = ["httpx>=0.27"]',
+  '',
+  '[dependency-groups]',
+  'dev = ["pytest>=8", "ruff"]',
+  ''
+].join('\n');
+
+test('detectTestCommand runs pytest through uv for a uv.lock project that declares pytest', (t) => {
+  const uv = repoDir(t, { 'pyproject.toml': UV_PYPROJECT, 'uv.lock': 'version = 1\n' });
+  assert.deepEqual(detectTestCommand(uv), { install: null, test: UV_PYTEST_COMMAND });
+  assert.equal(UV_PYTEST_COMMAND, 'uv run --locked --all-extras pytest');
+
+  // pytest in a `test` extra, single-quoted, or only a pytest plugin (which requires it)
+  const extra = "[project.optional-dependencies]\ntest = ['pytest', 'coverage']\n";
+  assert.deepEqual(detectTestCommand(repoDir(t, { 'pyproject.toml': extra, 'uv.lock': '' })), { install: null, test: UV_PYTEST_COMMAND });
+  const plugin = '[dependency-groups]\ndev = ["pytest-asyncio"]\n';
+  assert.deepEqual(detectTestCommand(repoDir(t, { 'pyproject.toml': plugin, 'uv.lock': '' })), { install: null, test: UV_PYTEST_COMMAND });
+
+  // uv installs from the lockfile itself, even with installDeps on and a package.json alongside
+  const withPkg = repoDir(t, { 'pyproject.toml': UV_PYPROJECT, 'uv.lock': '', 'package.json': JSON.stringify({ dependencies: { x: '1' } }) });
+  assert.deepEqual(detectTestCommand(withPkg, {}, { installDeps: true }), { install: null, test: UV_PYTEST_COMMAND });
+
+  // A configured testCommand still wins
+  assert.deepEqual(detectTestCommand(uv, { testCommand: 'uv run pytest -x' }), { install: null, test: 'uv run pytest -x' });
+});
+
+test('detectTestCommand skips a uv project without pytest or without a lockfile', (t) => {
+  // uv run pytest would fail with "No such file or directory" and block every PR
+  const noPytest = '[project]\nname = "app"\ndependencies = ["requests"]\n';
+  assert.equal(detectTestCommand(repoDir(t, { 'pyproject.toml': noPytest, 'uv.lock': '' })), null);
+
+  // pytest settings alone do not install pytest
+  const configOnly = '[project]\nname = "app"\n\n[tool.pytest.ini_options]\naddopts = "-q"\n';
+  assert.equal(detectTestCommand(repoDir(t, { 'pyproject.toml': configOnly, 'uv.lock': '' })), null);
+
+  // A commented-out dependency is not installed
+  const commented = '[dependency-groups]\ndev = [\n  # "pytest>=8",\n  "ruff",\n]\n';
+  assert.equal(detectTestCommand(repoDir(t, { 'pyproject.toml': commented, 'uv.lock': '' })), null);
+
+  // Without uv.lock the project is not managed by uv
+  assert.equal(detectTestCommand(repoDir(t, { 'pyproject.toml': UV_PYPROJECT })), null);
+  assert.equal(detectTestCommand(repoDir(t, { 'uv.lock': '' })), null);
+
+  // Only regular files at the root count
+  const lockDir = repoDir(t, { 'pyproject.toml': UV_PYPROJECT });
+  fs.mkdirSync(path.join(lockDir, 'uv.lock'));
+  assert.equal(detectTestCommand(lockDir), null);
+  const pyprojectDir = repoDir(t, { 'uv.lock': '' });
+  fs.mkdirSync(path.join(pyprojectDir, 'pyproject.toml'));
+  assert.equal(detectTestCommand(pyprojectDir), null);
+  const nested = repoDir(t);
+  fs.mkdirSync(path.join(nested, 'py'));
+  fs.writeFileSync(path.join(nested, 'py', 'pyproject.toml'), UV_PYPROJECT);
+  fs.writeFileSync(path.join(nested, 'py', 'uv.lock'), '');
+  assert.equal(detectTestCommand(nested), null);
+});
+
+test('detectTestCommand prefers npm test, make test and Go over uv', (t) => {
+  const files = { 'pyproject.toml': UV_PYPROJECT, 'uv.lock': '' };
+  const npm = repoDir(t, { ...files, 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = repoDir(t, { ...files, Makefile: 'test:\n\tuv run pytest\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
+
+  const go = repoDir(t, { ...files, 'go.mod': 'module x\n' });
+  assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
 });
 
 test('detectTestCommand returns null without a runnable suite', (t) => {
