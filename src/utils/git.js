@@ -14,7 +14,11 @@ const SAFE_ENV = /^(PATH|HOME|TMPDIR|TZ|LANG|LC_\w+|CI)$/;
 // instead of the temporary clone in cwd, or inject config the clone never set.
 // This covers every name in `git rev-parse --local-env-vars`, and deliberately
 // also drops the rest (GIT_SSH_COMMAND, GIT_SSL_CAINFO, GIT_TRACE, ...): a caller
-// that needs one of those must pass it in `env`.
+// that needs one of those must pass it in `env`. No caller does: fix-conflicts
+// and babysit only talk to https://github.com with the gitAuthEnv header,
+// GIT_TERMINAL_PROMPT=0 rules out askpass prompts, and babysit's and the
+// fixer's credential and post-test calls already pass scrubEnv(process.env),
+// which drops every GIT_* variable as well.
 function withoutGitVars(env) {
   return Object.fromEntries(Object.entries(env || {}).filter(([key]) => !key.startsWith('GIT_')));
 }
