@@ -207,7 +207,7 @@ interpreter gap completely requires running the engine in a container.
    `test` target (always run as if declared `.PHONY`), a `composer.json` `test` script after `composer install`,
    `go test ./...` for a `go.mod`, `cargo test` for a `Cargo.toml`,
    `swift test` for a `Package.swift`, or
-   `mvn -B test` / `gradle test` for a Maven or Gradle build, via its
+   `mvn -B test` / `gradle --no-daemon test` for a Maven or Gradle build, via its
    `mvnw` / `gradlew` wrapper when committed, or `deno task test` (when a
    `test` task is defined) or `deno test` for a `deno.json` or `deno.jsonc`, or
    `dotnet test` for a lone root solution or .NET project, or
