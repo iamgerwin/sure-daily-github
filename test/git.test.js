@@ -138,6 +138,48 @@ test('runGit names a timeout instead of rejecting with a bare "Command failed"',
   assert.ok(Date.now() - started < 5000);
 });
 
+test('runGit names the subcommand when its output passes maxBuffer', async () => {
+  // A git that prints more than the buffer allows and would then keep running
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-git-maxbuffer-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'git'), '#!/bin/sh\nhead -c 4096 /dev/zero\nexec sleep 30\n', { mode: 0o755 });
+    const started = Date.now();
+    await assert.rejects(
+      runGit(['-c', 'core.pager=cat', 'show', 'HEAD:big.bin'], {
+        cwd: dir,
+        maxBuffer: 1024,
+        baseEnv: { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}` }
+      }),
+      (error) => {
+        assert.equal(error.message, 'git show wrote more than 1024 bytes to stdout and was stopped');
+        assert.equal(error.timedOut, false);
+        assert.equal(error.cause.code, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
+        return true;
+      }
+    );
+    assert.ok(Date.now() - started < 5000);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runGit states a maxBuffer of whole megabytes in MB', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-git-maxbuffer-mb-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'git'), '#!/bin/sh\nhead -c 1048577 /dev/zero >&2\n', { mode: 0o755 });
+    await assert.rejects(
+      runGit(['diff'], {
+        cwd: dir,
+        maxBuffer: 1024 * 1024,
+        baseEnv: { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}` }
+      }),
+      { message: 'git diff wrote more than 1 MB to stderr and was stopped', timedOut: false }
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('runGit rejects when git cannot be started in the working directory', async () => {
   const missing = path.join(os.tmpdir(), `sdg-git-missing-${process.pid}-${Date.now()}`);
   await assert.rejects(runGit(['--version'], { cwd: missing }), { code: 'ENOENT' });
