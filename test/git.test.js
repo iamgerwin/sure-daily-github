@@ -68,10 +68,10 @@ test('runGit works in cwd even when the environment points git at another reposi
   assert.equal((await runGit(['config', 'user.name', 'fixer'], { cwd: work, baseEnv })).code, 0);
 
   assert.equal(fs.existsSync(path.join(work, '.git')), true);
-  // Absence checks read only the repository's own config (--local) with a
-  // clean environment, so neither host git config nor a GIT_DIR inherited by
-  // the test runner can make them pass or fail
-  const cleanEnv = { ...scrubEnv(process.env), GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
+  // These checks use --local, which reads only the repository's own .git/config,
+  // so host git config cannot affect them; scrubEnv leaves no GIT_* variable, so
+  // a GIT_DIR inherited by the test runner cannot redirect them either
+  const cleanEnv = scrubEnv(process.env);
   const outerName = await runGit(['config', '--local', '--get', 'user.name'], { cwd: outer, baseEnv: cleanEnv });
   assert.equal(outerName.code, 1, 'outer repository config must stay untouched');
   assert.equal((await runGit(['config', '--local', '--get', 'user.name'], { cwd: work, baseEnv: cleanEnv })).stdout.trim(), 'fixer');
