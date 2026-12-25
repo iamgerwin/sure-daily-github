@@ -196,6 +196,72 @@ test('a skipped tick stops refreshing the heartbeat once the execution exceeds S
   await first;
 });
 
+// The hang limit spans the babysit scan that follows the execution, so a long
+// scan can trip it; the logs name the running phase so that is recognizable
+test('the hang limit covers the babysit scan and the skip logs name the running phase', async (t) => {
+  const file = path.join(tmpDir(t), 'heartbeat.json');
+  useHeartbeatFile(t, file);
+  useMaxExecutionMinutes(t, '60');
+  const warn = t.mock.method(logger, 'warn', () => {});
+  const error = t.mock.method(logger, 'error', () => {});
+  const originalExecute = executor.execute;
+  const originalBabysit = scheduler.runScheduledBabysit;
+  let releaseExecution;
+  let releaseScan;
+  let scanStarted;
+  const scanning = new Promise(resolve => { scanStarted = resolve; });
+  executor.execute = () => new Promise(resolve => { releaseExecution = () => resolve({ success: true }); });
+  scheduler.runScheduledBabysit = () => {
+    scanStarted();
+    return new Promise(resolve => { releaseScan = () => resolve(null); });
+  };
+  t.after(() => {
+    executor.execute = originalExecute;
+    scheduler.runScheduledBabysit = originalBabysit;
+  });
+
+  const first = scheduler.runScheduledTask({ babysit: { enabled: true } });
+  assert.deepEqual(await scheduler.runScheduledTask({}), { skipped: true });
+  assert.equal(warn.mock.calls.at(-1).arguments[1].phase, 'execution');
+
+  releaseExecution();
+  await scanning;
+  assert.deepEqual(await scheduler.runScheduledTask({}), { skipped: true });
+  assert.equal(warn.mock.calls.at(-1).arguments[1].phase, 'babysit');
+
+  fs.rmSync(file);
+  scheduler.executionStartedAt = Date.now() - 61 * 60 * 1000;
+  assert.deepEqual(await scheduler.runScheduledTask({}), { skipped: true });
+  assert.ok(!fs.existsSync(file), 'a scan past the limit lets the heartbeat go stale');
+  assert.equal(error.mock.calls.at(-1).arguments[0], 'Previous execution exceeded SDG_MAX_EXECUTION_MINUTES, not refreshing the heartbeat');
+  assert.equal(error.mock.calls.at(-1).arguments[1].phase, 'babysit');
+
+  releaseScan();
+  await first;
+  assert.equal(scheduler.phase, null);
+});
+
+test('the babysit phase is skipped when babysit is not enabled', async (t) => {
+  const file = path.join(tmpDir(t), 'heartbeat.json');
+  useHeartbeatFile(t, file);
+  const originalExecute = executor.execute;
+  const originalBabysit = scheduler.runScheduledBabysit;
+  let scans = 0;
+  executor.execute = async () => ({ success: true });
+  scheduler.runScheduledBabysit = async () => { scans++; return null; };
+  t.after(() => {
+    executor.execute = originalExecute;
+    scheduler.runScheduledBabysit = originalBabysit;
+  });
+
+  await scheduler.runScheduledTask({});
+  await scheduler.runScheduledTask({ babysit: { enabled: false } });
+  assert.equal(scans, 0);
+  await scheduler.runScheduledTask({ babysit: { enabled: true } });
+  assert.equal(scans, 1);
+  assert.equal(scheduler.phase, null);
+});
+
 test('maxExecutionMs is off unless SDG_MAX_EXECUTION_MINUTES is whole minutes', (t) => {
   useMaxExecutionMinutes(t, 'abc');
   assert.equal(maxExecutionMs(), 0);
