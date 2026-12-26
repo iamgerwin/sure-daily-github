@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PrMaintGitHub, LABEL_DEFINITIONS, DASHBOARD_TITLE, rollupState, mergePolicyState, contextsState, contextsUnread, MAX_EXTRA_CONTEXT_PAGES, reviewThreadCount, unreadCount,
-  canonicalLabel, normalizePullRequest, commentIssueNumber
+  canonicalLabel, normalizePullRequest, commentIssueNumber, restMergeable
 } from '../src/github/pr-labels.js';
 import { decide } from '../src/core/pr-maint.js';
 import logger from '../src/utils/logger.js';
@@ -1078,4 +1078,13 @@ test('readAllContexts stops at the page cap or a failure and warns when checks s
   assert.equal(contextsState(await github.readAllContexts(OWNER, 'demo', 3, null, page(0))), 'PENDING');
   assert.equal(stub.calls.length, 0);
   assert.equal(warn.mock.callCount(), 3);
+});
+
+test('restMergeable maps REST mergeability to the GraphQL vocabulary', () => {
+  assert.deepEqual(restMergeable({ mergeable: true, mergeable_state: 'clean' }), { mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' });
+  assert.deepEqual(restMergeable({ mergeable: false, mergeable_state: 'dirty' }), { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' });
+  // null means GitHub has not computed it yet: never read as mergeable or conflicting
+  assert.deepEqual(restMergeable({ mergeable: null, mergeable_state: 'unknown' }), { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' });
+  assert.deepEqual(restMergeable({}), { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' });
+  assert.deepEqual(restMergeable({ mergeable: 'true', mergeable_state: 'has_hooks' }), { mergeable: 'UNKNOWN', mergeStateStatus: 'HAS_HOOKS' });
 });

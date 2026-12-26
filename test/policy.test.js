@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   check, RULES, ACTION_TYPES, MARKERS, MERGE_POLICY_CONTEXT, NEEDS_HUMAN, PAUSED, MAX_TEXT_BYTES,
-  NEEDS_HUMAN_WINDOW_MS, downgradeMode, mentions, unsafeTextReason
+  NEEDS_HUMAN_WINDOW_MS, downgradeMode, mentions, unsafeTextReason, inNeedsHumanWindow, actionText
 } from '../src/core/policy.js';
 
 const OWNER = 'iamgerwin';
@@ -321,4 +321,23 @@ test('unsafeTextReason names the text-safety refusal and passes ordinary text', 
   const verdict = check({ type: 'comment.upsert', scope: 'dashboard', payload: { marker: 'dashboard', body } }, null, { mode: 'act', owner: OWNER });
   assert.equal(verdict.rule, 'text-safety');
   assert.equal(verdict.reason, unsafeTextReason(body));
+});
+
+test('inNeedsHumanWindow counts entries within 7 days on either side of now', () => {
+  assert.equal(inNeedsHumanWindow(NOW, NOW), true);
+  assert.equal(inNeedsHumanWindow(NOW - NEEDS_HUMAN_WINDOW_MS + 1, NOW), true);
+  assert.equal(inNeedsHumanWindow(NOW - NEEDS_HUMAN_WINDOW_MS, NOW), false, 'exactly 7 days old is outside');
+  // After the host clock steps back, an entry stamped ahead of it is not recent forever
+  assert.equal(inNeedsHumanWindow(NOW + 60 * 1000, NOW), true);
+  assert.equal(inNeedsHumanWindow(NOW + NEEDS_HUMAN_WINDOW_MS, NOW), false);
+  assert.equal(inNeedsHumanWindow(NaN, NOW), false);
+});
+
+test('actionText returns the posted text for comments and statuses only', () => {
+  assert.equal(actionText({ type: 'comment.upsert', payload: { body: 'hello' } }), 'hello');
+  assert.equal(actionText({ type: 'comment.upsert', payload: {} }), '');
+  assert.equal(actionText({ type: 'comment.upsert' }), '');
+  assert.equal(actionText({ type: 'status.post', payload: { description: 'ok', state: 'success' } }), 'ok');
+  assert.equal(actionText({ type: 'status.post', payload: { description: 42 } }), '42');
+  assert.equal(actionText({ type: 'label.add', payload: { label: 'x' } }), null);
 });
