@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { StateManager } from '../src/utils/state.js';
 import AdvancedIssueHandler from '../src/github/advanced-issue-handler.js';
-import { syncFileSync, syncDirSync, syncFile } from '../src/utils/durable-file.js';
+import { syncFileSync, syncDirSync, syncFile, syncParentDir } from '../src/utils/durable-file.js';
 
 const errorWithCode = (code) => Object.assign(new Error(`simulated ${code}`), { code });
 
@@ -182,4 +182,48 @@ test('advanced issue state save that cannot flush the temp file fails and keeps 
 
   assert.equal(await fsp.readFile(handler.stateFile, 'utf8'), before);
   assert.deepEqual(await fsp.readdir(dir), ['issue-state.json']);
+});
+
+test('syncParentDir flushes the directory that holds the file', async (t) => {
+  const dir = tmpDir();
+  const opened = [];
+  const open = fsp.open;
+  t.mock.method(fsp, 'open', async (file, ...rest) => {
+    const handle = await open(file, ...rest);
+    const sync = handle.sync.bind(handle);
+    handle.sync = async () => { opened.push(['sync', file, ...rest]); return sync(); };
+    return handle;
+  });
+
+  await syncParentDir(path.join(dir, 'state.json'));
+  assert.deepEqual(opened, [['sync', dir, 'r']]);
+});
+
+test('syncParentDir is best effort: a missing directory or a failed flush never rejects', async (t) => {
+  const dir = tmpDir();
+  await assert.doesNotReject(syncParentDir(path.join(dir, 'missing-dir', 'state.json')));
+
+  let closed = 0;
+  const open = fsp.open;
+  t.mock.method(fsp, 'open', async (...args) => {
+    const handle = await open(...args);
+    const close = handle.close.bind(handle);
+    handle.sync = async () => { throw errorWithCode('EIO'); };
+    handle.close = async () => { closed++; return close(); };
+    return handle;
+  });
+  await assert.doesNotReject(syncParentDir(path.join(dir, 'state.json')));
+  assert.equal(closed, 1, 'the directory handle is closed after a failed flush');
+});
+
+test('syncParentDir ignores a failure to close the directory handle', async (t) => {
+  const dir = tmpDir();
+  const open = fsp.open;
+  t.mock.method(fsp, 'open', async (...args) => {
+    const handle = await open(...args);
+    const close = handle.close.bind(handle);
+    handle.close = async () => { await close(); throw errorWithCode('EIO'); };
+    return handle;
+  });
+  await assert.doesNotReject(syncParentDir(path.join(dir, 'state.json')));
 });
