@@ -131,7 +131,12 @@ class CommitHandler {
     }
   }
 
-  async processRepositories(repositories, contentTemplate, dryRun = false, config = {}) {
+  // One clock reading (`at`) decides which repositories still need a commit,
+  // rolls their daily targets and dates and counts every commit in the run, as
+  // advanced issue mode does. Reading the clock again per commit (after API
+  // calls and the pause between repositories) could select a repository
+  // against one day's target and commit it against the next day's.
+  async processRepositories(repositories, contentTemplate, dryRun = false, config = {}, at = new Date()) {
     const results = [];
     const timezone = config?.general?.timezone || 'UTC';
     const enabled = repositories.filter(repo => repo.enabled);
@@ -140,8 +145,8 @@ class CommitHandler {
     // so maxPerExecution slots are not spent on repos whose target is met
     const ready = [];
     for (const repo of enabled) {
-      const target = this.resolveDailyTarget(repo, timezone);
-      if (state.isCommitNeeded(repo.owner, repo.repo, target, timezone)) {
+      const target = this.resolveDailyTarget(repo, timezone, at);
+      if (state.isCommitNeeded(repo.owner, repo.repo, target, timezone, at)) {
         ready.push(repo);
       } else {
         logger.info('Daily target already met', { owner: repo.owner, repo: repo.repo, target });
@@ -164,7 +169,7 @@ class CommitHandler {
     });
 
     for (const [index, repo] of selected.entries()) {
-      const result = await this.createDailyCommit(repo, contentTemplate, dryRun, timezone);
+      const result = await this.createDailyCommit(repo, contentTemplate, dryRun, timezone, at);
       results.push({
         owner: repo.owner,
         repo: repo.repo,
