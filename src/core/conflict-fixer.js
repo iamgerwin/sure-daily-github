@@ -62,14 +62,18 @@ export function isConflicted(pr) {
 // Unknown --repo values are rejected rather than ignored so a typo cannot
 // silently process nothing. A repository named more than once (in any case)
 // is selected once, so it is not scanned, fixed, or ticked twice in one run.
+// The error says whether the name is missing from the configuration (a typo)
+// or present with `enabled: false` (a setting to change), as babysit does.
 export function selectRepositories(repositories = [], filters = []) {
   const enabled = repositories.filter(r => r.enabled !== false);
   if (filters.length === 0) return enabled;
 
   const selected = [];
   for (const filter of filters) {
-    const match = enabled.find(r => `${r.owner}/${r.repo}`.toLowerCase() === String(filter).toLowerCase());
-    if (!match) throw new Error(`Repository not configured or disabled: ${filter}`);
+    const key = String(filter).toLowerCase();
+    const match = repositories.find(r => `${r.owner}/${r.repo}`.toLowerCase() === key);
+    if (!match) throw new Error(`Repository ${filter} is not configured`);
+    if (match.enabled === false) throw new Error(`Repository ${filter} is disabled in the configuration`);
     if (!selected.includes(match)) selected.push(match);
   }
   return selected;

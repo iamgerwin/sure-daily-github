@@ -118,7 +118,14 @@ test('selectRepositories filters enabled repositories and rejects unknown filter
   const repos = [{ owner: 'me', repo: 'a' }, { owner: 'me', repo: 'b', enabled: false }];
   assert.deepEqual(selectRepositories(repos), [repos[0]]);
   assert.deepEqual(selectRepositories(repos, ['Me/A']), [repos[0]]);
-  assert.throws(() => selectRepositories(repos, ['me/b']), /not configured or disabled/);
+  assert.throws(() => selectRepositories(repos, ['me/b']), /Repository me\/b is disabled in the configuration/);
+  assert.throws(() => selectRepositories(repos, ['me/typo']), /Repository me\/typo is not configured/);
+});
+
+test('selectRepositories tells a disabled repository apart from an unknown one in any case', () => {
+  const repos = [{ owner: 'me', repo: 'a' }, { owner: 'Me', repo: 'Off', enabled: false }];
+  assert.throws(() => selectRepositories(repos, ['me/off']), /me\/off is disabled/);
+  assert.throws(() => selectRepositories(repos, ['me/a', 'other/a']), /other\/a is not configured/);
 });
 
 test('selectRepositories selects a repository named more than once only once', () => {
