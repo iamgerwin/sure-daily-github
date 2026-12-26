@@ -49,6 +49,29 @@ export function invalidRetentionDays(value) {
   return text === '' || /^\d+$/.test(text) ? null : value;
 }
 
+// Credentials a log line must never carry: GitHub classic, OAuth, user, server
+// and refresh tokens, fine-grained PATs, and Anthropic API keys (the same set
+// babysit strips from its replies). Lines land in daily files that outlive the
+// run, and some carry text from code under test: the babysit test gate logs
+// the tail of the PR's test output. The length floor leaves bare prefixes and
+// identifiers such as `ghs_token` readable.
+const SECRET_TOKEN_PATTERN = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,})/g;
+export const LOG_REDACTED = '[redacted]';
+// Shorter values are not a real token and would blank unrelated text
+const MIN_LITERAL_TOKEN_LENGTH = 8;
+
+// Replaces known token shapes, and the configured GITHUB_TOKEN itself (read
+// like the loader does, so a token in an older or unrecognized format is still
+// caught), with LOG_REDACTED
+export function redactLogText(text, env = process.env) {
+  let redacted = String(text).replace(SECRET_TOKEN_PATTERN, LOG_REDACTED);
+  const token = String(env.GITHUB_TOKEN ?? '').trim();
+  if (token.length >= MIN_LITERAL_TOKEN_LENGTH) {
+    redacted = redacted.split(token).join(LOG_REDACTED);
+  }
+  return redacted;
+}
+
 // Only the logger's own YYYY-MM-DD.log files; systemd.log, cron.log and other
 // files sharing the directory are never touched
 const DAILY_LOG_FILE = /^(\d{4}-\d{2}-\d{2})\.log$/;
@@ -168,7 +191,9 @@ export class Logger {
         metaStr = ` [unserializable meta: ${error.message}]`;
       }
     }
-    return `[${timestamp}] [${level.toUpperCase()}] ${message}${metaStr}`;
+    // Redacted after serializing, so a secret is caught in the message, any
+    // meta field, or an error message nested in either
+    return redactLogText(`[${timestamp}] [${level.toUpperCase()}] ${message}${metaStr}`);
   }
 
   // One clock reading stamps the line and names its daily file, so a line
