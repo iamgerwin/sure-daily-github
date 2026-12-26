@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { describeRunMode } from '../src/core/executor.js';
+import { describeRunMode, intervalMinutesIgnored } from '../src/core/executor.js';
 
 const cliPath = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 
@@ -76,4 +76,33 @@ test('validate prints the issue handler run will use', () => {
 
 test('validate warns when dryRun is on in the config file', () => {
   assert.match(validate(['  dryRun: true']), /^ {3}Mode: commit, dry run \(nothing is written to GitHub\)$/m);
+});
+
+test('intervalMinutesIgnored lists enabled commit-mode repositories that set an interval', () => {
+  const interval = { min: 30, max: 60 };
+  const cfg = {
+    general: { mode: 'commit' },
+    repositories: [
+      repo({ repo: 'spaced', intervalMinutes: interval }),
+      repo({ repo: 'plain' }),
+      repo({ repo: 'off', enabled: false, intervalMinutes: interval })
+    ]
+  };
+  assert.deepEqual(intervalMinutesIgnored(cfg), ['me/spaced']);
+  // An unset mode is commit mode, as in run
+  assert.deepEqual(intervalMinutesIgnored({ general: {}, repositories: cfg.repositories }), ['me/spaced']);
+});
+
+test('intervalMinutesIgnored is empty in issue mode and for missing configs', () => {
+  const repositories = [repo({ intervalMinutes: { min: 30, max: 60 } })];
+  assert.deepEqual(intervalMinutesIgnored({ general: { mode: 'issue' }, repositories }), []);
+  assert.deepEqual(intervalMinutesIgnored({ general: { mode: 'commit' } }), []);
+  assert.deepEqual(intervalMinutesIgnored(undefined), []);
+});
+
+test('validate warns that commit mode ignores intervalMinutes', () => {
+  const warning = /^ {3}⚠️ {2}intervalMinutes is not used in commit mode \(only issue mode waits between issues\): me\/demo$/m;
+  assert.match(validate([], ['    intervalMinutes: { min: 30, max: 60 }']), warning);
+  assert.doesNotMatch(validate(['  mode: issue'], ['    intervalMinutes: { min: 30, max: 60 }']), /intervalMinutes is not used/);
+  assert.doesNotMatch(validate(), /intervalMinutes is not used/);
 });

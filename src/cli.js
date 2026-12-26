@@ -3,7 +3,7 @@ import { Command } from 'commander';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { readFileSync } from 'fs';
-import executor, { describeFailures, describeRunMode, getRunExitCode, randomizationCountsIgnoredReason, contentTemplateLabelsIgnored } from './core/executor.js';
+import executor, { describeFailures, describeRunMode, getRunExitCode, randomizationCountsIgnoredReason, contentTemplateLabelsIgnored, intervalMinutesIgnored } from './core/executor.js';
 import scheduler, { scheduleTimezone } from './core/scheduler.js';
 import ConflictFixer, { describeFixerResult, distinctRepoCount, parseScanTimeout, unmatchedGateEntries } from './core/conflict-fixer.js';
 import babysitter, { describeBabysitResult, getBabysitExitCode } from './core/babysitter.js';
@@ -436,6 +436,11 @@ program
 
       if (contentTemplateLabelsIgnored(cfg)) {
         console.log('   ⚠️  contentTemplate.labels is not used: issues get each repository\'s labels (and contentTemplates[].labels in advanced issue mode)');
+      }
+
+      const unusedIntervals = intervalMinutesIgnored(cfg);
+      if (unusedIntervals.length > 0) {
+        console.log(`   ⚠️  intervalMinutes is not used in commit mode (only issue mode waits between issues): ${unusedIntervals.join(', ')}`);
       }
 
       // A mistyped entry validates but never matches, so fix-conflicts would
