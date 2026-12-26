@@ -84,14 +84,22 @@ export function runProcess(cmd, args = [], { cwd, env = process.env, timeoutMs =
     let timedOut = false;
     let settled = false;
     let timer = null;
+    // The SIGKILL escalation a timeout schedules after its SIGTERM
+    let graceTimer = null;
     let child;
 
     const finish = (result) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
-      // The leader is gone, but same-group members may live on
-      if (child?.pid && !groupAlive(child.pid)) activeGroups.delete(child.pid);
+      // The leader is gone, but same-group members may live on. Once the whole
+      // group is gone, cancel a pending SIGKILL escalation: its group id is
+      // free for reuse, and firing at it later could kill an unrelated group
+      // that has since been given the same id
+      if (child?.pid && !groupAlive(child.pid)) {
+        activeGroups.delete(child.pid);
+        if (graceTimer) clearTimeout(graceTimer);
+      }
       resolve({ stdout, stderr, timedOut, signal: null, error: null, ...result });
     };
 
@@ -139,7 +147,8 @@ export function runProcess(cmd, args = [], { cwd, env = process.env, timeoutMs =
       timer = setTimeout(() => {
         timedOut = true;
         kill('SIGTERM');
-        setTimeout(() => kill('SIGKILL'), KILL_GRACE_MS).unref();
+        graceTimer = setTimeout(() => kill('SIGKILL'), KILL_GRACE_MS);
+        graceTimer.unref();
       }, clampTimerMs(timeoutMs));
     }
   });
