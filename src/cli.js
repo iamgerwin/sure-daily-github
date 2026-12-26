@@ -397,7 +397,13 @@ program
       if (!readGitHubToken()) {
         console.log('   ⚠️  GITHUB_TOKEN is not set: run, start, babysit, fix-conflicts and pr-maint need it');
       }
-      console.log(`   Repositories: ${cfg.repositories.length}`);
+      // `run` never processes a disabled repository, so a bare total hid that
+      // some (or all) of the configured ones would do nothing
+      const disabledCount = cfg.repositories.filter(repo => !repo.enabled).length;
+      console.log(`   Repositories: ${cfg.repositories.length}${disabledCount > 0 ? ` (${disabledCount} disabled)` : ''}`);
+      if (cfg.repositories.length > 0 && disabledCount === cfg.repositories.length) {
+        console.log('   ⚠️  every repository has enabled: false, so run and the scheduler create nothing');
+      }
       console.log(`   Mode: ${describeRunMode(cfg)}`);
 
       // The loader normalizes every dailyTarget to { min, max }, so a fixed
