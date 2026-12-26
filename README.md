@@ -392,6 +392,8 @@ Typical resource usage on VPS:
 
 The logger writes one `logs/YYYY-MM-DD.log` file per UTC day and keeps every file by default. Set `LOG_RETENTION_DAYS` (a whole number, e.g. `14`) to keep only that many days, today included; older daily files are deleted once a day when the next line is logged. A value that is not a whole number (`7d`, `-3`, `1.5`) keeps every file and logs a warning naming it; `0` keeps every file without one. Other files in `logs/` (`systemd.log`, `cron.log`, `health-check.log`) are left alone, so rotate those with logrotate (see [deployment/DEPLOYMENT.md](./deployment/DEPLOYMENT.md)).
 
+Every line, on the console and in the daily file, has GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), Anthropic API keys (`sk-ant-`) and the configured `GITHUB_TOKEN` value replaced with `[redacted]` before it is written, so a credential that turns up in an error message or in the babysit test gate's output tail does not persist in `logs/`.
+
 On the console, `ERROR` and `WARN` lines go to stderr and `INFO` and `DEBUG` lines to stdout, so `2>errors.log` (or pm2's `error_file`) captures only the problems; the daily log file holds every level. Redirect both (`>> file 2>&1`) to keep one combined console log.
 
 Recommended VPS specs:
