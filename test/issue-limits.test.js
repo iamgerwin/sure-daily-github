@@ -44,3 +44,18 @@ test('non-string values pass through untouched', () => {
   assert.equal(fitIssueTitle(undefined), undefined);
   assert.equal(fitIssueBody(null), null);
 });
+
+test('a max too short for the suffix cuts the text alone and never exceeds max', () => {
+  assert.equal(fitIssueTitle('abcdef', 3), 'abc');
+  assert.equal(fitIssueTitle('abcdef', 2), 'ab');
+  assert.equal(fitIssueTitle('abcdef', 0), '');
+  const body = fitIssueBody('x'.repeat(100), 10);
+  assert.equal(body, 'x'.repeat(10));
+  // Still no half of a surrogate pair at the cut
+  assert.equal(fitIssueTitle('a😀bc', 2), 'a');
+});
+
+test('a max just over the suffix keeps one character before it', () => {
+  assert.equal(fitIssueTitle('abcdef', 4), 'a...');
+  assert.equal(fitIssueTitle('😀bcdef', 4), '...');
+});
