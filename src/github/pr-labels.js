@@ -81,7 +81,6 @@ const SNAPSHOT_QUERY = `
                       ... on CheckRun { name status conclusion }
                       ... on StatusContext { context state }
                     }
-                    pageInfo { hasNextPage }
                   }
                 }
               }
@@ -128,7 +127,6 @@ const FRESH_CHECKS_QUERY = `
                     ... on CheckRun { name status conclusion }
                     ... on StatusContext { context state }
                   }
-                  pageInfo { hasNextPage }
                 }
               }
             }
@@ -224,8 +222,7 @@ export function rollupState(contexts = [], { truncated = false } = {}) {
 // ready or clearing tests-red. Unread contexts fail closed: FAILURE when a read
 // one failed, PENDING otherwise.
 export function contextsState(connection) {
-  const state = rollupState(connection?.nodes || []);
-  return contextsUnread(connection) && state !== 'FAILURE' ? 'PENDING' : state;
+  return rollupState(connection?.nodes || [], { truncated: contextsUnread(connection) });
 }
 
 // Both queries read contexts 100 at a time
