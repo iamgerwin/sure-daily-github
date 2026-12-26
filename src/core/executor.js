@@ -55,6 +55,18 @@ export function contentTemplateLabelsIgnored(cfg) {
   return labels !== undefined && labels !== null;
 }
 
+// Only the advanced issue handler reads intervalMinutes; commit mode makes one
+// commit per repository per run, however recently the last one landed. The
+// setting validates in any mode, so a commit-mode config that sets it (to space
+// commits out) would otherwise run without the wait and no hint why.
+// Returns the enabled repositories ("owner/repo") whose interval goes unused.
+export function intervalMinutesIgnored(cfg) {
+  if ((cfg?.general?.mode || 'commit') !== 'commit') return [];
+  return (cfg?.repositories || [])
+    .filter(repo => repo.enabled !== false && repo.intervalMinutes)
+    .map(repo => `${repo.owner}/${repo.repo}`);
+}
+
 // A run that completes but fails some repositories must still exit non-zero,
 // otherwise cron and systemd report every failed commit/issue as a success
 export function getRunExitCode(result) {
