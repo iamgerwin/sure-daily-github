@@ -1,3 +1,7 @@
+// The placeholders commit mode (content body, commitMessage) and simple issue
+// mode (title, body) fill. Any other ${name} is left in the text as written.
+export const SIMPLE_TEMPLATE_PLACEHOLDERS = Object.freeze(['date', 'time', 'timestamp', 'repo', 'owner']);
+
 // Date/time values for ${date}, ${time} and ${timestamp} template placeholders.
 // date and time follow the configured timezone so they match the daily windows
 // in state.js; timestamp stays an unambiguous UTC ISO string.
