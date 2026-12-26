@@ -199,3 +199,23 @@ test('validate does not warn when the strategy uses its selection settings', () 
   assert.doesNotMatch(validate('1', ['repositorySelection:', '  strategy: "sequential"', '  randomizeOrder: true']), IGNORED_SELECTION);
   assert.doesNotMatch(validate('1'), IGNORED_SELECTION);
 });
+
+const ALL_DISABLED = /^ {3}⚠️ {2}every repository has enabled: false, so run and the scheduler create nothing$/m;
+
+test('validate shows how many configured repositories are disabled', () => {
+  const output = validate('1', ['    enabled: false', '  - owner: "me"', '    repo: "other"']);
+  assert.match(output, /^ {3}Repositories: 2 \(1 disabled\)$/m);
+  assert.doesNotMatch(output, ALL_DISABLED);
+});
+
+test('validate shows a bare repository count when none is disabled', () => {
+  const output = validate('1', ['    enabled: true']);
+  assert.match(output, /^ {3}Repositories: 1$/m);
+  assert.doesNotMatch(output, ALL_DISABLED);
+});
+
+test('validate warns when every repository is disabled', () => {
+  const output = validate('1', ['    enabled: false', '  - owner: "me"', '    repo: "other"', '    enabled: false']);
+  assert.match(output, /^ {3}Repositories: 2 \(2 disabled\)$/m);
+  assert.match(output, ALL_DISABLED);
+});
