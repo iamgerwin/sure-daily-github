@@ -159,6 +159,8 @@ Values are inserted literally, and any other `${name}` is left as written.
 
 The simple issue handler (fixed targets) and commit mode always use `contentTemplate`, and there it supports only `${date}`, `${time}`, `${timestamp}`, `${repo}` and `${owner}`.
 
+`validate` warns about every `${name}` the selected handler does not fill (a typo such as `${dat}`, or `${randomBugTitle}` in commit mode), naming the template field that holds it: `contentTemplates[i].title`/`body` (or `contentTemplate.title`/`body`) for the advanced issue handler, `contentTemplate.title` and `body` for the simple issue handler, and `contentTemplate.body` and each enabled repository's `commitMessage` in commit mode. The config stays valid; the placeholder is just left in the text as written.
+
 GitHub rejects an issue whose title is over 256 characters or whose body is over 65,536. In both issue modes the filled-in title and body are therefore cut to fit: a title ends with `...` and a body with a truncation note. A long template or title-list entry then still creates its issue instead of failing on every run.
 
 ## Repository Selection Strategies

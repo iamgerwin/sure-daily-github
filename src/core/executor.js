@@ -3,12 +3,13 @@ import fs from 'fs';
 import path from 'path';
 import CommitHandler from '../github/commit-handler.js';
 import IssueHandler from '../github/issue-handler.js';
-import AdvancedIssueHandler from '../github/advanced-issue-handler.js';
+import AdvancedIssueHandler, { ADVANCED_TEMPLATE_PLACEHOLDERS } from '../github/advanced-issue-handler.js';
 import { authFailureMessage } from '../github/client.js';
 import logger from '../utils/logger.js';
+import { SIMPLE_TEMPLATE_PLACEHOLDERS } from '../utils/template-date.js';
 import { acquireRunLock } from '../utils/run-lock.js';
 import { ledgerFilePath } from '../utils/ledger-file.js';
-import config from '../config/loader.js';
+import config, { DEFAULT_CONTENT_TEMPLATE } from '../config/loader.js';
 import { check as policyCheck, downgradeMode, MODES, DEFAULT_CAPS } from './policy.js';
 
 export const BREAKER_MS = 24 * 60 * 60 * 1000;
@@ -53,6 +54,49 @@ export function randomizationCountsIgnoredReason(cfg) {
 export function contentTemplateLabelsIgnored(cfg) {
   const labels = cfg?.contentTemplate?.labels;
   return labels !== undefined && labels !== null;
+}
+
+// Every handler leaves a ${name} it does not fill in the text as written, so a
+// typo (${dat}) or a placeholder from another mode (${randomBugTitle} in commit
+// mode) reaches every commit or issue verbatim. Lists, for `validate`, each
+// template field the handler this config runs actually reads that holds one,
+// as { field, names }. Fields the handler never reads are not checked.
+export function unknownTemplatePlaceholders(cfg) {
+  const mode = cfg?.general?.mode || 'commit';
+  const advanced = mode === 'issue' && usesAdvancedIssueHandler(cfg?.repositories);
+  const known = new Set(advanced ? ADVANCED_TEMPLATE_PLACEHOLDERS : SIMPLE_TEMPLATE_PLACEHOLDERS);
+  const template = cfg?.contentTemplate;
+  const fields = [];
+
+  if (advanced) {
+    const templates = Array.isArray(cfg.contentTemplates) ? cfg.contentTemplates : [];
+    if (templates.length > 0) {
+      templates.forEach((t, idx) => {
+        fields.push([`contentTemplates[${idx}].title`, t?.title], [`contentTemplates[${idx}].body`, t?.body]);
+      });
+    } else if (template && template !== DEFAULT_CONTENT_TEMPLATE) {
+      fields.push(['contentTemplate.title', template.title], ['contentTemplate.body', template.body]);
+    }
+  } else {
+    // Commit mode renders only the body into the file; the title is unused
+    if (mode === 'issue') fields.push(['contentTemplate.title', template?.title]);
+    fields.push(['contentTemplate.body', template?.body]);
+    if (mode !== 'issue') {
+      for (const repo of cfg?.repositories || []) {
+        if (repo.enabled === false) continue;
+        fields.push([`${repo.owner}/${repo.repo} commitMessage`, repo.commitMessage]);
+      }
+    }
+  }
+
+  const found = [];
+  for (const [field, text] of fields) {
+    if (typeof text !== 'string') continue;
+    const names = [...new Set([...text.matchAll(/\$\{(\w+)\}/g)].map(m => m[1]))]
+      .filter(name => !known.has(name));
+    if (names.length > 0) found.push({ field, names });
+  }
+  return found;
 }
 
 // A run that completes but fails some repositories must still exit non-zero,

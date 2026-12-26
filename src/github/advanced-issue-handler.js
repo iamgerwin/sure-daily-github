@@ -24,6 +24,18 @@ export function issueStateFilePath() {
   return text ? path.resolve(PROJECT_ROOT, text) : DEFAULT_STATE_FILE;
 }
 
+// The placeholders generateIssueContent fills in a title or body. Any other
+// ${name} is left as written; `validate` warns about those.
+export const ADVANCED_TEMPLATE_PLACEHOLDERS = Object.freeze([
+  'owner', 'repo', 'date', 'time', 'timestamp',
+  'randomBugTitle', 'randomFeatureTitle', 'randomDocTitle', 'randomPerfTitle',
+  'randomBugDescription', 'randomFeatureDescription',
+  'step1', 'step2', 'step3', 'expectedBehavior', 'actualBehavior',
+  'useCase', 'proposedSolution', 'alternatives', 'priority',
+  'section', 'currentState', 'proposedChanges', 'reason',
+  'area', 'currentPerf', 'targetPerf', 'approach'
+]);
+
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const isCount = (value) => Number.isInteger(value) && value >= 0;
 // ISO string for a stored instant, or null when it cannot be placed in time
