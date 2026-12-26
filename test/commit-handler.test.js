@@ -563,3 +563,33 @@ test('processRepositories keeps committing to later repos after one commit fails
   assert.equal(results[1].error, 'Conflict');
   assert.deepEqual(repos.map(r => state.getCounts('me', r.repo).daily), [0, 0, 1]);
 });
+
+test('processRepositories selects, dates and counts every commit from the run clock reading', async () => {
+  const handler = new CommitHandler('ghp_test');
+  const commits = [];
+  handler.delay = async () => {};
+  handler.client = {
+    createOrUpdateFile: async (owner, repo, filePath, content, message) => {
+      commits.push({ repo, filePath, message });
+      return { success: true, data: { commit: { sha: 'sha' } } };
+    }
+  };
+  // 23:59:59 in Manila: a commit dated by a later clock reading would fall on the next day
+  const at = new Date('2026-10-14T15:59:59Z');
+  const nextDay = new Date('2026-10-14T16:00:01Z');
+  const repos = ['clock-met', 'clock-a', 'clock-b'].map(repo => ({ ...repoConfig, repo, dailyTarget: { min: 1, max: 1 } }));
+  state.recordCommit('me', 'clock-met', 'Asia/Manila', at);
+
+  const results = await handler.processRepositories(repos, {}, false, { general: { timezone: 'Asia/Manila' } }, at);
+
+  assert.equal(results.find(r => r.repo === 'clock-met').reason, 'target_met');
+  assert.deepEqual(commits.map(c => c.repo), ['clock-a', 'clock-b']);
+  for (const { filePath, message } of commits) {
+    assert.equal(filePath, `daily-updates/2026-10-14-${at.getTime()}.md`);
+    assert.equal(message, 'docs: daily update 2026-10-14');
+  }
+  for (const repo of ['clock-a', 'clock-b']) {
+    assert.equal(state.getCounts('me', repo, 'Asia/Manila', at).daily, 1);
+    assert.equal(state.getCounts('me', repo, 'Asia/Manila', nextDay).daily, 0);
+  }
+});
