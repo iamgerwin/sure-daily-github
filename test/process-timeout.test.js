@@ -49,3 +49,27 @@ test('runProcess escalates a timeout to SIGKILL when SIGTERM is ignored', { skip
   assert.equal(result.error, null);
   await assertRecovery();
 });
+
+test('runProcess does not SIGKILL a timed-out group id after the group has exited', { skip: process.platform === 'win32', timeout: 20000 }, async (t) => {
+  t.after(() => killActiveEngines({ graceMs: 100 }));
+  const kills = [];
+  const realKill = process.kill.bind(process);
+  t.mock.method(process, 'kill', (pid, signal) => {
+    kills.push([pid, signal]);
+    return realKill(pid, signal);
+  });
+  const script = `
+    process.on('SIGTERM', () => process.exit(0));
+    console.log('ready');
+    setInterval(() => {}, 1000);
+  `;
+  const result = await runProcess(process.execPath, ['-e', script], { timeoutMs: 500 });
+  assert.equal(result.timedOut, true);
+  assert.equal(result.stdout, 'ready\n');
+
+  // The group exited on SIGTERM; its id may be reused by the time the
+  // escalation would fire (5s), so nothing may be signalled after this point
+  kills.length = 0;
+  await new Promise(resolve => setTimeout(resolve, 5500));
+  assert.deepEqual(kills.filter(([, signal]) => signal === 'SIGKILL'), []);
+});
