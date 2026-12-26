@@ -339,11 +339,20 @@ program
   .action(async (options) => {
     try {
       const scanTimeoutSeconds = options.scanTimeout === undefined ? null : parseScanTimeout(options.scanTimeout);
+      // Checked before the config and token are read, as babysit and pr-maint
+      // do, so a mistyped --pr is named instead of a config or token error
+      let pr = null;
+      if (options.pr !== undefined) {
+        pr = parsePrNumber(options.pr);
+        if (distinctRepoCount(options.repo) !== 1) {
+          throw new Error('--pr requires exactly one --repo <owner/repo>');
+        }
+      }
       const cfg = config.load(options.config);
       const fixer = new ConflictFixer(config.getGitHubToken());
       const result = await fixer.run(cfg, {
         repos: options.repo,
-        pr: options.pr ?? null,
+        pr,
         dryRun: Boolean(options.dryRun),
         scanOnly: Boolean(options.scanOnly),
         scanTimeoutSeconds
