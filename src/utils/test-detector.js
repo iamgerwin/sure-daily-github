@@ -48,8 +48,11 @@ const COMPOSER_INSTALL = 'composer install --no-interaction --no-progress';
 const COMPOSER_TEST = 'composer run-script --timeout=0 test';
 
 // A rule line whose target list includes `test` (`test:`, `test::`, `unit test:`),
-// but not a variable assignment such as `test := ...` or `test ::= ...`
-const MAKE_TEST_RULE = /^(?:[^\s:#=]+[ \t]+)*test(?:[ \t]+[^\s:#=]+)*[ \t]*::?(?![:=])/m;
+// but not a variable assignment such as `test := ...` or `test ::= ...`.
+// make reads a line indented with spaces (often a rule inside an `ifeq` block)
+// as makefile syntax, so such a rule counts; a line that starts with a tab is
+// a recipe line and does not.
+const MAKE_TEST_RULE = /^(?: [ \t]*)?(?:[^\s:#=]+[ \t]+)*test(?:[ \t]+[^\s:#=]+)*[ \t]*::?(?![:=])/m;
 
 // Most repositories have a test/ directory. Unless the makefile declares
 // `.PHONY: test`, make takes that directory for the target, reports it

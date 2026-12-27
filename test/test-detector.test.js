@@ -196,8 +196,15 @@ test('detectTestCommand finds test in a multi-target or double-colon rule', (t) 
   }
 });
 
+test('detectTestCommand finds a test rule indented with spaces, as make does', (t) => {
+  for (const rule of ['ifeq ($(CI),)\n  test:\n\t./run\nendif', '    test: build\n\t./run', ' \ttest:\n\t./run', '  unit test::\n\t./run']) {
+    const dir = repoDir(t, { Makefile: `build:\n\tcc x.c\n\n${rule}\n` });
+    assert.deepEqual(detectTestCommand(dir), { install: null, test: MAKE_TEST_COMMAND }, rule);
+  }
+});
+
 test('detectTestCommand ignores test variables, prerequisites, and similar names', (t) => {
-  for (const line of ['test := 1', 'test ::= 1', 'test:=1', 'test-unit:', 'mytest:', '.PHONY: test', '# test:', 'all:\n\ttest: x']) {
+  for (const line of ['test := 1', 'test ::= 1', 'test:=1', 'test-unit:', 'mytest:', '.PHONY: test', '# test:', 'all:\n\ttest: x', '  test := 1', '  # test:', '  .PHONY: test']) {
     const dir = repoDir(t, { Makefile: `${line}\n` });
     assert.equal(detectTestCommand(dir), null, line);
   }
@@ -245,6 +252,14 @@ test('the detected make command runs a non-phony test rule when a test directory
   const passing = await runTestCommand(command, { cwd: dir, env: process.env, timeoutMs: 10000 });
   assert.equal(passing.code, 0);
   assert.equal(passing.output, 'ok\n');
+});
+
+test('the detected make command runs a test rule indented inside a conditional', { skip: !hasMake && 'GNU make not installed' }, async (t) => {
+  const dir = repoDir(t, { Makefile: 'ifeq (1,1)\n  test:\n\t@echo indented; exit 4\nendif\n' });
+  const { test: command } = detectTestCommand(dir);
+  const result = await runTestCommand(command, { cwd: dir, env: process.env, timeoutMs: 10000 });
+  assert.notEqual(result.code, 0);
+  assert.match(result.output, /indented/);
 });
 
 test('detectTestCommand treats an unreadable first makefile as no make test target', (t) => {
