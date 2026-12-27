@@ -103,6 +103,17 @@ export function parseRetryAfterMs(value, now = Date.now()) {
   return /[a-z]/i.test(text) && Number.isFinite(date) ? date - now : NaN;
 }
 
+// The server's clock at the time of the response, from its Date header, or
+// the local clock when there is none. x-ratelimit-reset and a Retry-After
+// HTTP-date are instants on GitHub's clock: measured against a host clock that
+// runs a minute slow, a reset 30s away reads as 90s, past MAX_RETRY_DELAY_MS,
+// and the run fails instead of waiting; on a fast clock a reset still ahead
+// reads as passed and every retry is spent at once on the same 403.
+export function serverNow(headers, now = Date.now()) {
+  const date = Date.parse(String(headers?.date ?? ''));
+  return Number.isFinite(date) ? date : now;
+}
+
 // GraphQL reports a spent rate limit as a 200 whose body carries a RATE_LIMITED
 // error. The graphql layer only throws it after the request hook returns, so the
 // hook has to recognize it itself. Returns an error to retry on, or null.
@@ -133,11 +144,11 @@ export function getRetryDelayMs(error, request, attempt, baseDelayMs = DEFAULT_R
     const fallback = Math.max(backoff, SECONDARY_RATE_LIMIT_DELAY_MS);
     let delay = fallback;
     if (headers['retry-after'] !== undefined) {
-      delay = parseRetryAfterMs(headers['retry-after']);
+      delay = parseRetryAfterMs(headers['retry-after'], serverNow(headers));
     } else if (headers['x-ratelimit-remaining'] === '0' && headers['x-ratelimit-reset'] !== undefined) {
       // Every response carries x-ratelimit-reset; it only applies once the
       // primary limit is spent, not to a secondary limit with quota left
-      delay = Number(headers['x-ratelimit-reset']) * 1000 - Date.now();
+      delay = Number(headers['x-ratelimit-reset']) * 1000 - serverNow(headers);
     }
     if (!Number.isFinite(delay)) delay = fallback;
     return delay > MAX_RETRY_DELAY_MS ? null : Math.max(delay, 0);
@@ -148,8 +159,9 @@ export function getRetryDelayMs(error, request, attempt, baseDelayMs = DEFAULT_R
     // A 503 during maintenance or overload may say when to come back; retrying
     // on the short backoff would spend every attempt before then. A wait past
     // the cap fails the request, as a distant rate limit reset does.
-    const retryAfter = error.response?.headers?.['retry-after'];
-    const delay = retryAfter === undefined ? NaN : parseRetryAfterMs(retryAfter);
+    const headers = error.response?.headers || {};
+    const retryAfter = headers['retry-after'];
+    const delay = retryAfter === undefined ? NaN : parseRetryAfterMs(retryAfter, serverNow(headers));
     if (!Number.isFinite(delay)) return backoff;
     return delay > MAX_RETRY_DELAY_MS ? null : Math.max(delay, 0);
   }
