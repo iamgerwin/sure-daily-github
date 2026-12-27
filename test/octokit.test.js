@@ -2,7 +2,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createOctokit, USER_AGENT, getRetryDelayMs, SECONDARY_RATE_LIMIT_DELAY_MS, MAX_RETRY_DELAY_MS, MAX_REQUEST_RETRIES, getRequestRetries, getRequestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS, isIdempotentRequest, parseRetryAfterMs, graphqlRateLimitError, attemptSignal } from '../src/github/octokit.js';
+import { createOctokit, USER_AGENT, getRetryDelayMs, SECONDARY_RATE_LIMIT_DELAY_MS, MAX_RETRY_DELAY_MS, MAX_REQUEST_RETRIES, getRequestRetries, getRequestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS, isIdempotentRequest, parseRetryAfterMs, serverNow, graphqlRateLimitError, attemptSignal } from '../src/github/octokit.js';
 import { MAX_TIMER_MS } from '../src/utils/process.js';
 import logger from '../src/utils/logger.js';
 import GitHubClient from '../src/github/client.js';
@@ -585,6 +585,60 @@ test('getRetryDelayMs retries at once when a retry-after HTTP-date has passed', 
 test('getRetryDelayMs falls back to the secondary rate limit wait for an unparseable retry-after', () => {
   const error = { status: 403, message: SECONDARY_MESSAGE, response: { headers: { 'retry-after': 'soon' } } };
   assert.equal(getRetryDelayMs(error, 'POST', 0), SECONDARY_RATE_LIMIT_DELAY_MS);
+});
+
+test('serverNow reads the response Date header and falls back to the local clock', () => {
+  assert.equal(serverNow({ date: 'Wed, 21 Oct 2026 07:28:00 GMT' }, 5), Date.parse('Wed, 21 Oct 2026 07:28:00 GMT'));
+  for (const headers of [{}, { date: '' }, { date: 'not a date' }, null, undefined]) {
+    assert.equal(serverNow(headers, 5), 5, `expected the local clock for ${JSON.stringify(headers)}`);
+  }
+});
+
+// A host clock two minutes slow: the reset is 30s away on GitHub's clock but
+// 150s away on the host's, past the maximum delay
+test('getRetryDelayMs measures x-ratelimit-reset against the response Date on a slow host clock', () => {
+  const server = Math.floor(Date.now() / 1000) * 1000 + 120000;
+  const headers = { date: new Date(server).toUTCString(), 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(server / 1000 + 30) };
+  assert.equal(getRetryDelayMs({ status: 403, response: { headers } }, 'GET', 0), 30000);
+});
+
+// A host clock two minutes fast: the reset still lies 30s ahead for GitHub,
+// though it has passed on the host clock and would be retried at once
+test('getRetryDelayMs measures x-ratelimit-reset against the response Date on a fast host clock', () => {
+  const server = Math.floor(Date.now() / 1000) * 1000 - 120000;
+  const headers = { date: new Date(server).toUTCString(), 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(server / 1000 + 30) };
+  assert.equal(getRetryDelayMs({ status: 429, response: { headers } }, 'POST', 0), 30000);
+});
+
+test('getRetryDelayMs measures a retry-after HTTP-date against the response Date', () => {
+  const server = Math.floor(Date.now() / 1000) * 1000 + 120000;
+  const headers = { date: new Date(server).toUTCString(), 'retry-after': new Date(server + 20000).toUTCString() };
+  assert.equal(getRetryDelayMs({ status: 429, response: { headers } }, 'POST', 0), 20000);
+  // The same on a 503 for a read
+  assert.equal(getRetryDelayMs({ status: 503, response: { headers } }, 'GET', 0), 20000);
+});
+
+test('getRetryDelayMs keeps delay-seconds retry-after independent of the response Date', () => {
+  const headers = { date: 'Wed, 21 Oct 2020 07:28:00 GMT', 'retry-after': '7' };
+  assert.equal(getRetryDelayMs({ status: 429, response: { headers } }, 'POST', 0), 7000);
+});
+
+test('a rate-limited request waits for x-ratelimit-reset measured on the server clock', async () => {
+  // The reset reads as passed on the local clock, so without the Date header
+  // the retry would not wait; with it, the wait is the server-side second
+  const server = Math.floor(Date.now() / 1000) * 1000 - 120000;
+  const srv = await startServer([
+    { status: 403, headers: { date: new Date(server).toUTCString(), 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(server / 1000 + 1) } },
+    { status: 200 }
+  ]);
+  try {
+    const started = Date.now();
+    await srv.octokit.request('GET /user');
+    assert.deepEqual(srv.requests, ['GET', 'GET']);
+    assert.ok(Date.now() - started >= 900, 'expected the retry to wait about a second');
+  } finally {
+    srv.close();
+  }
 });
 
 test('getRetryDelayMs ignores a distant x-ratelimit-reset on a secondary rate limit with quota left', () => {
