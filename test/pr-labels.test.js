@@ -10,6 +10,41 @@ import { MARKERS, MERGE_POLICY_CONTEXT, PAUSED, NEEDS_HUMAN } from '../src/core/
 
 const OWNER = 'iamgerwin';
 
+// The body of the `{ ... }` selection opened at `from`, read bracket-balanced
+// so nested selections inside it do not end it early
+function balancedBody(text, from) {
+  const open = text.indexOf('{', from);
+  if (open < 0) return null;
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === '{') depth++;
+    else if (text[i] === '}' && --depth === 0) return text.slice(open + 1, i);
+  }
+  return null;
+}
+
+// The selection of `field` directly inside `body` (not inside a nested one)
+function topLevelSelection(body, field) {
+  let depth = 0;
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === '{') depth++;
+    else if (body[i] === '}') depth--;
+    else if (depth === 0 && new RegExp(`^${field}\\b\\s*\\{`).test(body.slice(i)) && !/\w/.test(body[i - 1] || '')) {
+      return balancedBody(body, i);
+    }
+  }
+  return null;
+}
+
+// True when the query's `contexts(first: 100)` selection asks for
+// pageInfo { hasNextPage endCursor } at its own level, in any field order
+function selectsContextsPageInfo(query) {
+  const at = query.search(/contexts\(first: 100\)\s*\{/);
+  const contexts = at < 0 ? null : balancedBody(query, at);
+  const pageInfo = contexts === null ? null : topLevelSelection(contexts, 'pageInfo');
+  return pageInfo !== null && /\bhasNextPage\b/.test(pageInfo) && /\bendCursor\b/.test(pageInfo);
+}
+
 // Records every call; `responses` overrides individual methods
 function stubOctokit(responses = {}) {
   const calls = [];
@@ -21,7 +56,7 @@ function stubOctokit(responses = {}) {
     paginate: async (fn, params) => (await fn(params)).data,
     graphql: async (query, variables) => {
       calls.push({ name: 'graphql', query, params: variables });
-      return (responses.graphql || (() => ({})))(variables);
+      return (responses.graphql || (() => ({})))(variables, query);
     },
     rest: {
       users: { getAuthenticated: method('getAuthenticated', () => ({ data: { login: OWNER } })) },
@@ -253,6 +288,35 @@ test('freshPullRequest reads live checks on request, failing closed when they be
   assert.equal((await github.freshPullRequest(OWNER, 'demo', 3, { checks: true })).checks, 'SUCCESS');
   oid = 'h0';
   assert.equal((await github.freshPullRequest(OWNER, 'demo', 3, { checks: true })).checks, null);
+});
+
+test('selectsContextsPageInfo reads the contexts selection bracket-balanced, in any field order', () => {
+  const nodes = 'nodes { __typename ... on CheckRun { name status conclusion } }';
+  assert.ok(selectsContextsPageInfo(`contexts(first: 100) { totalCount pageInfo { hasNextPage endCursor } ${nodes} }`));
+  assert.ok(selectsContextsPageInfo(`contexts(first: 100) { ${nodes} totalCount pageInfo { endCursor hasNextPage } }`));
+  assert.ok(!selectsContextsPageInfo(`contexts(first: 100) { totalCount ${nodes} }`));
+  assert.ok(!selectsContextsPageInfo(`contexts(first: 100) { nodes { pageInfo { hasNextPage endCursor } } }`));
+  assert.ok(!selectsContextsPageInfo(`contexts(first: 100) { totalCount } pageInfo { hasNextPage endCursor }`));
+  assert.ok(!selectsContextsPageInfo(`contexts(first: 100) { myPageInfo { hasNextPage endCursor } }`));
+});
+
+test('freshPullRequest reports pending, not success, when the head has more check contexts than one page', async () => {
+  const passing = { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' };
+  let page = { nodes: [passing], pageInfo: { hasNextPage: true } };
+  // Like GitHub, the stub answers only what the query selects: a query that
+  // drops pageInfo from the contexts selection gets none back
+  const stub = stubOctokit({
+    graphql: (variables, query) => {
+      const contexts = selectsContextsPageInfo(query) ? page : { nodes: page.nodes };
+      return { repository: { pullRequest: { commits: { nodes: [{ commit: { oid: 'h1', statusCheckRollup: { contexts } } }] } } } };
+    }
+  });
+  stub.octokit.rest.pulls = { get: async () => ({ data: { number: 3, state: 'open', head: { sha: 'h1' }, labels: [], mergeable: true, mergeable_state: 'clean' } }) };
+  const github = new PrMaintGitHub(stub.octokit);
+  assert.equal((await github.freshPullRequest(OWNER, 'demo', 3, { checks: true })).checks, 'PENDING');
+  assert.ok(selectsContextsPageInfo(stub.calls[0].query));
+  page = { nodes: [passing], pageInfo: { hasNextPage: false } };
+  assert.equal((await github.freshPullRequest(OWNER, 'demo', 3, { checks: true })).checks, 'SUCCESS');
 });
 
 test('freshPullRequest treats check contexts past the 100 it reads as pending', async () => {
@@ -903,6 +967,8 @@ test('fetchSnapshot reads the check context count and fails closed past the 100 
   });
   const snapshot = await github.fetchSnapshot(OWNER, 'demo');
   assert.match(calls[0].query, /contexts\(first: 100\) \{\s*totalCount/);
+  // hasNextPage is what flags a truncated page when totalCount is missing
+  assert.ok(selectsContextsPageInfo(calls[0].query));
   assert.deepEqual(snapshot.prs.map(p => p.checks), ['PENDING', 'SUCCESS']);
 });
 
@@ -981,6 +1047,18 @@ test('rollupState counts only passing conclusions as success; stale and unknown 
     assert.equal(rollupState([run('COMPLETED', 'STALE'), run('COMPLETED', conclusion)]), 'FAILURE', conclusion);
   }
   assert.equal(rollupState([run('COMPLETED', 'STALE'), ctx('ci', 'ERROR')]), 'FAILURE');
+});
+
+test('rollupState never reports success for a truncated context list', () => {
+  const run = (status, conclusion) => ({ __typename: 'CheckRun', name: 'test', status, conclusion });
+  const ctx = (context, state) => ({ __typename: 'StatusContext', context, state });
+  // An unread context beyond the page may have failed
+  assert.equal(rollupState([run('COMPLETED', 'SUCCESS')], { truncated: true }), 'PENDING');
+  assert.equal(rollupState([ctx(MERGE_POLICY_CONTEXT, 'SUCCESS')], { truncated: true }), 'PENDING');
+  assert.equal(rollupState([], { truncated: true }), 'PENDING');
+  // A failure already read is still a failure
+  assert.equal(rollupState([run('COMPLETED', 'SUCCESS'), run('COMPLETED', 'FAILURE')], { truncated: true }), 'FAILURE');
+  assert.equal(rollupState([run('COMPLETED', 'SUCCESS')], { truncated: false }), 'SUCCESS');
 });
 
 test('contextsState never passes a check list that was not read in full', () => {

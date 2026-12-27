@@ -196,8 +196,10 @@ export function restMergeable(data) {
 }
 
 // GitHub's own rollup counts our sdg/merge-policy status, so posting it would
-// change the fingerprint and wake the next tick; this one leaves it out
-export function rollupState(contexts = []) {
+// change the fingerprint and wake the next tick; this one leaves it out.
+// `truncated` means GitHub holds more contexts than the page read: an unread
+// one may have failed, so the result is at best PENDING, never SUCCESS.
+export function rollupState(contexts = [], { truncated = false } = {}) {
   const states = contexts
     .filter(c => c && c.context !== MERGE_POLICY_CONTEXT)
     .map(c => {
@@ -207,8 +209,9 @@ export function rollupState(contexts = []) {
       if (FAILED_CONCLUSIONS.has(outcome)) return 'FAILURE';
       return PASSING_CONCLUSIONS.has(outcome) ? 'SUCCESS' : 'PENDING';
     });
-  if (states.length === 0) return null;
   if (states.includes('FAILURE')) return 'FAILURE';
+  if (truncated) return 'PENDING';
+  if (states.length === 0) return null;
   if (states.includes('PENDING')) return 'PENDING';
   return 'SUCCESS';
 }
@@ -219,8 +222,7 @@ export function rollupState(contexts = []) {
 // ready or clearing tests-red. Unread contexts fail closed: FAILURE when a read
 // one failed, PENDING otherwise.
 export function contextsState(connection) {
-  const state = rollupState(connection?.nodes || []);
-  return contextsUnread(connection) && state !== 'FAILURE' ? 'PENDING' : state;
+  return rollupState(connection?.nodes || [], { truncated: contextsUnread(connection) });
 }
 
 // Both queries read contexts 100 at a time
