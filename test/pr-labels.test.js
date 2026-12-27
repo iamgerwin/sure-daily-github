@@ -10,6 +10,41 @@ import { MARKERS, MERGE_POLICY_CONTEXT, PAUSED, NEEDS_HUMAN } from '../src/core/
 
 const OWNER = 'iamgerwin';
 
+// The body of the `{ ... }` selection opened at `from`, read bracket-balanced
+// so nested selections inside it do not end it early
+function balancedBody(text, from) {
+  const open = text.indexOf('{', from);
+  if (open < 0) return null;
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === '{') depth++;
+    else if (text[i] === '}' && --depth === 0) return text.slice(open + 1, i);
+  }
+  return null;
+}
+
+// The selection of `field` directly inside `body` (not inside a nested one)
+function topLevelSelection(body, field) {
+  let depth = 0;
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === '{') depth++;
+    else if (body[i] === '}') depth--;
+    else if (depth === 0 && new RegExp(`^${field}\\b\\s*\\{`).test(body.slice(i)) && !/\w/.test(body[i - 1] || '')) {
+      return balancedBody(body, i);
+    }
+  }
+  return null;
+}
+
+// True when the query's `contexts(first: 100)` selection asks for
+// pageInfo { hasNextPage endCursor } at its own level, in any field order
+function selectsContextsPageInfo(query) {
+  const at = query.search(/contexts\(first: 100\)\s*\{/);
+  const contexts = at < 0 ? null : balancedBody(query, at);
+  const pageInfo = contexts === null ? null : topLevelSelection(contexts, 'pageInfo');
+  return pageInfo !== null && /\bhasNextPage\b/.test(pageInfo) && /\bendCursor\b/.test(pageInfo);
+}
+
 // Records every call; `responses` overrides individual methods
 function stubOctokit(responses = {}) {
   const calls = [];
@@ -255,22 +290,31 @@ test('freshPullRequest reads live checks on request, failing closed when they be
   assert.equal((await github.freshPullRequest(OWNER, 'demo', 3, { checks: true })).checks, null);
 });
 
+test('selectsContextsPageInfo reads the contexts selection bracket-balanced, in any field order', () => {
+  const nodes = 'nodes { __typename ... on CheckRun { name status conclusion } }';
+  assert.ok(selectsContextsPageInfo(`contexts(first: 100) { totalCount pageInfo { hasNextPage endCursor } ${nodes} }`));
+  assert.ok(selectsContextsPageInfo(`contexts(first: 100) { ${nodes} totalCount pageInfo { endCursor hasNextPage } }`));
+  assert.ok(!selectsContextsPageInfo(`contexts(first: 100) { totalCount ${nodes} }`));
+  assert.ok(!selectsContextsPageInfo(`contexts(first: 100) { nodes { pageInfo { hasNextPage endCursor } } }`));
+  assert.ok(!selectsContextsPageInfo(`contexts(first: 100) { totalCount } pageInfo { hasNextPage endCursor }`));
+  assert.ok(!selectsContextsPageInfo(`contexts(first: 100) { myPageInfo { hasNextPage endCursor } }`));
+});
+
 test('freshPullRequest reports pending, not success, when the head has more check contexts than one page', async () => {
   const passing = { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' };
   let page = { nodes: [passing], pageInfo: { hasNextPage: true } };
   // Like GitHub, the stub answers only what the query selects: a query that
   // drops pageInfo from the contexts selection gets none back
-  const CONTEXTS_PAGE_INFO = /contexts\(first: 100\) \{[^}]*pageInfo \{ hasNextPage endCursor \}/;
   const stub = stubOctokit({
     graphql: (variables, query) => {
-      const contexts = CONTEXTS_PAGE_INFO.test(query) ? page : { nodes: page.nodes };
+      const contexts = selectsContextsPageInfo(query) ? page : { nodes: page.nodes };
       return { repository: { pullRequest: { commits: { nodes: [{ commit: { oid: 'h1', statusCheckRollup: { contexts } } }] } } } };
     }
   });
   stub.octokit.rest.pulls = { get: async () => ({ data: { number: 3, state: 'open', head: { sha: 'h1' }, labels: [], mergeable: true, mergeable_state: 'clean' } }) };
   const github = new PrMaintGitHub(stub.octokit);
   assert.equal((await github.freshPullRequest(OWNER, 'demo', 3, { checks: true })).checks, 'PENDING');
-  assert.match(stub.calls[0].query, CONTEXTS_PAGE_INFO);
+  assert.ok(selectsContextsPageInfo(stub.calls[0].query));
   page = { nodes: [passing], pageInfo: { hasNextPage: false } };
   assert.equal((await github.freshPullRequest(OWNER, 'demo', 3, { checks: true })).checks, 'SUCCESS');
 });
@@ -924,7 +968,7 @@ test('fetchSnapshot reads the check context count and fails closed past the 100 
   const snapshot = await github.fetchSnapshot(OWNER, 'demo');
   assert.match(calls[0].query, /contexts\(first: 100\) \{\s*totalCount/);
   // hasNextPage is what flags a truncated page when totalCount is missing
-  assert.match(calls[0].query, /contexts\(first: 100\) \{[^}]*pageInfo \{ hasNextPage endCursor \}/);
+  assert.ok(selectsContextsPageInfo(calls[0].query));
   assert.deepEqual(snapshot.prs.map(p => p.checks), ['PENDING', 'SUCCESS']);
 });
 
