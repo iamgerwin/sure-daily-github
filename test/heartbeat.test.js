@@ -396,6 +396,22 @@ test('health-check resolves a relative SDG_HEARTBEAT_FILE against the app direct
   assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
 });
 
+// dotenv also strips backtick quotes; keeping them would point the hang check
+// at a path the service never writes, so the check would be skipped forever
+test('health-check reads a backtick-quoted .env value as dotenv does', (t) => {
+  const dir = tmpDir(t);
+  const { calls, log } = runHealthCheck(t, {
+    dir,
+    heartbeat: path.join(dir, 'run', 'tick.json'),
+    heartbeatAgeMinutes: 120,
+    maxAge: 90,
+    dotenv: 'SDG_HEARTBEAT_FILE=`run/tick.json` # moved\nHEARTBEAT_MAX_AGE_MINUTES=`90`\n'
+  });
+  assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
+  assert.match(log, /heartbeat is 120 minutes old/);
+  assert.doesNotMatch(log, /No scheduler heartbeat/);
+});
+
 test('health-check prefers SDG_HEARTBEAT_FILE from the environment over .env', (t) => {
   const dir = tmpDir(t);
   const heartbeat = path.join(dir, 'from-env.json');
