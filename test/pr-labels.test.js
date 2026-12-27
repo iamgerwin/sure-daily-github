@@ -21,7 +21,7 @@ function stubOctokit(responses = {}) {
     paginate: async (fn, params) => (await fn(params)).data,
     graphql: async (query, variables) => {
       calls.push({ name: 'graphql', query, params: variables });
-      return (responses.graphql || (() => ({})))(variables);
+      return (responses.graphql || (() => ({})))(variables, query);
     },
     rest: {
       users: { getAuthenticated: method('getAuthenticated', () => ({ data: { login: OWNER } })) },
@@ -258,12 +258,19 @@ test('freshPullRequest reads live checks on request, failing closed when they be
 test('freshPullRequest reports pending, not success, when the head has more check contexts than one page', async () => {
   const passing = { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' };
   let page = { nodes: [passing], pageInfo: { hasNextPage: true } };
+  // Like GitHub, the stub answers only what the query selects: a query that
+  // drops pageInfo from the contexts selection gets none back
+  const CONTEXTS_PAGE_INFO = /contexts\(first: 100\) \{[^}]*pageInfo \{ hasNextPage endCursor \}/;
   const stub = stubOctokit({
-    graphql: () => ({ repository: { pullRequest: { commits: { nodes: [{ commit: { oid: 'h1', statusCheckRollup: { contexts: page } } }] } } } })
+    graphql: (variables, query) => {
+      const contexts = CONTEXTS_PAGE_INFO.test(query) ? page : { nodes: page.nodes };
+      return { repository: { pullRequest: { commits: { nodes: [{ commit: { oid: 'h1', statusCheckRollup: { contexts } } }] } } } };
+    }
   });
   stub.octokit.rest.pulls = { get: async () => ({ data: { number: 3, state: 'open', head: { sha: 'h1' }, labels: [], mergeable: true, mergeable_state: 'clean' } }) };
   const github = new PrMaintGitHub(stub.octokit);
   assert.equal((await github.freshPullRequest(OWNER, 'demo', 3, { checks: true })).checks, 'PENDING');
+  assert.match(stub.calls[0].query, CONTEXTS_PAGE_INFO);
   page = { nodes: [passing], pageInfo: { hasNextPage: false } };
   assert.equal((await github.freshPullRequest(OWNER, 'demo', 3, { checks: true })).checks, 'SUCCESS');
 });
@@ -916,6 +923,8 @@ test('fetchSnapshot reads the check context count and fails closed past the 100 
   });
   const snapshot = await github.fetchSnapshot(OWNER, 'demo');
   assert.match(calls[0].query, /contexts\(first: 100\) \{\s*totalCount/);
+  // hasNextPage is what flags a truncated page when totalCount is missing
+  assert.match(calls[0].query, /contexts\(first: 100\) \{[^}]*pageInfo \{ hasNextPage endCursor \}/);
   assert.deepEqual(snapshot.prs.map(p => p.checks), ['PENDING', 'SUCCESS']);
 });
 
