@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { scrubEnv } from '../src/utils/git.js';
-import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure, MAKE_TEST_COMMAND } from '../src/utils/test-detector.js';
+import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure, MAKE_TEST_COMMAND, stripJsonc } from '../src/utils/test-detector.js';
 
 function repoDir(t, files = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-detect-'));
@@ -433,9 +433,29 @@ test('detectTestCommand falls back to deno test when the Deno test task is unusa
     assert.deepEqual(detectTestCommand(dir), { install: null, test: 'deno test' }, JSON.stringify(tasks));
   }
 
-  // Comments make the config unreadable as JSON; it is still a Deno project
-  const commented = repoDir(t, { 'deno.json': '{\n  // run with -A\n  "tasks": { "test": "deno test -A" }\n}\n' });
-  assert.deepEqual(detectTestCommand(commented), { install: null, test: 'deno test' });
+  // A config that is not valid even as JSONC is still a Deno project
+  const broken = repoDir(t, { 'deno.json': '{ "tasks": { "test": "deno test -A" ' });
+  assert.deepEqual(detectTestCommand(broken), { install: null, test: 'deno test' });
+});
+
+test('detectTestCommand reads the Deno test task from a config with comments and trailing commas', (t) => {
+  // Deno parses deno.json and deno.jsonc as JSONC; the task must not be lost
+  const lineComment = repoDir(t, { 'deno.json': '{\n  // run with -A\n  "tasks": { "test": "deno test -A" }\n}\n' });
+  assert.deepEqual(detectTestCommand(lineComment), { install: null, test: 'deno task test' });
+
+  const jsonc = repoDir(t, {
+    'deno.jsonc': '\uFEFF{\n  /* tasks\n     block */\n  "tasks": {\n    "test": "deno test --allow-read", // permissions\n  },\n  "exclude": ["dist",],\n}\n'
+  });
+  assert.deepEqual(detectTestCommand(jsonc), { install: null, test: 'deno task test' });
+
+  // A commented-out task is not a task
+  const commentedOut = repoDir(t, { 'deno.jsonc': '{\n  "tasks": {\n    // "test": "deno test -A"\n  }\n}\n' });
+  assert.deepEqual(detectTestCommand(commentedOut), { install: null, test: 'deno test' });
+});
+
+test('stripJsonc keeps comment markers and commas inside strings', () => {
+  const text = '{ "a": "x // y, /* z */ ,}", "b": "q\\"//", /* c */ "d": [1, 2,], }';
+  assert.deepEqual(JSON.parse(stripJsonc(text)), { a: 'x // y, /* z */ ,}', b: 'q"//', d: [1, 2] });
 });
 
 test('detectTestCommand prefers npm test, make test, Go, Cargo, Maven and Gradle over Deno', (t) => {
