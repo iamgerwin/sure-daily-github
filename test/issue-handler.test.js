@@ -700,3 +700,23 @@ test('single-issue repos wait once between them and not after the last', async (
   assert.deepEqual(results.map(r => [r.repo, r.success, r.count]), [['single-a', true, 1], ['single-b', true, 1]]);
   assert.deepEqual(delays, [1000]);
 });
+
+test('a 404 or 403 issue write says to check the token access and Issues permission', async () => {
+  const cases = [
+    [404, 'Not Found - https://docs.github.com/rest/issues/issues#create-an-issue', /token cannot access it; a fine-grained token must include this repository with Issues: Read and write\)$/],
+    [403, 'Resource not accessible by personal access token', /\(the token needs Issues: Read and write on this repository\)$/]
+  ];
+  for (const [status, message, hint] of cases) {
+    const { handler } = createHandler();
+    handler.client.octokit.rest.issues.create = async () => { throw Object.assign(new Error(message), { status }); };
+    const name = `no-access-${status}`;
+
+    const [result] = await handler.processRepositories([fixedRepo(name)], {}, false, {});
+
+    assert.equal(result.success, false);
+    assert.ok(result.error.startsWith(message), result.error);
+    assert.match(result.error, hint);
+    assert.deepEqual(describeFailures([result]), [`me/${name}: ${result.error}`]);
+    assert.equal(state.getCounts('me', name).daily, 0);
+  }
+});

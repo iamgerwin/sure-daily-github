@@ -14,6 +14,26 @@ export function normalizeRepoPath(filePath) {
   return segments.join('/');
 }
 
+// The message for a failed commit or issue write. GitHub answers a write to a
+// repository the token cannot see with a bare 404 "Not Found" (it never
+// confirms that a private repository exists), and a write the token has no
+// permission for with a 403 "Resource not accessible by ...". Printed as is,
+// the run summary reads "owner/repo: Not Found - https://docs.github.com/...",
+// which looks like a typo in the config rather than a token problem, so these
+// two get a note on what to check. `permission` names the fine-grained
+// permission the write needs; `target` names what may be missing. Any other
+// error (a validation failure, a rate limit) is returned unchanged.
+export function writeErrorMessage(error, permission, target = 'the repository') {
+  const message = String(error?.message ?? error);
+  if (error?.status === 404 && /^Not Found\b/.test(message)) {
+    return `${message} (${target} does not exist or the token cannot access it; a fine-grained token must include this repository with ${permission})`;
+  }
+  if (error?.status === 403 && /resource not accessible/i.test(message)) {
+    return `${message} (the token needs ${permission} on this repository)`;
+  }
+  return message;
+}
+
 // The error for a failed validate() (or advanced issue handler init). The bare
 // "GitHub authentication failed" is all `run` and `fix-conflicts` print, so it
 // carries the reason: a revoked token, a timeout and a rate limit need
@@ -130,13 +150,16 @@ class GitHubClient {
 
       return { success: true, data };
     } catch (error) {
+      // The lookup above reads a 404 as "create", so a repository the token
+      // cannot see (or a missing branch) first fails here, on the write
+      const message = writeErrorMessage(error, 'Contents: Read and write', 'the repository or branch');
       logger.error('Failed to create/update file', {
         owner,
         repo,
         path,
-        error: error.message
+        error: message
       });
-      return { success: false, error: error.message };
+      return { success: false, error: message };
     }
   }
 
