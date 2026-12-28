@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { scrubEnv } from '../src/utils/git.js';
-import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure, MAKE_TEST_COMMAND } from '../src/utils/test-detector.js';
+import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure, commandOnPath, MAKE_TEST_COMMAND } from '../src/utils/test-detector.js';
 
 function repoDir(t, files = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-detect-'));
@@ -873,4 +873,137 @@ test('tailLines keeps the visible text when a redraw ends with a bare carriage r
 test('tailLines keeps blank lines between output lines', () => {
   assert.equal(tailLines('a\n\nb', 3), 'a\n\nb');
   assert.equal(tailLines(undefined), '');
+});
+
+// just is not installed on every runner, so these tests fake the PATH probe
+const withJust = { commandAvailable: (command) => command === 'just' };
+const withoutJust = { commandAvailable: () => false };
+const JUST = { install: null, test: 'just test' };
+
+test('detectTestCommand runs just test for a justfile test recipe', (t) => {
+  const recipes = [
+    'test:\n    cargo test\n',
+    '@test:\n    cargo test\n',
+    'build:\n    cargo build\n\ntest: build\n    cargo test\n',
+    'build opt="":\n    cargo build\n\nlint:\n    cargo clippy\n\ntest: build && lint\n    cargo test\n',
+    'fetch:\n    true\nbuild: fetch\n    cargo build\ntest: build\n    cargo test\n',
+    '# Run the suite\n[group("ci")]\ntest filter="" *args: build # all tests\n    cargo test {{filter}} {{args}}\nbuild:\n    true\n',
+    'test $RUST_BACKTRACE = "1" target=(arch()):\n    cargo test\n',
+    'check:\n    cargo test\n\nalias test := check\n',
+    'alias test := check\ncheck *args: build\n    cargo test\nbuild:\n    true\n',
+    'set shell := ["bash", "-c"]\nexport RUST_LOG := "debug"\ntest:\n    cargo test\n',
+    'test:\r\n    cargo test\r\n'
+  ];
+  for (const justfile of recipes) {
+    assert.deepEqual(detectTestCommand(repoDir(t, { justfile }), {}, withJust), JUST, justfile);
+  }
+
+  // The name is matched in any case, and .justfile counts too
+  assert.deepEqual(detectTestCommand(repoDir(t, { Justfile: 'test:\n    go test ./...\n' }), {}, withJust), JUST);
+  assert.deepEqual(detectTestCommand(repoDir(t, { '.justfile': 'test:\n    go test ./...\n' }), {}, withJust), JUST);
+
+  // just manages its own dependencies, even with installDeps on
+  const withPkg = repoDir(t, { justfile: 'test:\n    npx vitest\n', 'package.json': JSON.stringify({ dependencies: { x: '1' } }) });
+  assert.deepEqual(detectTestCommand(withPkg, {}, { ...withJust, installDeps: true }), JUST);
+});
+
+test('detectTestCommand skips a justfile without a test recipe just test can run', (t) => {
+  const skipped = [
+    '',
+    'build:\n    cargo build\n',
+    // A required parameter fails `just test` with "got 0 arguments"
+    'test target:\n    cargo test {{target}}\n',
+    'test +files:\n    cargo test {{files}}\n',
+    'test filter="" target:\n    cargo test\n',
+    // An alias runs its target with no arguments, and must point at a recipe
+    'check target:\n    cargo test {{target}}\n\nalias test := check\n',
+    'alias test := check\n',
+    'alias test := tools::check\nmod tools\n',
+    // just rejects an alias that shares its name with a recipe
+    'alias test := check\ncheck:\n    true\ntest:\n    true\n',
+    // Dependencies run with no arguments too, transitively
+    'build target:\n    cargo build {{target}}\n\ntest: build\n    cargo test\n',
+    'build +targets:\n    cargo build\n\ntest: && build\n    cargo test\n',
+    'fetch url:\n    curl {{url}}\nbuild: fetch\n    cargo build\ntest: build\n    cargo test\n',
+    'check: build\n    true\nbuild target:\n    true\nalias test := check\n',
+    // A missing dependency, a cycle, or one given arguments cannot be verified
+    'test: build\n    cargo test\n',
+    'a: b\n    true\nb: a\n    true\ntest: a\n    true\n',
+    'build target:\n    true\ntest: (build "x")\n    cargo test\n',
+    // Variable assignments, other recipes, indented body lines and comments
+    'test := "unit"\n',
+    'tests:\n    cargo test\n',
+    '_test:\n    cargo test\n',
+    'ci:\n    test: not a header\n',
+    '# test:\n',
+    'alias t := test-all\ntest-all:\n    cargo test\n'
+  ];
+  for (const justfile of skipped) {
+    assert.equal(detectTestCommand(repoDir(t, { justfile }), {}, withJust), null, justfile);
+  }
+
+  // just stops with "Multiple candidate justfiles" when there is more than one
+  const twoFiles = repoDir(t, { justfile: 'test:\n    true\n', '.justfile': 'test:\n    true\n' });
+  assert.equal(detectTestCommand(twoFiles, {}, withJust), null);
+
+  // Only a regular file at the root counts
+  const dirNamed = repoDir(t);
+  fs.mkdirSync(path.join(dirNamed, 'justfile'));
+  assert.equal(detectTestCommand(dirNamed, {}, withJust), null);
+  const nested = repoDir(t);
+  fs.mkdirSync(path.join(nested, 'lib'));
+  fs.writeFileSync(path.join(nested, 'lib', 'justfile'), 'test:\n    true\n');
+  assert.equal(detectTestCommand(nested, {}, withJust), null);
+});
+
+test('detectTestCommand falls back to the toolchain command when just is not on PATH', (t) => {
+  const justfile = 'test:\n    cargo test --all-features\n';
+  const cargo = repoDir(t, { justfile, 'Cargo.toml': '[package]\nname = "x"\n' });
+  assert.deepEqual(detectTestCommand(cargo, {}, withoutJust), { install: null, test: 'cargo test' });
+  const go = repoDir(t, { justfile, 'go.mod': 'module x\n' });
+  assert.deepEqual(detectTestCommand(go, {}, withoutJust), { install: null, test: 'go test ./...' });
+  // With nothing else to run there is no test command
+  assert.equal(detectTestCommand(repoDir(t, { justfile }), {}, withoutJust), null);
+
+  // The probe is only asked about just, and only when a runnable recipe exists
+  const asked = [];
+  const probe = { commandAvailable: (command) => { asked.push(command); return true; } };
+  detectTestCommand(repoDir(t, { justfile: 'build:\n    true\n', 'Cargo.toml': '' }), {}, probe);
+  assert.deepEqual(asked, []);
+  assert.deepEqual(detectTestCommand(cargo, {}, probe), JUST);
+  assert.deepEqual(asked, ['just']);
+});
+
+test('commandOnPath finds an executable file on PATH', (t) => {
+  assert.equal(commandOnPath(process.execPath), true);
+  assert.equal(commandOnPath('sure-daily-no-such-binary-xyz'), false);
+
+  const bin = repoDir(t);
+  fs.writeFileSync(path.join(bin, 'just'), '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'notexec'), '#!/bin/sh\n', { mode: 0o644 });
+  fs.mkdirSync(path.join(bin, 'adir'));
+  const env = { PATH: ['/nonexistent-dir', bin].join(path.delimiter) };
+  assert.equal(commandOnPath('just', env), true);
+  assert.equal(commandOnPath('notexec', env), false);
+  assert.equal(commandOnPath('adir', env), false);
+  assert.equal(commandOnPath('just', {}), false);
+});
+
+test('detectTestCommand prefers npm test and make test over just, and just over toolchains', (t) => {
+  const justfile = 'test:\n    cargo test --all-features\n';
+  const npm = repoDir(t, { justfile, 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm, {}, withJust), { install: null, test: 'npm test' });
+
+  const make = repoDir(t, { justfile, Makefile: 'test:\n\tcargo test\n' });
+  assert.deepEqual(detectTestCommand(make, {}, withJust), { install: null, test: MAKE_TEST_COMMAND });
+
+  const cargo = repoDir(t, { justfile, 'Cargo.toml': '[package]\nname = "x"\n' });
+  assert.deepEqual(detectTestCommand(cargo, {}, withJust), JUST);
+
+  // A justfile without a runnable test recipe leaves the toolchain detection alone
+  const noRecipe = repoDir(t, { justfile: 'build:\n    cargo build\n', 'Cargo.toml': '[package]\nname = "x"\n' });
+  assert.deepEqual(detectTestCommand(noRecipe, {}, withJust), { install: null, test: 'cargo test' });
+
+  // A configured testCommand still wins
+  assert.deepEqual(detectTestCommand(cargo, { testCommand: 'just test-all' }, withJust), { install: null, test: 'just test-all' });
 });

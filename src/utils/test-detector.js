@@ -70,6 +70,103 @@ function hasMakeTestTarget(dir) {
   return text !== null && MAKE_TEST_RULE.test(text);
 }
 
+// just reads the one file in the directory named `justfile` (in any case) or
+// `.justfile`; with more than one it stops with "Multiple candidate
+// justfiles", so there is no reachable recipe then. Only a `test` recipe (or
+// an `alias test := ...`) that `just test` can run without arguments counts:
+// a required parameter makes it fail with "got 0 arguments", which would
+// block every PR on the repo. The same holds for everything `just test` runs
+// first: an alias resolves to its target recipe, and each dependency runs with
+// no arguments, so the target and every dependency (transitively) must be
+// runnable without arguments too. A dependency given arguments (`(build "x")`),
+// one from a module or import, a missing recipe and a dependency cycle cannot
+// be verified here, so they do not count, and detection falls through to the
+// toolchain command or testCommand. Recipe headers start at column 0
+// (`test:`, `@test:`, `test filter="" *args: build && lint`); bodies are
+// indented.
+const JUSTFILE_NAME = /^\.?justfile$/i;
+const JUST_ALIAS = /^alias[ \t]+([A-Za-z_][\w-]*)[ \t]*:=[ \t]*(\S+)/;
+const JUST_HEADER = /^@?([A-Za-z_][\w-]*)(?=[\s:])(.*)$/;
+
+// Splits a recipe header after its name (`a b="x y" *rest: deps && more`)
+// into its parameters and dependencies, or null when the line is not a recipe
+// (`test := "x"` is a variable assignment, `set x := y` a setting)
+function parseJustHeader(rest) {
+  let text = rest.replace(/'[^']*'|"(?:\\.|[^"\\])*"|`[^`]*`/g, "''");
+  // Mask parenthesised expressions and dependency calls, innermost first
+  while (/\([^()]*\)/.test(text)) text = text.replace(/\([^()]*\)/g, '<>');
+  text = text.replace(/#.*$/, '').replace(/[ \t]*=[ \t]*/g, '=');
+  const colon = text.indexOf(':');
+  if (colon === -1 || text[colon + 1] === '=') return null;
+  const words = (part) => part.split(/\s+/).filter(word => word && word !== '&&');
+  return { params: words(text.slice(0, colon)), deps: words(text.slice(colon + 1)) };
+}
+
+function parseJustfile(text) {
+  const recipes = new Map();
+  const aliases = new Map();
+  for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
+    const alias = JUST_ALIAS.exec(line);
+    if (alias) {
+      aliases.set(alias[1], alias[2]);
+      continue;
+    }
+    const header = JUST_HEADER.exec(line);
+    const parsed = header && parseJustHeader(header[2]);
+    if (parsed) recipes.set(header[1], parsed);
+  }
+  return { recipes, aliases };
+}
+
+// Whether `just <name>` runs with no arguments: only parameters with defaults
+// or the zero-or-more `*` variadic, and every dependency likewise
+function justRecipeRunnable(name, justfile, seen = new Set()) {
+  const recipe = justfile.recipes.get(name);
+  if (!recipe || seen.has(name)) return false;
+  seen.add(name);
+  const paramsOk = recipe.params.every(param => param.includes('=') || /^\$?\*/.test(param));
+  return paramsOk && recipe.deps.every(dep => justRecipeRunnable(dep, justfile, new Set(seen)));
+}
+
+function hasJustTestRecipe(dir) {
+  let names;
+  try {
+    names = fs.readdirSync(dir).filter(name => JUSTFILE_NAME.test(name));
+  } catch (_) {
+    return false;
+  }
+  if (names.length !== 1) return false;
+  const text = readRegularFile(path.join(dir, names[0]));
+  if (text === null) return false;
+  const justfile = parseJustfile(text);
+  const hasRecipe = justfile.recipes.has('test');
+  const alias = justfile.aliases.get('test');
+  // just rejects an alias that shares its name with a recipe
+  if (hasRecipe && alias !== undefined) return false;
+  return justRecipeRunnable(hasRecipe ? 'test' : alias, justfile);
+}
+
+// `just` is not part of a base system the way make is. A repo whose justfile
+// has a runnable test recipe would otherwise get `just test` on a runner
+// without the binary, failing the gate on every PR; its toolchain command
+// (cargo test, go test ./...) is used instead then. The lookup walks PATH for
+// an executable regular file rather than spawning `just --version`, which
+// would block the event loop; scrubEnv keeps PATH, so the test command sees
+// the same one.
+export function commandOnPath(command, env = process.env) {
+  const candidates = command.includes(path.sep)
+    ? [command]
+    : String(env.PATH ?? '').split(path.delimiter).filter(Boolean).map(dir => path.join(dir, command));
+  return candidates.some((file) => {
+    try {
+      fs.accessSync(file, fs.constants.X_OK);
+      return fs.statSync(file).isFile();
+    } catch (_) {
+      return false;
+    }
+  });
+}
+
 // The first lockfile found picks the install command, so npm keeps precedence
 // in a repo that ships several. `npm ci` installs from either npm lockfile; a
 // repo may ship only the shrinkwrap. Without an install, a pnpm or yarn repo
@@ -115,7 +212,7 @@ function lockfileInstall(dir) {
 }
 
 // Toolchains whose manifest at the repository root implies a standard test
-// command. Checked after npm and make, which a repo uses to wrap these.
+// command. Checked after npm, make and just, which a repo uses to wrap these.
 // Swift Package Manager reads Package.swift and resolves its own packages.
 const NATIVE_TEST_COMMANDS = [
   ['go.mod', 'go test ./...'],
@@ -208,7 +305,9 @@ function hasZigTestStep(dir) {
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
-export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } = {}) {
+// `commandAvailable` checks a task runner binary (only `just` so far) and is
+// replaceable for tests.
+export function detectTestCommand(dir, repoConfig = {}, { installDeps = true, commandAvailable = commandOnPath } = {}) {
   const install = installDeps ? lockfileInstall(dir) : null;
   if (repoConfig.testCommand) {
     return { install, test: repoConfig.testCommand };
@@ -226,7 +325,14 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
     return { install: null, test: MAKE_TEST_COMMAND };
   }
 
-  // Checked after npm and make, which a repo may use to wrap it; its install
+  // A justfile is a task runner like make, and wraps the toolchains below the
+  // same way; it manages its own dependencies, so there is no install step.
+  // Without the just binary on PATH the toolchain command below is used
+  if (hasJustTestRecipe(dir) && commandAvailable('just')) {
+    return { install: null, test: 'just test' };
+  }
+
+  // Checked after npm, make and just, which a repo may use to wrap it; its install
   // is Composer's alone, since the npm lockfile does not serve a PHP suite
   if (hasComposerTestScript(dir)) {
     return { install: installDeps ? COMPOSER_INSTALL : null, test: COMPOSER_TEST };
