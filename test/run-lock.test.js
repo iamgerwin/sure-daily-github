@@ -160,6 +160,47 @@ test('acquireRunLock reclaims unreadable or expired locks', (t) => {
   result.release();
 });
 
+test('acquireRunLock refuses a lock it lacks permission to read instead of deleting it', (t) => {
+  const filePath = useTmpLockFile(t);
+  const warn = t.mock.method(logger, 'warn', () => {});
+  writeForeignLock(filePath);
+  const before = fs.readFileSync(filePath, 'utf8');
+  fs.chmodSync(filePath, 0o000);
+  t.after(() => fs.rmSync(path.dirname(path.dirname(filePath)), { recursive: true, force: true }));
+  // Root reads the file regardless of its mode, so the case cannot arise there
+  const unreadable = (() => { try { fs.readFileSync(filePath); return false; } catch (_) { return true; } })();
+  if (!unreadable) {
+    t.skip('running as root: file modes do not stop reads');
+    return;
+  }
+
+  const result = acquireRunLock();
+  fs.chmodSync(filePath, 0o644);
+  assert.equal(result.acquired, false);
+  assert.equal(result.holder, null);
+  assert.equal(fs.readFileSync(filePath, 'utf8'), before, 'the lock is left in place unchanged');
+  assert.deepEqual(lockDirEntries(filePath), ['run.lock'], 'nothing moved aside or left behind');
+  assert.equal(warn.mock.callCount(), 1);
+  assert.match(warn.mock.calls[0].arguments[0], /cannot be read/);
+  assert.equal(warn.mock.calls[0].arguments[1].lockFile, filePath);
+});
+
+test('acquireRunLock refuses a directory at the lock path instead of moving it', (t) => {
+  const filePath = useTmpLockFile(t);
+  const warn = t.mock.method(logger, 'warn', () => {});
+  fs.mkdirSync(filePath, { recursive: true });
+  fs.writeFileSync(path.join(filePath, 'keep.txt'), 'x');
+  t.after(() => fs.rmSync(path.dirname(path.dirname(filePath)), { recursive: true, force: true }));
+
+  const result = acquireRunLock();
+  assert.equal(result.acquired, false);
+  assert.equal(result.holder, null);
+  assert.equal(fs.statSync(filePath).isDirectory(), true, 'the directory stays at the lock path');
+  assert.equal(fs.readFileSync(path.join(filePath, 'keep.txt'), 'utf8'), 'x');
+  assert.deepEqual(lockDirEntries(filePath), ['run.lock'], 'nothing moved aside');
+  assert.equal(warn.mock.callCount(), 1);
+});
+
 test('acquireRunLock reclaims a live-PID lock without a usable start time', (t) => {
   const filePath = useTmpLockFile(t);
 
