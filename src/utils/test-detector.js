@@ -205,6 +205,12 @@ function hasZigTestStep(dir) {
   return text !== null && ZIG_TEST_STEP.test(text.replace(/\/\/.*$/gm, ''));
 }
 
+// Leiningen's `test` task is built in, so every root project.clj has a suite
+// to run (a project without test namespaces passes, as `go test` does), and
+// lein fetches the project's dependencies itself. Only a regular file counts:
+// the clone is PR code, and lein stops on a project.clj it cannot read.
+const LEIN_PROJECT = 'project.clj';
+
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
@@ -246,6 +252,10 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
 
   if (hasZigTestStep(dir)) {
     return { install: null, test: 'zig build test' };
+  }
+
+  if (isFile(dir, LEIN_PROJECT)) {
+    return { install: null, test: 'lein test' };
   }
 
   return null;
