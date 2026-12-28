@@ -75,23 +75,57 @@ function hasMakeTestTarget(dir) {
 // justfiles", so there is no reachable recipe then. Only a `test` recipe (or
 // an `alias test := ...`) that `just test` can run without arguments counts:
 // a required parameter makes it fail with "got 0 arguments", which would
-// block every PR on the repo. Recipe headers start at column 0 (`test:`,
-// `@test:`, `test filter="" *args: build`); bodies are indented.
+// block every PR on the repo. The same holds for everything `just test` runs
+// first: an alias resolves to its target recipe, and each dependency runs with
+// no arguments, so the target and every dependency (transitively) must be
+// runnable without arguments too. A dependency given arguments (`(build "x")`),
+// one from a module or import, a missing recipe and a dependency cycle cannot
+// be verified here, so they do not count, and detection falls through to the
+// toolchain command or testCommand. Recipe headers start at column 0
+// (`test:`, `@test:`, `test filter="" *args: build && lint`); bodies are
+// indented.
 const JUSTFILE_NAME = /^\.?justfile$/i;
-const JUST_TEST_HEADER = /^@?test(?=[\s:])(.*)$/gm;
-const JUST_TEST_ALIAS = /^alias[ \t]+test[ \t]*:=/m;
+const JUST_ALIAS = /^alias[ \t]+([A-Za-z_][\w-]*)[ \t]*:=[ \t]*(\S+)/;
+const JUST_HEADER = /^@?([A-Za-z_][\w-]*)(?=[\s:])(.*)$/;
 
-// Whether a recipe header after its name (`a b="x y" *rest: deps`) declares
-// only parameters with defaults or the zero-or-more `*` variadic
-function justHeaderRunnable(rest) {
-  const text = rest
-    .replace(/'[^']*'|"[^"]*"|`[^`]*`|\([^)]*\)/g, "''")
-    .replace(/[ \t]*=[ \t]*/g, '=');
+// Splits a recipe header after its name (`a b="x y" *rest: deps && more`)
+// into its parameters and dependencies, or null when the line is not a recipe
+// (`test := "x"` is a variable assignment, `set x := y` a setting)
+function parseJustHeader(rest) {
+  let text = rest.replace(/'[^']*'|"(?:\\.|[^"\\])*"|`[^`]*`/g, "''");
+  // Mask parenthesised expressions and dependency calls, innermost first
+  while (/\([^()]*\)/.test(text)) text = text.replace(/\([^()]*\)/g, '<>');
+  text = text.replace(/#.*$/, '').replace(/[ \t]*=[ \t]*/g, '=');
   const colon = text.indexOf(':');
-  // `test := "x"` is a variable assignment, not a recipe
-  if (colon === -1 || text[colon + 1] === '=') return false;
-  return text.slice(0, colon).split(/\s+/).filter(Boolean)
-    .every(param => param.includes('=') || /^\$?\*/.test(param));
+  if (colon === -1 || text[colon + 1] === '=') return null;
+  const words = (part) => part.split(/\s+/).filter(word => word && word !== '&&');
+  return { params: words(text.slice(0, colon)), deps: words(text.slice(colon + 1)) };
+}
+
+function parseJustfile(text) {
+  const recipes = new Map();
+  const aliases = new Map();
+  for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
+    const alias = JUST_ALIAS.exec(line);
+    if (alias) {
+      aliases.set(alias[1], alias[2]);
+      continue;
+    }
+    const header = JUST_HEADER.exec(line);
+    const parsed = header && parseJustHeader(header[2]);
+    if (parsed) recipes.set(header[1], parsed);
+  }
+  return { recipes, aliases };
+}
+
+// Whether `just <name>` runs with no arguments: only parameters with defaults
+// or the zero-or-more `*` variadic, and every dependency likewise
+function justRecipeRunnable(name, justfile, seen = new Set()) {
+  const recipe = justfile.recipes.get(name);
+  if (!recipe || seen.has(name)) return false;
+  seen.add(name);
+  const paramsOk = recipe.params.every(param => param.includes('=') || /^\$?\*/.test(param));
+  return paramsOk && recipe.deps.every(dep => justRecipeRunnable(dep, justfile, new Set(seen)));
 }
 
 function hasJustTestRecipe(dir) {
@@ -104,8 +138,12 @@ function hasJustTestRecipe(dir) {
   if (names.length !== 1) return false;
   const text = readRegularFile(path.join(dir, names[0]));
   if (text === null) return false;
-  if (JUST_TEST_ALIAS.test(text)) return true;
-  return [...text.replace(/\r\n/g, '\n').matchAll(JUST_TEST_HEADER)].some(match => justHeaderRunnable(match[1]));
+  const justfile = parseJustfile(text);
+  const hasRecipe = justfile.recipes.has('test');
+  const alias = justfile.aliases.get('test');
+  // just rejects an alias that shares its name with a recipe
+  if (hasRecipe && alias !== undefined) return false;
+  return justRecipeRunnable(hasRecipe ? 'test' : alias, justfile);
 }
 
 // The first lockfile found picks the install command, so npm keeps precedence
