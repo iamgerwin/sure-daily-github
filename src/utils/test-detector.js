@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { spawn, spawnSync } from 'child_process';
+import { spawn } from 'child_process';
 import { clampTimerMs, keepTail } from './process.js';
 
 // Keep only the end of the output: that is where test runners print failures
@@ -149,15 +149,22 @@ function hasJustTestRecipe(dir) {
 // `just` is not part of a base system the way make is. A repo whose justfile
 // has a runnable test recipe would otherwise get `just test` on a runner
 // without the binary, failing the gate on every PR; its toolchain command
-// (cargo test, go test ./...) is used instead then. Probed with the same PATH
-// the test command runs with (scrubEnv keeps PATH).
-export function commandOnPath(command) {
-  try {
-    const result = spawnSync(command, ['--version'], { stdio: 'ignore', timeout: 10_000 });
-    return !result.error && result.status === 0;
-  } catch (_) {
-    return false;
-  }
+// (cargo test, go test ./...) is used instead then. The lookup walks PATH for
+// an executable regular file rather than spawning `just --version`, which
+// would block the event loop; scrubEnv keeps PATH, so the test command sees
+// the same one.
+export function commandOnPath(command, env = process.env) {
+  const candidates = command.includes(path.sep)
+    ? [command]
+    : String(env.PATH ?? '').split(path.delimiter).filter(Boolean).map(dir => path.join(dir, command));
+  return candidates.some((file) => {
+    try {
+      fs.accessSync(file, fs.constants.X_OK);
+      return fs.statSync(file).isFile();
+    } catch (_) {
+      return false;
+    }
+  });
 }
 
 // The first lockfile found picks the install command, so npm keeps precedence

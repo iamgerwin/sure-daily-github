@@ -974,9 +974,19 @@ test('detectTestCommand falls back to the toolchain command when just is not on 
   assert.deepEqual(asked, ['just']);
 });
 
-test('commandOnPath reports whether a binary runs', () => {
+test('commandOnPath finds an executable file on PATH', (t) => {
   assert.equal(commandOnPath(process.execPath), true);
   assert.equal(commandOnPath('sure-daily-no-such-binary-xyz'), false);
+
+  const bin = repoDir(t);
+  fs.writeFileSync(path.join(bin, 'just'), '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'notexec'), '#!/bin/sh\n', { mode: 0o644 });
+  fs.mkdirSync(path.join(bin, 'adir'));
+  const env = { PATH: ['/nonexistent-dir', bin].join(path.delimiter) };
+  assert.equal(commandOnPath('just', env), true);
+  assert.equal(commandOnPath('notexec', env), false);
+  assert.equal(commandOnPath('adir', env), false);
+  assert.equal(commandOnPath('just', {}), false);
 });
 
 test('detectTestCommand prefers npm test and make test over just, and just over toolchains', (t) => {
