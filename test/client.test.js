@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const { default: GitHubClient, normalizeRepoPath } = await import('../src/github/client.js');
+const { default: GitHubClient, normalizeRepoPath, writeErrorMessage } = await import('../src/github/client.js');
 
 function stubClient({ getContent, put } = {}) {
   const client = new GitHubClient('ghp_test');
@@ -112,8 +112,13 @@ test('createOrUpdateFile passes the existing sha for updates', async () => {
   assert.equal(calls.put[0].sha, 'old');
 });
 
-for (const { status, message, exists } of [
-  { status: 403, message: 'Resource not accessible by integration', exists: false },
+for (const { status, message, exists, reported = message } of [
+  {
+    status: 403,
+    message: 'Resource not accessible by integration',
+    exists: false,
+    reported: 'Resource not accessible by integration (the token needs Contents: Read and write on this repository)'
+  },
   { status: 409, message: 'File SHA does not match', exists: true },
   { status: 422, message: 'Validation Failed', exists: true }
 ]) {
@@ -140,7 +145,7 @@ for (const { status, message, exists } of [
     const write = () => client.createOrUpdateFile(
       'me', 'demo', '/notes//today.md', 'Daily update ✓\n', 'docs: daily update', 'updates'
     );
-    assert.deepEqual(await write(), { success: false, error: message });
+    assert.deepEqual(await write(), { success: false, error: reported });
     assert.equal(calls.getContent.length, 1);
     assert.equal(calls.put.length, 1, 'a rejected write is not retried inside the client');
 
@@ -280,8 +285,9 @@ test('createOrUpdateFile sends empty content when clearing an existing file', as
 });
 
 test('createOrUpdateFile reports rejected writes without a fallback create', async (t) => {
-  for (const [status, message] of [
-    [403, 'Resource not accessible by integration'],
+  for (const [status, message, reported = message] of [
+    [403, 'Resource not accessible by integration',
+      'Resource not accessible by integration (the token needs Contents: Read and write on this repository)'],
     [409, 'File SHA does not match'],
     [422, 'Validation Failed']
   ]) {
@@ -293,7 +299,7 @@ test('createOrUpdateFile reports rejected writes without a fallback create', asy
 
       const result = await client.createOrUpdateFile('me', 'demo', 'notes/today.md', 'new content', 'docs: update');
 
-      assert.deepEqual(result, { success: false, error: message });
+      assert.deepEqual(result, { success: false, error: reported });
       assert.equal(calls.getContent.length, 1);
       assert.equal(calls.put.length, 1);
       assert.equal(calls.put[0].sha, 'previous-sha');
@@ -658,4 +664,55 @@ test('every GitHubClient method is called somewhere in src/', async () => {
   assert.ok(methods.length > 0);
   const uncalled = methods.filter(name => !new RegExp(`\\.${name}\\(`).test(source));
   assert.deepEqual(uncalled, []);
+});
+
+// GitHub hides a repository the token cannot see behind a bare 404, which the
+// run summary would print as "owner/repo: Not Found - <docs url>"
+const DOCS = 'https://docs.github.com/rest/repos/contents#create-or-update-file-contents';
+
+test('writeErrorMessage says a write 404 may be a repository the token cannot access', () => {
+  const error = Object.assign(new Error(`Not Found - ${DOCS}`), { status: 404 });
+  assert.equal(
+    writeErrorMessage(error, 'Issues: Read and write'),
+    `Not Found - ${DOCS} (the repository does not exist or the token cannot access it; a fine-grained token must include this repository with Issues: Read and write)`
+  );
+  assert.match(writeErrorMessage(error, 'Contents: Read and write', 'the repository or branch'), /\(the repository or branch does not exist/);
+});
+
+test('writeErrorMessage names the permission a 403 "Resource not accessible" lacks', () => {
+  for (const message of ['Resource not accessible by personal access token', 'Resource not accessible by integration']) {
+    const error = Object.assign(new Error(message), { status: 403 });
+    assert.equal(writeErrorMessage(error, 'Issues: Read and write'), `${message} (the token needs Issues: Read and write on this repository)`);
+  }
+});
+
+test('writeErrorMessage leaves every other error as GitHub worded it', () => {
+  const cases = [
+    // A missing branch names itself; a rate limit or secondary limit is not a scope problem
+    Object.assign(new Error('Branch nope not found'), { status: 404 }),
+    Object.assign(new Error('API rate limit exceeded for user ID 1.'), { status: 403 }),
+    Object.assign(new Error('You have exceeded a secondary rate limit'), { status: 403 }),
+    Object.assign(new Error('Validation Failed'), { status: 422 }),
+    // No status: thrown before or without a GitHub response
+    new Error('Not Found'),
+    new Error('Repository file path must not contain "." or ".." segments: "../x"')
+  ];
+  for (const error of cases) assert.equal(writeErrorMessage(error, 'Issues: Read and write'), error.message);
+  assert.equal(writeErrorMessage('plain text', 'Issues: Read and write'), 'plain text');
+});
+
+test('createOrUpdateFile explains a 404 write to a repository the token cannot see', async () => {
+  // The lookup 404s as well, which reads as "create", so the write is what fails
+  const { client, calls } = stubClient({
+    put: async () => { throw Object.assign(new Error(`Not Found - ${DOCS}`), { status: 404 }); }
+  });
+
+  const result = await client.createOrUpdateFile('me', 'private-repo', 'updates/today.md', 'x', 'docs: daily update');
+
+  assert.equal(calls.put.length, 1);
+  assert.equal(result.success, false);
+  assert.equal(
+    result.error,
+    `Not Found - ${DOCS} (the repository or branch does not exist or the token cannot access it; a fine-grained token must include this repository with Contents: Read and write)`
+  );
 });

@@ -1,4 +1,5 @@
 import { createOctokit } from './octokit.js';
+import { writeErrorMessage } from './client.js';
 import { fitIssueTitle, fitIssueBody } from './issue-limits.js';
 import logger from '../utils/logger.js';
 import randomizer from '../utils/randomizer.js';
@@ -538,16 +539,17 @@ class AdvancedIssueHandler {
           });
         }
       } catch (error) {
+        const message = writeErrorMessage(error, 'Issues: Read and write');
         logger.error('Failed to create issue', {
           repo: `${repo.owner}/${repo.repo}`,
-          error: error.message
+          error: message
         });
-        
+
         results.push({
           success: false,
           owner: repo.owner,
           repo: repo.repo,
-          error: error.message
+          error: message
         });
       }
 

@@ -382,6 +382,8 @@ A `403 Resource not accessible by personal access token` means the token lacks a
 - Access to every target repository
 - The permissions listed in [Token permissions](#token-permissions) for the commands you run
 
+GitHub answers a write to a private repository the token cannot see with `404 Not Found` rather than `403`. When a daily commit or issue fails that way, or with `403 Resource not accessible`, `run` adds a note to the failure naming what to check: that the repository (or, for a commit, its branch) exists, that a fine-grained token includes it, and the permission the write needs (`Contents: Read and write` for commits, `Issues: Read and write` for issues). Other errors are printed as GitHub worded them.
+
 ## Resource Usage
 
 Typical resource usage on VPS:

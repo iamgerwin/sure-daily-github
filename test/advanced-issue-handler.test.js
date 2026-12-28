@@ -886,6 +886,20 @@ test('failed results carry owner and repo so the CLI summary can name them', asy
   assert.deepEqual(describeFailures(results), ['me/broken: Not Found']);
 });
 
+test('a 404 issue write in advanced mode says the token may not reach the repository', async () => {
+  const { handler } = createHandler();
+  const message = 'Not Found - https://docs.github.com/rest/issues/issues#create-an-issue';
+  handler.client.issues.create = async () => { throw Object.assign(new Error(message), { status: 404 }); };
+
+  const results = await handler.processRepositories([repo({ repo: 'hidden' })], {}, false, config);
+
+  assert.equal(results[0].success, false);
+  assert.equal(
+    results[0].error,
+    `${message} (the repository does not exist or the token cannot access it; a fine-grained token must include this repository with Issues: Read and write)`
+  );
+});
+
 test('skipped and created results carry owner and repo', async () => {
   const { handler } = createHandler();
   const repos = [repo({ repo: 'a' }), repo({ repo: 'b' }), repo({ repo: 'off', enabled: false })];

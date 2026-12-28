@@ -1,4 +1,4 @@
-import GitHubClient, { authFailureMessage } from './client.js';
+import GitHubClient, { authFailureMessage, writeErrorMessage } from './client.js';
 import { fitIssueTitle, fitIssueBody } from './issue-limits.js';
 import state from '../utils/state.js';
 import logger from '../utils/logger.js';
@@ -73,12 +73,13 @@ class IssueHandler {
         }
       };
     } catch (error) {
+      const message = writeErrorMessage(error, 'Issues: Read and write');
       logger.error('Failed to create issue', {
         owner,
         repo,
-        error: error.message
+        error: message
       });
-      return { success: false, error: error.message };
+      return { success: false, error: message };
     }
   }
 
