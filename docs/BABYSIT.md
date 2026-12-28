@@ -205,7 +205,8 @@ interpreter gap completely requires running the engine in a container.
    from the npm, pnpm, yarn or bun lockfile, `yarn test` for a yarn one, or with `npm install` when
    dependencies are declared but no lockfile is committed, a `Makefile`
    `test` target (always run as if declared `.PHONY`), a justfile `test`
-   recipe that needs no arguments (`just test`), a `composer.json` `test` script after `composer install`,
+   recipe (or alias) that needs no arguments, nor do its dependencies
+   (`just test`, only when `just` is on `PATH`; else the toolchain command), a `composer.json` `test` script after `composer install`,
    `go test ./...` for a `go.mod`, `cargo test` for a `Cargo.toml`,
    `swift test` for a `Package.swift`, or
    `mvn -B test` / `gradle test` for a Maven or Gradle build, via its

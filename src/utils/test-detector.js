@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { clampTimerMs, keepTail } from './process.js';
 
 // Keep only the end of the output: that is where test runners print failures
@@ -146,6 +146,20 @@ function hasJustTestRecipe(dir) {
   return justRecipeRunnable(hasRecipe ? 'test' : alias, justfile);
 }
 
+// `just` is not part of a base system the way make is. A repo whose justfile
+// has a runnable test recipe would otherwise get `just test` on a runner
+// without the binary, failing the gate on every PR; its toolchain command
+// (cargo test, go test ./...) is used instead then. Probed with the same PATH
+// the test command runs with (scrubEnv keeps PATH).
+export function commandOnPath(command) {
+  try {
+    const result = spawnSync(command, ['--version'], { stdio: 'ignore', timeout: 10_000 });
+    return !result.error && result.status === 0;
+  } catch (_) {
+    return false;
+  }
+}
+
 // The first lockfile found picks the install command, so npm keeps precedence
 // in a repo that ships several. `npm ci` installs from either npm lockfile; a
 // repo may ship only the shrinkwrap. Without an install, a pnpm or yarn repo
@@ -284,7 +298,9 @@ function hasZigTestStep(dir) {
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
-export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } = {}) {
+// `commandAvailable` checks a task runner binary (only `just` so far) and is
+// replaceable for tests.
+export function detectTestCommand(dir, repoConfig = {}, { installDeps = true, commandAvailable = commandOnPath } = {}) {
   const install = installDeps ? lockfileInstall(dir) : null;
   if (repoConfig.testCommand) {
     return { install, test: repoConfig.testCommand };
@@ -303,8 +319,9 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
   }
 
   // A justfile is a task runner like make, and wraps the toolchains below the
-  // same way; it manages its own dependencies, so there is no install step
-  if (hasJustTestRecipe(dir)) {
+  // same way; it manages its own dependencies, so there is no install step.
+  // Without the just binary on PATH the toolchain command below is used
+  if (hasJustTestRecipe(dir) && commandAvailable('just')) {
     return { install: null, test: 'just test' };
   }
 

@@ -163,7 +163,8 @@ re-review. It never merges. Configure it in the `babysit:` block; set
 `fix-conflicts` merges the base branch into conflicted open PRs and pushes
 the result (never forced) only if the repository's own tests pass
 (`testCommand`, else `npm test` or `yarn test` for a yarn lockfile, else a `test` rule in the makefile, else
-`just test` for a justfile `test` recipe that needs no arguments, else a
+`just test` for a justfile `test` recipe that needs no arguments (nor do its
+dependencies) when `just` is on `PATH`, else a
 `composer.json` `test` script after `composer install`, else
 `go test ./...`, `cargo test` or `swift test` for a `go.mod`, `Cargo.toml` or
 `Package.swift`, else
