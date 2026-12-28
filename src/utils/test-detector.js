@@ -205,6 +205,12 @@ function hasZigTestStep(dir) {
   return text !== null && ZIG_TEST_STEP.test(text.replace(/\/\/.*$/gm, ''));
 }
 
+// A root stack.yaml marks a Haskell Stack project. `stack test` builds and
+// runs every test suite its packages declare, and fetches the resolver's
+// compiler and packages itself, so there is no install step. Only a regular
+// file counts: a directory named stack.yaml is not a project file.
+const hasStackProject = (dir) => isFile(dir, 'stack.yaml');
+
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
@@ -246,6 +252,10 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
 
   if (hasZigTestStep(dir)) {
     return { install: null, test: 'zig build test' };
+  }
+
+  if (hasStackProject(dir)) {
+    return { install: null, test: 'stack test' };
   }
 
   return null;

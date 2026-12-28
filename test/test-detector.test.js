@@ -581,6 +581,54 @@ test('detectTestCommand prefers npm test, make test, Go and dotnet over zig', (t
   assert.deepEqual(detectTestCommand(dotnet), { install: null, test: 'dotnet test' });
 });
 
+const STACK_YAML = 'resolver: lts-22.43\npackages:\n  - .\n';
+
+test('detectTestCommand runs stack test for a root stack.yaml', (t) => {
+  const stack = repoDir(t, { 'stack.yaml': STACK_YAML, 'package.yaml': 'name: demo\n' });
+  assert.deepEqual(detectTestCommand(stack), { install: null, test: 'stack test' });
+
+  // Stack fetches the compiler and packages itself, even with installDeps on
+  const withPkg = repoDir(t, { 'stack.yaml': STACK_YAML, 'package.json': JSON.stringify({ dependencies: { x: '1' } }) });
+  assert.deepEqual(detectTestCommand(withPkg, {}, { installDeps: true }), { install: null, test: 'stack test' });
+
+  // A configured testCommand still wins
+  assert.deepEqual(
+    detectTestCommand(stack, { testCommand: 'stack test --fast' }),
+    { install: null, test: 'stack test --fast' }
+  );
+});
+
+test('detectTestCommand skips a stack.yaml that is not a root regular file', (t) => {
+  const dirNamed = repoDir(t);
+  fs.mkdirSync(path.join(dirNamed, 'stack.yaml'));
+  assert.equal(detectTestCommand(dirNamed), null);
+
+  const nested = repoDir(t);
+  fs.mkdirSync(path.join(nested, 'lib'));
+  fs.writeFileSync(path.join(nested, 'lib', 'stack.yaml'), STACK_YAML);
+  assert.equal(detectTestCommand(nested), null);
+
+  // A Cabal-only project is left to testCommand
+  assert.equal(detectTestCommand(repoDir(t, { 'demo.cabal': 'name: demo\n' })), null);
+});
+
+test('detectTestCommand prefers npm test, make test, Go, dotnet and zig over stack', (t) => {
+  const npm = repoDir(t, { 'stack.yaml': STACK_YAML, 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = repoDir(t, { 'stack.yaml': STACK_YAML, Makefile: 'test:\n\tstack test --pedantic\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
+
+  const go = repoDir(t, { 'stack.yaml': STACK_YAML, 'go.mod': 'module x\n' });
+  assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
+
+  const dotnet = repoDir(t, { 'stack.yaml': STACK_YAML, 'App.csproj': '' });
+  assert.deepEqual(detectTestCommand(dotnet), { install: null, test: 'dotnet test' });
+
+  const zig = repoDir(t, { 'stack.yaml': STACK_YAML, 'build.zig': ZIG_BUILD });
+  assert.deepEqual(detectTestCommand(zig), { install: null, test: 'zig build test' });
+});
+
 test('detectTestCommand returns null without a runnable suite', (t) => {
   assert.equal(detectTestCommand(repoDir(t, { Makefile: 'build:\n\tcc x.c\n' })), null);
   assert.equal(detectTestCommand(repoDir(t)), null);
