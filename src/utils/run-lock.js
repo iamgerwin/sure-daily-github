@@ -299,7 +299,20 @@ export function acquireRunLock({ now = Date.now(), filePath = lockFilePath(), re
       if (error.code !== 'EEXIST') throw error;
     }
 
-    const raw = readRaw(filePath);
+    // A lock that exists but cannot be read (EACCES: another user's run wrote
+    // it with a private umask; EISDIR: a directory sits at the path) says
+    // nothing about its holder. Treating it as stale would move it aside and
+    // delete it, running alongside a live holder, so refuse it and say why.
+    let raw;
+    try {
+      raw = fs.readFileSync(filePath, 'utf8');
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        logger.warn('Run lock exists but cannot be read; not reclaiming it', { lockFile: filePath, error: error.message });
+        return { acquired: false, holder: null };
+      }
+      raw = null;
+    }
     const holder = parseLock(raw);
     if (attempt > 0 || !isStale(holder, raw, filePath, now, limitMs)) {
       return { acquired: false, holder };
