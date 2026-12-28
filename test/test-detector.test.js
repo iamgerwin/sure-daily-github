@@ -581,6 +581,51 @@ test('detectTestCommand prefers npm test, make test, Go and dotnet over zig', (t
   assert.deepEqual(detectTestCommand(dotnet), { install: null, test: 'dotnet test' });
 });
 
+const LEIN_PROJECT = '(defproject example "0.1.0"\n  :dependencies [[org.clojure/clojure "1.12.0"]])\n';
+
+test('detectTestCommand runs lein test for a root project.clj', (t) => {
+  const lein = repoDir(t, { 'project.clj': LEIN_PROJECT });
+  assert.deepEqual(detectTestCommand(lein), { install: null, test: 'lein test' });
+
+  // lein fetches its own dependencies, even with installDeps on and a package.json
+  const withPkg = repoDir(t, { 'project.clj': LEIN_PROJECT, 'package.json': JSON.stringify({ dependencies: { x: '1' } }) });
+  assert.deepEqual(detectTestCommand(withPkg, {}, { installDeps: true }), { install: null, test: 'lein test' });
+
+  // A configured testCommand still wins
+  assert.deepEqual(
+    detectTestCommand(lein, { testCommand: 'lein test :unit' }),
+    { install: null, test: 'lein test :unit' }
+  );
+});
+
+test('detectTestCommand skips a project.clj that is not a regular file at the root', (t) => {
+  const dirNamed = repoDir(t);
+  fs.mkdirSync(path.join(dirNamed, 'project.clj'));
+  assert.equal(detectTestCommand(dirNamed), null);
+
+  const nested = repoDir(t);
+  fs.mkdirSync(path.join(nested, 'lib'));
+  fs.writeFileSync(path.join(nested, 'lib', 'project.clj'), LEIN_PROJECT);
+  assert.equal(detectTestCommand(nested), null);
+
+  // tools.deps has no standard test command, so deps.edn alone is not a suite
+  assert.equal(detectTestCommand(repoDir(t, { 'deps.edn': '{:deps {}}\n' })), null);
+});
+
+test('detectTestCommand prefers npm test, make test, Maven and zig over lein', (t) => {
+  const npm = repoDir(t, { 'project.clj': LEIN_PROJECT, 'package.json': pkg({ test: 'shadow-cljs compile test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = repoDir(t, { 'project.clj': LEIN_PROJECT, Makefile: 'test:\n\tlein test :all\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
+
+  const maven = repoDir(t, { 'project.clj': LEIN_PROJECT, 'pom.xml': '<project/>' });
+  assert.deepEqual(detectTestCommand(maven), { install: null, test: 'mvn -B test' });
+
+  const zig = repoDir(t, { 'project.clj': LEIN_PROJECT, 'build.zig': ZIG_BUILD });
+  assert.deepEqual(detectTestCommand(zig), { install: null, test: 'zig build test' });
+});
+
 test('detectTestCommand returns null without a runnable suite', (t) => {
   assert.equal(detectTestCommand(repoDir(t, { Makefile: 'build:\n\tcc x.c\n' })), null);
   assert.equal(detectTestCommand(repoDir(t)), null);
