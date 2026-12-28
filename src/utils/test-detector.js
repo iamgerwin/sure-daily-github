@@ -70,6 +70,44 @@ function hasMakeTestTarget(dir) {
   return text !== null && MAKE_TEST_RULE.test(text);
 }
 
+// just reads the one file in the directory named `justfile` (in any case) or
+// `.justfile`; with more than one it stops with "Multiple candidate
+// justfiles", so there is no reachable recipe then. Only a `test` recipe (or
+// an `alias test := ...`) that `just test` can run without arguments counts:
+// a required parameter makes it fail with "got 0 arguments", which would
+// block every PR on the repo. Recipe headers start at column 0 (`test:`,
+// `@test:`, `test filter="" *args: build`); bodies are indented.
+const JUSTFILE_NAME = /^\.?justfile$/i;
+const JUST_TEST_HEADER = /^@?test(?=[\s:])(.*)$/gm;
+const JUST_TEST_ALIAS = /^alias[ \t]+test[ \t]*:=/m;
+
+// Whether a recipe header after its name (`a b="x y" *rest: deps`) declares
+// only parameters with defaults or the zero-or-more `*` variadic
+function justHeaderRunnable(rest) {
+  const text = rest
+    .replace(/'[^']*'|"[^"]*"|`[^`]*`|\([^)]*\)/g, "''")
+    .replace(/[ \t]*=[ \t]*/g, '=');
+  const colon = text.indexOf(':');
+  // `test := "x"` is a variable assignment, not a recipe
+  if (colon === -1 || text[colon + 1] === '=') return false;
+  return text.slice(0, colon).split(/\s+/).filter(Boolean)
+    .every(param => param.includes('=') || /^\$?\*/.test(param));
+}
+
+function hasJustTestRecipe(dir) {
+  let names;
+  try {
+    names = fs.readdirSync(dir).filter(name => JUSTFILE_NAME.test(name));
+  } catch (_) {
+    return false;
+  }
+  if (names.length !== 1) return false;
+  const text = readRegularFile(path.join(dir, names[0]));
+  if (text === null) return false;
+  if (JUST_TEST_ALIAS.test(text)) return true;
+  return [...text.replace(/\r\n/g, '\n').matchAll(JUST_TEST_HEADER)].some(match => justHeaderRunnable(match[1]));
+}
+
 // The first lockfile found picks the install command, so npm keeps precedence
 // in a repo that ships several. `npm ci` installs from either npm lockfile; a
 // repo may ship only the shrinkwrap. Without an install, a pnpm or yarn repo
@@ -115,7 +153,7 @@ function lockfileInstall(dir) {
 }
 
 // Toolchains whose manifest at the repository root implies a standard test
-// command. Checked after npm and make, which a repo uses to wrap these.
+// command. Checked after npm, make and just, which a repo uses to wrap these.
 // Swift Package Manager reads Package.swift and resolves its own packages.
 const NATIVE_TEST_COMMANDS = [
   ['go.mod', 'go test ./...'],
@@ -226,7 +264,13 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
     return { install: null, test: MAKE_TEST_COMMAND };
   }
 
-  // Checked after npm and make, which a repo may use to wrap it; its install
+  // A justfile is a task runner like make, and wraps the toolchains below the
+  // same way; it manages its own dependencies, so there is no install step
+  if (hasJustTestRecipe(dir)) {
+    return { install: null, test: 'just test' };
+  }
+
+  // Checked after npm, make and just, which a repo may use to wrap it; its install
   // is Composer's alone, since the npm lockfile does not serve a PHP suite
   if (hasComposerTestScript(dir)) {
     return { install: installDeps ? COMPOSER_INSTALL : null, test: COMPOSER_TEST };

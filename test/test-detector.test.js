@@ -874,3 +874,79 @@ test('tailLines keeps blank lines between output lines', () => {
   assert.equal(tailLines('a\n\nb', 3), 'a\n\nb');
   assert.equal(tailLines(undefined), '');
 });
+
+test('detectTestCommand runs just test for a justfile test recipe', (t) => {
+  const recipes = [
+    'test:\n    cargo test\n',
+    '@test:\n    cargo test\n',
+    'build:\n    cargo build\n\ntest: build\n    cargo test\n',
+    '# Run the suite\n[group("ci")]\ntest filter="" *args: build # all tests\n    cargo test {{filter}} {{args}}\n',
+    'test $RUST_BACKTRACE = "1" target=(arch()):\n    cargo test\n',
+    'check:\n    cargo test\n\nalias test := check\n',
+    'test:\r\n    cargo test\r\n'
+  ];
+  for (const justfile of recipes) {
+    assert.deepEqual(detectTestCommand(repoDir(t, { justfile })), { install: null, test: 'just test' }, justfile);
+  }
+
+  // The name is matched in any case, and .justfile counts too
+  assert.deepEqual(detectTestCommand(repoDir(t, { Justfile: 'test:\n    go test ./...\n' })), { install: null, test: 'just test' });
+  assert.deepEqual(detectTestCommand(repoDir(t, { '.justfile': 'test:\n    go test ./...\n' })), { install: null, test: 'just test' });
+
+  // just manages its own dependencies, even with installDeps on
+  const withPkg = repoDir(t, { justfile: 'test:\n    npx vitest\n', 'package.json': JSON.stringify({ dependencies: { x: '1' } }) });
+  assert.deepEqual(detectTestCommand(withPkg, {}, { installDeps: true }), { install: null, test: 'just test' });
+});
+
+test('detectTestCommand skips a justfile without a test recipe just test can run', (t) => {
+  const skipped = [
+    '',
+    'build:\n    cargo build\n',
+    // A required parameter fails `just test` with "got 0 arguments"
+    'test target:\n    cargo test {{target}}\n',
+    'test +files:\n    cargo test {{files}}\n',
+    'test filter="" target:\n    cargo test\n',
+    // Variable assignments, other recipes, indented body lines and comments
+    'test := "unit"\n',
+    'tests:\n    cargo test\n',
+    '_test:\n    cargo test\n',
+    'ci:\n    test: not a header\n',
+    '# test:\n',
+    'alias t := test-all\ntest-all:\n    cargo test\n'
+  ];
+  for (const justfile of skipped) {
+    assert.equal(detectTestCommand(repoDir(t, { justfile })), null, justfile);
+  }
+
+  // just stops with "Multiple candidate justfiles" when there is more than one
+  const twoFiles = repoDir(t, { justfile: 'test:\n    true\n', '.justfile': 'test:\n    true\n' });
+  assert.equal(detectTestCommand(twoFiles), null);
+
+  // Only a regular file at the root counts
+  const dirNamed = repoDir(t);
+  fs.mkdirSync(path.join(dirNamed, 'justfile'));
+  assert.equal(detectTestCommand(dirNamed), null);
+  const nested = repoDir(t);
+  fs.mkdirSync(path.join(nested, 'lib'));
+  fs.writeFileSync(path.join(nested, 'lib', 'justfile'), 'test:\n    true\n');
+  assert.equal(detectTestCommand(nested), null);
+});
+
+test('detectTestCommand prefers npm test and make test over just, and just over toolchains', (t) => {
+  const justfile = 'test:\n    cargo test --all-features\n';
+  const npm = repoDir(t, { justfile, 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = repoDir(t, { justfile, Makefile: 'test:\n\tcargo test\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
+
+  const cargo = repoDir(t, { justfile, 'Cargo.toml': '[package]\nname = "x"\n' });
+  assert.deepEqual(detectTestCommand(cargo), { install: null, test: 'just test' });
+
+  // A justfile without a runnable test recipe leaves the toolchain detection alone
+  const noRecipe = repoDir(t, { justfile: 'build:\n    cargo build\n', 'Cargo.toml': '[package]\nname = "x"\n' });
+  assert.deepEqual(detectTestCommand(noRecipe), { install: null, test: 'cargo test' });
+
+  // A configured testCommand still wins
+  assert.deepEqual(detectTestCommand(cargo, { testCommand: 'just test-all' }), { install: null, test: 'just test-all' });
+});
