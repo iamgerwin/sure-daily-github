@@ -205,6 +205,13 @@ function hasZigTestStep(dir) {
   return text !== null && ZIG_TEST_STEP.test(text.replace(/\/\/.*$/gm, ''));
 }
 
+// An Elixir Mix project. `mix test` refuses to run while a dependency listed
+// in mix.exs is not fetched ("Unchecked dependencies"), and a fresh clone has
+// no deps/ directory, so the deps are fetched first (from mix.lock when it is
+// committed). Mix compiles them itself and runs the suite in the test env.
+const MIX_INSTALL = 'mix deps.get';
+const MIX_TEST = 'mix test';
+
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
@@ -246,6 +253,12 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
 
   if (hasZigTestStep(dir)) {
     return { install: null, test: 'zig build test' };
+  }
+
+  // Like Composer, its install is Mix's alone; an npm lockfile for the
+  // project's assets does not serve the Elixir suite
+  if (isFile(dir, 'mix.exs')) {
+    return { install: installDeps ? MIX_INSTALL : null, test: MIX_TEST };
   }
 
   return null;

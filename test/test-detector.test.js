@@ -581,6 +581,58 @@ test('detectTestCommand prefers npm test, make test, Go and dotnet over zig', (t
   assert.deepEqual(detectTestCommand(dotnet), { install: null, test: 'dotnet test' });
 });
 
+const MIX_EXS = 'defmodule App.MixProject do\n  use Mix.Project\n  def project, do: [app: :app, version: "0.1.0", deps: []]\nend\n';
+const MIX = { install: 'mix deps.get', test: 'mix test' };
+
+test('detectTestCommand runs mix test for a mix.exs, fetching deps first', (t) => {
+  const mix = repoDir(t, { 'mix.exs': MIX_EXS });
+  assert.deepEqual(detectTestCommand(mix), MIX);
+  assert.deepEqual(detectTestCommand(mix, {}, { installDeps: true }), MIX);
+  assert.deepEqual(detectTestCommand(mix, {}, { installDeps: false }), { install: null, test: 'mix test' });
+
+  // A committed mix.lock is what deps.get installs from; same commands
+  const locked = repoDir(t, { 'mix.exs': MIX_EXS, 'mix.lock': '%{}\n' });
+  assert.deepEqual(detectTestCommand(locked), MIX);
+
+  // An npm lockfile for the project's assets does not replace Mix's install
+  const assets = repoDir(t, { 'mix.exs': MIX_EXS, 'package-lock.json': '{}' });
+  assert.deepEqual(detectTestCommand(assets), MIX);
+
+  // A configured testCommand still wins
+  assert.deepEqual(
+    detectTestCommand(mix, { testCommand: 'mix test --warnings-as-errors' }),
+    { install: null, test: 'mix test --warnings-as-errors' }
+  );
+});
+
+test('detectTestCommand skips a mix.exs that is not a regular file at the root', (t) => {
+  const dirNamed = repoDir(t);
+  fs.mkdirSync(path.join(dirNamed, 'mix.exs'));
+  assert.equal(detectTestCommand(dirNamed), null);
+
+  const nested = repoDir(t);
+  fs.mkdirSync(path.join(nested, 'apps'));
+  fs.writeFileSync(path.join(nested, 'apps', 'mix.exs'), MIX_EXS);
+  assert.equal(detectTestCommand(nested), null);
+});
+
+test('detectTestCommand prefers npm test, make test, Go, dotnet and zig over mix', (t) => {
+  const npm = repoDir(t, { 'mix.exs': MIX_EXS, 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = repoDir(t, { 'mix.exs': MIX_EXS, Makefile: 'test:\n\tmix test --cover\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
+
+  const go = repoDir(t, { 'mix.exs': MIX_EXS, 'go.mod': 'module x\n' });
+  assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
+
+  const dotnet = repoDir(t, { 'mix.exs': MIX_EXS, 'App.csproj': '' });
+  assert.deepEqual(detectTestCommand(dotnet), { install: null, test: 'dotnet test' });
+
+  const zig = repoDir(t, { 'mix.exs': MIX_EXS, 'build.zig': ZIG_BUILD });
+  assert.deepEqual(detectTestCommand(zig), { install: null, test: 'zig build test' });
+});
+
 test('detectTestCommand returns null without a runnable suite', (t) => {
   assert.equal(detectTestCommand(repoDir(t, { Makefile: 'build:\n\tcc x.c\n' })), null);
   assert.equal(detectTestCommand(repoDir(t)), null);
