@@ -340,8 +340,18 @@ export function describeStepFailure(label, command, result = {}) {
 // tail with noise, hides the failure lines above it, and garbles the indented
 // fix-conflicts report. Each line keeps only its last non-empty redraw, and
 // CRLF endings count as plain newlines.
+// Many suites print color even into a pipe (`phpunit --colors=always`,
+// `pytest --color=yes`, FORCE_COLOR), and the escape codes would land in the
+// report and the log files as literal "[31m" noise. Terminal escape sequences
+// are dropped; a move to column 1 (`ESC[G`, `ESC[1G`, which spinners use in
+// place of \r) is a redraw like \r, so only the final frame is kept.
+const CURSOR_TO_LINE_START = /\x1b\[[01]?G/g;
+const ESCAPE_SEQUENCE = /\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[0-~]/g;
+
 export function tailLines(text, count = 20) {
   return String(text ?? '')
+    .replace(CURSOR_TO_LINE_START, '\r')
+    .replace(ESCAPE_SEQUENCE, '')
     .replace(/\r+\n/g, '\n')
     .trimEnd()
     .split('\n')

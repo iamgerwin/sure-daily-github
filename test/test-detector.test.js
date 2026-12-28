@@ -861,6 +861,26 @@ test('tailLines keeps only the final redraw of a carriage-return progress line',
   assert.equal(tailLines(output, 3), 'expected 1 to equal 2\nprogress 499/499\ndone');
 });
 
+test('tailLines drops color codes a suite prints into a pipe', () => {
+  const output = '\x1b[32m.\x1b[0m\x1b[31mF\x1b[0m\n\x1b[1;31mFAILURES!\x1b[0m\nTests: 2, \x1b[31mFailures: 1\x1b[39m\n\x1b[0m\n';
+  assert.equal(tailLines(output, 3), '.F\nFAILURES!\nTests: 2, Failures: 1');
+});
+
+test('tailLines drops OSC hyperlinks and other escape sequences, keeping their text', () => {
+  const link = '\x1b]8;;file:///repo/test/a.test.js\x07test/a.test.js\x1b]8;;\x07';
+  const st = '\x1b]8;;https://example.com\x1b\\docs\x1b]8;;\x1b\\';
+  assert.equal(tailLines(`at ${link}:3\n${st}\n\x1b[?25lhidden cursor\x1b[?25h\x1b7saved\x1b8`, 3), 'at test/a.test.js:3\ndocs\nhidden cursorsaved');
+});
+
+test('tailLines keeps only the final frame of a spinner that redraws with a move to column 1', () => {
+  const frames = ['\x1b[2K\x1b[1Gbuilding 1/3', '\x1b[2K\x1b[1Gbuilding 2/3', '\x1b[2K\x1b[Gbuilding 3/3'].join('');
+  assert.equal(tailLines(`${frames}\nerror: build failed\n`, 2), 'building 3/3\nerror: build failed');
+});
+
+test('tailLines ends an unterminated OSC sequence at the line break', () => {
+  assert.equal(tailLines('\x1b]0;title\nnext line', 2), '\nnext line');
+});
+
 test('tailLines treats CRLF line endings as plain newlines', () => {
   assert.equal(tailLines('a\r\nb\r\nc\r\n', 2), 'b\nc');
 });
