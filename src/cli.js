@@ -8,7 +8,7 @@ import scheduler, { scheduleTimezone } from './core/scheduler.js';
 import ConflictFixer, { describeFixerResult, distinctRepoCount, parseScanTimeout, unmatchedGateEntries } from './core/conflict-fixer.js';
 import babysitter, { describeBabysitResult, getBabysitExitCode } from './core/babysitter.js';
 import prMaint, { describePrMaintResult, getPrMaintExitCode } from './core/pr-maint.js';
-import config, { PR_MAINT_MODES, defaultConfigPath, readGitHubToken } from './config/loader.js';
+import config, { PR_MAINT_MODES, defaultConfigPath, readGitHubToken, unknownConfigKeys } from './config/loader.js';
 import { getTemplateDateParts, formatNextIssueTime } from './utils/template-date.js';
 import logger from './utils/logger.js';
 import { ignoredSelectionSettings } from './utils/randomizer.js';
@@ -442,6 +442,12 @@ program
       // silently skip the intended repository (or fix a denylisted one)
       for (const { field, entry } of unmatchedGateEntries(cfg.repositories, cfg.conflictFixer)) {
         console.log(`   ⚠️  conflictFixer.${field} entry "${entry}" matches no configured repository`);
+      }
+
+      // A misspelled key validates but is never read, so its setting silently
+      // falls back to the default
+      for (const { key, suggestion } of unknownConfigKeys(config.rawConfig)) {
+        console.log(`   ⚠️  ${key} is not a recognized setting and is ignored${suggestion ? ` (did you mean ${suggestion}?)` : ''}`);
       }
     } catch (error) {
       console.error(`❌ ${validationFailureMessage(error)}`);

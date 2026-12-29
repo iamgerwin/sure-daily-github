@@ -199,3 +199,45 @@ test('validate does not warn when the strategy uses its selection settings', () 
   assert.doesNotMatch(validate('1', ['repositorySelection:', '  strategy: "sequential"', '  randomizeOrder: true']), IGNORED_SELECTION);
   assert.doesNotMatch(validate('1'), IGNORED_SELECTION);
 });
+
+const UNKNOWN = /is not a recognized setting and is ignored/;
+
+test('validate warns about misspelled keys and names the setting they likely meant', () => {
+  const output = validate('1', [
+    '    dailyTraget: 3',
+    '    Branch: "main"',
+    'repositorySelecton:',
+    '  strategy: random',
+    'schedule:',
+    '  enabled: false',
+    '  crons: "0 9 * * *"'
+  ], ['  dryrun: true']);
+  assert.match(output, /Configuration is valid/);
+  assert.match(output, /^ {3}⚠️ {2}general\.dryrun is not a recognized setting and is ignored \(did you mean general\.dryRun\?\)$/m);
+  assert.match(output, /^ {3}⚠️ {2}repositories\[0\]\.dailyTraget is not a recognized setting and is ignored$/m);
+  assert.match(output, /^ {3}⚠️ {2}repositories\[0\]\.Branch is not a recognized setting and is ignored \(did you mean repositories\[0\]\.branch\?\)$/m);
+  assert.match(output, /^ {3}⚠️ {2}repositorySelecton is not a recognized setting and is ignored$/m);
+  assert.match(output, /^ {3}⚠️ {2}schedule\.crons is not a recognized setting and is ignored$/m);
+});
+
+test('validate does not warn about keys it reads', () => {
+  const output = validate('{ min: 1, max: 2 }', [
+    '    enabled: true',
+    '    branch: "main"',
+    '    path: "daily"',
+    '    commitMessage: "docs: ${date}"',
+    '    labels: ["automated"]',
+    '    weight: 2',
+    '    testCommand: "npm test"',
+    '    conflictFixer: true',
+    'repositorySelection:',
+    '  strategy: weighted',
+    '  maxPerExecution: 1',
+    'schedule:',
+    '  enabled: true',
+    '  cron: "0 9 * * *"',
+    '  timezone: "UTC"'
+  ], ['  timezone: "UTC"', '  mode: "commit"', '  dryRun: false']);
+  assert.match(output, /Configuration is valid/);
+  assert.doesNotMatch(output, UNKNOWN);
+});

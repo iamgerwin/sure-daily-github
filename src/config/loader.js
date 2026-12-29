@@ -191,6 +191,52 @@ function validateContentTemplate(template, label, errors) {
   validateTemplateText(template.body, `${label}.body`, errors);
 }
 
+// The keys each of these sections is read for. Any other key validates but is
+// never read: a misspelled one (`dailytarget`, `repositorySelecton`, `crons`)
+// silently runs with the default instead of the intended setting. The other
+// sections (babysit, prMaint, conflictFixer, randomization, templates) are
+// left out: their keys are spread through as given or read in several places.
+const KNOWN_KEYS = {
+  top: ['general', 'randomization', 'repositorySelection', 'schedule', 'repositories',
+    'conflictFixer', 'babysit', 'prMaint', 'contentTemplate', 'contentTemplates'],
+  general: ['timezone', 'dailyTarget', 'mode', 'dryRun'],
+  schedule: ['enabled', 'cron', 'timezone'],
+  repositorySelection: ['strategy', 'randomizeOrder', 'maxPerExecution'],
+  repository: ['owner', 'repo', 'enabled', 'branch', 'dailyTarget', 'path', 'commitMessage',
+    'labels', 'weight', 'intervalMinutes', 'testCommand', 'conflictFixer']
+};
+
+function unknownIn(value, known, prefix) {
+  if (!isMapping(value)) return [];
+  return Object.keys(value)
+    .filter(key => !known.includes(key))
+    .map(key => {
+      // A key that only differs in case is the likeliest typo; name the real one
+      const suggestion = known.find(name => name.toLowerCase() === key.toLowerCase());
+      return { key: `${prefix}${key}`, suggestion: suggestion ? `${prefix}${suggestion}` : null };
+    });
+}
+
+// Keys of the raw (parsed, not normalized) configuration that nothing reads,
+// as { key, suggestion } with a dotted path such as "general.dailytarget" or
+// "repositories[1].dailyTraget". For `validate` to warn about; never an error,
+// so a config written for a newer version still loads.
+export function unknownConfigKeys(rawConfig) {
+  if (!isMapping(rawConfig)) return [];
+  const found = [
+    ...unknownIn(rawConfig, KNOWN_KEYS.top, ''),
+    ...unknownIn(rawConfig.general, KNOWN_KEYS.general, 'general.'),
+    ...unknownIn(rawConfig.schedule, KNOWN_KEYS.schedule, 'schedule.'),
+    ...unknownIn(rawConfig.repositorySelection, KNOWN_KEYS.repositorySelection, 'repositorySelection.')
+  ];
+  if (Array.isArray(rawConfig.repositories)) {
+    rawConfig.repositories.forEach((repo, idx) => {
+      found.push(...unknownIn(repo, KNOWN_KEYS.repository, `repositories[${idx}].`));
+    });
+  }
+  return found;
+}
+
 const PROJECT_ROOT = path.join(__dirname, '../..');
 
 // Where commands without --config read the configuration (and `init` writes it).
@@ -340,6 +386,8 @@ function validatePrMaint(prMaint, errors) {
 class ConfigLoader {
   constructor() {
     this.config = null;
+    // The parsed file before normalization, for `validate` to find unread keys
+    this.rawConfig = null;
   }
 
   // requireToken: false is for commands that only read local state (`status`)
@@ -354,6 +402,7 @@ class ConfigLoader {
 
       const fileContent = fs.readFileSync(filePath, 'utf8');
       const rawConfig = yaml.load(fileContent);
+      this.rawConfig = rawConfig;
 
       // Validate and process configuration
       this.config = this.validate(rawConfig, { requireToken });
