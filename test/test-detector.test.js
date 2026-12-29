@@ -581,6 +581,90 @@ test('detectTestCommand prefers npm test, make test, Go and dotnet over zig', (t
   assert.deepEqual(detectTestCommand(dotnet), { install: null, test: 'dotnet test' });
 });
 
+const GLEAM_TOML = [
+  'name = "my_app"',
+  'version = "1.0.0"',
+  '',
+  '[dependencies]',
+  'gleam_stdlib = ">= 0.34.0 and < 2.0.0"',
+  '',
+  '[dev-dependencies]',
+  'gleeunit = ">= 1.0.0 and < 2.0.0"',
+  ''
+].join('\n');
+
+function gleamRepo(t, toml = GLEAM_TOML, testModule = 'my_app_test.gleam', extra = {}) {
+  const dir = repoDir(t, { 'gleam.toml': toml, ...extra });
+  if (testModule) {
+    fs.mkdirSync(path.join(dir, 'test'));
+    fs.writeFileSync(path.join(dir, 'test', testModule), 'import gleeunit\n\npub fn main() {\n  gleeunit.main()\n}\n');
+  }
+  return dir;
+}
+
+test('detectTestCommand runs gleam test for a gleam.toml with its test module', (t) => {
+  assert.deepEqual(detectTestCommand(gleamRepo(t)), { install: null, test: 'gleam test' });
+
+  // A trailing comment, CRLF line endings and blank lines before the name
+  const crlf = gleamRepo(t, '# app\r\n\r\nname = "my_app" # package\r\nversion = "1.0.0"\r\n');
+  assert.deepEqual(detectTestCommand(crlf), { install: null, test: 'gleam test' });
+
+  // gleam fetches the manifest's packages itself, even with installDeps on
+  const withPkg = gleamRepo(t, GLEAM_TOML, 'my_app_test.gleam', { 'package.json': JSON.stringify({ dependencies: { x: '1' } }) });
+  assert.deepEqual(detectTestCommand(withPkg, {}, { installDeps: true }), { install: null, test: 'gleam test' });
+
+  // A configured testCommand still wins
+  assert.deepEqual(
+    detectTestCommand(gleamRepo(t), { testCommand: 'gleam test --target javascript' }),
+    { install: null, test: 'gleam test --target javascript' }
+  );
+});
+
+test('detectTestCommand skips a gleam.toml without its test module', (t) => {
+  // gleam test stops with "module not found" for these
+  assert.equal(detectTestCommand(gleamRepo(t, GLEAM_TOML, null)), null);
+  assert.equal(detectTestCommand(gleamRepo(t, GLEAM_TOML, 'other_test.gleam')), null);
+
+  // No usable package name at the top level
+  assert.equal(detectTestCommand(gleamRepo(t, 'version = "1.0.0"\n')), null);
+  assert.equal(detectTestCommand(gleamRepo(t, '')), null);
+  assert.equal(detectTestCommand(gleamRepo(t, '# name = "my_app"\n')), null);
+  assert.equal(detectTestCommand(gleamRepo(t, 'name = "My-App"\n', 'My-App_test.gleam')), null);
+  assert.equal(detectTestCommand(gleamRepo(t, 'name = "../my_app"\n', '../my_app_test.gleam')), null);
+
+  // A name inside a table is not the package name
+  const tabled = 'version = "1.0.0"\n\n[documentation]\nname = "my_app"\n';
+  assert.equal(detectTestCommand(gleamRepo(t, tabled)), null);
+
+  // Only a regular gleam.toml and test module count
+  const dirNamed = repoDir(t);
+  fs.mkdirSync(path.join(dirNamed, 'gleam.toml'));
+  assert.equal(detectTestCommand(dirNamed), null);
+  const moduleDir = gleamRepo(t, GLEAM_TOML, null);
+  fs.mkdirSync(path.join(moduleDir, 'test'));
+  fs.mkdirSync(path.join(moduleDir, 'test', 'my_app_test.gleam'));
+  assert.equal(detectTestCommand(moduleDir), null);
+  const nested = repoDir(t);
+  fs.mkdirSync(path.join(nested, 'lib', 'test'), { recursive: true });
+  fs.writeFileSync(path.join(nested, 'lib', 'gleam.toml'), GLEAM_TOML);
+  fs.writeFileSync(path.join(nested, 'lib', 'test', 'my_app_test.gleam'), '');
+  assert.equal(detectTestCommand(nested), null);
+});
+
+test('detectTestCommand prefers npm test, make test, Go and zig over gleam', (t) => {
+  const npm = gleamRepo(t, GLEAM_TOML, 'my_app_test.gleam', { 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = gleamRepo(t, GLEAM_TOML, 'my_app_test.gleam', { Makefile: 'test:\n\tgleam test\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
+
+  const go = gleamRepo(t, GLEAM_TOML, 'my_app_test.gleam', { 'go.mod': 'module x\n' });
+  assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
+
+  const zig = gleamRepo(t, GLEAM_TOML, 'my_app_test.gleam', { 'build.zig': ZIG_BUILD });
+  assert.deepEqual(detectTestCommand(zig), { install: null, test: 'zig build test' });
+});
+
 test('detectTestCommand returns null without a runnable suite', (t) => {
   assert.equal(detectTestCommand(repoDir(t, { Makefile: 'build:\n\tcc x.c\n' })), null);
   assert.equal(detectTestCommand(repoDir(t)), null);
