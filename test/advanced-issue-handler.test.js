@@ -724,6 +724,66 @@ test('a next issue time written while the clock ran ahead waits at most interval
   });
 });
 
+// 1e20 is past the Date range (8.64e15 ms); JSON reads 1e400 as Infinity.
+// Either one used to throw "Invalid time value" out of the run while logging
+// the cap, so the repository was never repaired and every run failed.
+for (const stored of ['1e20', '1e400']) {
+  test(`a stored next issue time of ${stored}, past the Date range, is capped instead of failing the run`, async () => {
+    const { handler, created } = createHandler();
+    await withFrozenNow(async (now) => {
+      fs.mkdirSync(path.dirname(handler.stateFile), { recursive: true });
+      fs.writeFileSync(handler.stateFile, `{
+        "lastDailyReset": "${new Date(now).toISOString()}",
+        "repositories": {
+          "me/demo": { "issuesCreatedToday": 1, "lastIssueTime": ${now}, "todayTarget": 3, "targetRange": { "min": 3, "max": 3 }, "nextIssueTime": ${stored} },
+          "me/other": { "issuesCreatedToday": 0, "lastIssueTime": null, "todayTarget": 3, "targetRange": { "min": 3, "max": 3 }, "nextIssueTime": null }
+        }
+      }`);
+
+      const warnings = [];
+      const realWarn = logger.warn;
+      logger.warn = (message, meta) => warnings.push({ message, meta });
+      let results;
+      try {
+        results = await handler.processRepositories(
+          [repo({ intervalMinutes: { min: 30, max: 90 } }), repo({ repo: 'other' })], {}, false, config
+        );
+      } finally {
+        logger.warn = realWarn;
+      }
+
+      const [demo, other] = results;
+      assert.equal(demo.reason, 'Waiting for interval (90 minutes remaining)');
+      assert.equal(other.success, true, 'the other repository still gets its issue');
+      assert.equal(created.length, 1);
+      assert.equal(readState(handler).repositories['me/demo'].nextIssueTime, now + 90 * 60 * 1000);
+
+      const cap = warnings.find(w => /capping it/.test(w.message));
+      assert.ok(cap, 'the cap is still reported');
+      assert.equal(cap.meta.stored, String(Number(stored)));
+      assert.equal(cap.meta.capped, new Date(now + 90 * 60 * 1000).toISOString());
+    });
+  });
+}
+
+test('a stored next issue time past the Date range is dropped when the repository has no interval', async () => {
+  const { handler, created } = createHandler();
+  await withFrozenNow(async (now) => {
+    writeState(handler, {
+      lastDailyReset: new Date(now).toISOString(),
+      repositories: {
+        'me/demo': { issuesCreatedToday: 1, lastIssueTime: now, todayTarget: 3, targetRange: { min: 3, max: 3 }, nextIssueTime: 1e20 }
+      }
+    });
+
+    const [result] = await handler.processRepositories([repo({ intervalMinutes: null })], {}, false, config);
+
+    assert.equal(result.success, true);
+    assert.equal(created.length, 1);
+    assert.equal(readState(handler).repositories['me/demo'].nextIssueTime, null);
+  });
+});
+
 test('a pending wait longer than a shortened intervalMinutes is cut to the new max', async () => {
   const { handler } = createHandler();
   await withFrozenNow(async (now) => {

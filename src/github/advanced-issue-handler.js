@@ -403,13 +403,18 @@ class AdvancedIssueHandler {
       // shortened or removed; honored as is, it would hold the repository back
       // for that whole stale wait (possibly for good). Capped here and saved
       // with the rest of the state, so the cap does not move with each run.
+      // A stored number past the Date range (a hand edit such as 1e20, or
+      // 1e400, which JSON reads as Infinity) is logged as written: toISOString()
+      // would throw a RangeError out of the run, failing every repository on
+      // every run with the one value this code exists to repair left in place.
       const longestWaitMs = this.longestIntervalMs(repo);
       if (typeof repoState.nextIssueTime === 'number' && repoState.nextIssueTime > now + longestWaitMs) {
         const capped = longestWaitMs > 0 ? now + longestWaitMs : null;
+        const logged = (value) => toIsoOrNull(value) ?? String(value);
         logger.warn('Next issue time is further ahead than intervalMinutes allows, capping it', {
           repo: `${repo.owner}/${repo.repo}`,
-          stored: new Date(repoState.nextIssueTime).toISOString(),
-          capped: capped === null ? null : new Date(capped).toISOString()
+          stored: logged(repoState.nextIssueTime),
+          capped: capped === null ? null : logged(capped)
         });
         repoState.nextIssueTime = capped;
       }
