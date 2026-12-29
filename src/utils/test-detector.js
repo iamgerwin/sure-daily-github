@@ -205,6 +205,24 @@ function hasZigTestStep(dir) {
   return text !== null && ZIG_TEST_STEP.test(text.replace(/\/\/.*$/gm, ''));
 }
 
+// `gleam test` runs the `main` function of the test/<name>_test.gleam module,
+// where <name> is the package name in gleam.toml, and stops with "module not
+// found" when the module is missing, which would block every PR on a repo
+// without tests. Only a root gleam.toml whose package has that test module
+// counts. The name is read from the top-level keys (before the first table
+// header, so a `name` inside [dependencies] or another table is not taken)
+// and must be a valid Gleam package name, so it is never more than a file
+// name; it never reaches the shell command. gleam downloads the manifest's
+// packages itself, so there is no install step.
+const GLEAM_PACKAGE_NAME = /^name[ \t]*=[ \t]*"([a-z][a-z0-9_]*)"[ \t]*(?:#.*)?$/m;
+
+function hasGleamTestModule(dir) {
+  const text = readRegularFile(path.join(dir, 'gleam.toml'));
+  const topLevel = text === null ? '' : text.split(/^[ \t]*\[/m)[0];
+  const name = GLEAM_PACKAGE_NAME.exec(topLevel.replace(/\r\n/g, '\n'))?.[1];
+  return Boolean(name) && isFile(dir, path.join('test', `${name}_test.gleam`));
+}
+
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
@@ -246,6 +264,10 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
 
   if (hasZigTestStep(dir)) {
     return { install: null, test: 'zig build test' };
+  }
+
+  if (hasGleamTestModule(dir)) {
+    return { install: null, test: 'gleam test' };
   }
 
   return null;
