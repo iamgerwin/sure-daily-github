@@ -8,16 +8,19 @@ APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The value of $1 in the app's .env, read the way the service's dotenv reads it
 # (optional `export`, quotes stripped, unquoted `#` comments and surrounding
 # whitespace dropped, last line wins). Fails when the file or key is missing.
+# dotenv also takes `KEY: value` (a colon right after the name, then
+# whitespace); ignoring that form here would leave a setting the service
+# uses (a moved heartbeat, the hang check limit) unseen by this script.
 # Kept in step with the copy in health-check.sh.
 dotenv_value() {
   local key="$1" file="$APP_DIR/.env" line value="" found=1
-  local assign="^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=[[:space:]]*(.*)$"
+  local assign="^[[:space:]]*(export[[:space:]]+)?${key}([[:space:]]*=|:[[:space:]])[[:space:]]*(.*)$"
   local double_quoted='^"([^"]*)"' single_quoted="^'([^']*)'"
   [ -r "$file" ] || return 1
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
     [[ "$line" =~ $assign ]] || continue
-    value="${BASH_REMATCH[2]}"
+    value="${BASH_REMATCH[3]}"
     if [[ "$value" =~ $double_quoted ]] || [[ "$value" =~ $single_quoted ]]; then
       value="${BASH_REMATCH[1]}"
     else

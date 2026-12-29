@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
 import { writeHeartbeat, heartbeatFilePath, maxExecutionMs, invalidMaxExecutionMinutes } from '../src/utils/heartbeat.js';
 import logger from '../src/utils/logger.js';
 import scheduler from '../src/core/scheduler.js';
@@ -382,6 +383,27 @@ test('health-check reads an unquoted .env value without its comment or trailing 
     dotenv: `SDG_HEARTBEAT_FILE = ${heartbeat}   # moved off the data volume\r\n`
   });
   assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
+});
+
+// dotenv also reads `KEY: value`, so the service moves its heartbeat for it
+test('health-check reads a .env value written as KEY: value, as dotenv does', (t) => {
+  const dir = tmpDir(t);
+  const heartbeat = path.join(dir, 'elsewhere', 'tick.json');
+  const dotenvText = `export SDG_HEARTBEAT_FILE: ${heartbeat} # moved\nHEARTBEAT_MAX_AGE_MINUTES: "90"\n`;
+  assert.deepEqual(dotenv.parse(dotenvText), { SDG_HEARTBEAT_FILE: heartbeat, HEARTBEAT_MAX_AGE_MINUTES: '90' });
+  const { calls, log } = runHealthCheck(t, { dir, heartbeat, heartbeatAgeMinutes: 120, dotenv: dotenvText });
+  assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
+  assert.match(log, /heartbeat is 120 minutes old \(limit 90/);
+});
+
+// Without whitespace after the colon dotenv sets nothing, so neither may the script
+test('health-check ignores KEY:value without whitespace after the colon, as dotenv does', (t) => {
+  const dir = tmpDir(t);
+  const dotenvText = `SDG_HEARTBEAT_FILE:${path.join(dir, 'missing.json')}\nSDG_HEARTBEAT_FILE_OLD: ${path.join(dir, 'missing.json')}\n`;
+  assert.deepEqual(dotenv.parse(dotenvText), { SDG_HEARTBEAT_FILE_OLD: path.join(dir, 'missing.json') });
+  const { calls, log } = runHealthCheck(t, { dir, heartbeatAgeMinutes: 120, maxAge: 90, dotenv: dotenvText });
+  assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
+  assert.doesNotMatch(log, /No scheduler heartbeat/);
 });
 
 test('health-check resolves a relative SDG_HEARTBEAT_FILE against the app directory', (t) => {

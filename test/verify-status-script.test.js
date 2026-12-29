@@ -305,6 +305,21 @@ test('verify-status reads SDG_HEARTBEAT_FILE from the app .env when the environm
   assert.doesNotMatch(output, /No scheduler heartbeat/);
 });
 
+// dotenv also reads `KEY: value`, so the service uses a heartbeat moved that way
+test('verify-status reads app .env values written as KEY: value, as dotenv does', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+
+  fs.mkdirSync(path.join(appDir, 'run'));
+  fs.writeFileSync(path.join(appDir, 'run/tick.json'), JSON.stringify({ lastTickAt: '2026-11-04T02:00:00.000Z', pid: 1 }));
+  fs.writeFileSync(path.join(appDir, '.env'), "SDG_HEARTBEAT_FILE: 'run/tick.json'\nHEARTBEAT_MAX_AGE_MINUTES: 90 # minutes\n");
+
+  const output = run(appDir);
+
+  assert.match(output, /Last tick: 2026-11-04T02:00:00\.000Z/);
+  assert.match(output, /Hang check: restart after 90 minutes without a tick/);
+});
+
 test('verify-status prefers SDG_HEARTBEAT_FILE from the environment over .env', (t) => {
   const appDir = makeAppDir();
   t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
