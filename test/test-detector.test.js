@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { scrubEnv } from '../src/utils/git.js';
-import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure, MAKE_TEST_COMMAND } from '../src/utils/test-detector.js';
+import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure, MAKE_TEST_COMMAND, JULIA_TEST_COMMAND } from '../src/utils/test-detector.js';
 
 function repoDir(t, files = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-detect-'));
@@ -579,6 +579,86 @@ test('detectTestCommand prefers npm test, make test, Go and dotnet over zig', (t
 
   const dotnet = repoDir(t, { 'build.zig': ZIG_BUILD, 'App.csproj': '' });
   assert.deepEqual(detectTestCommand(dotnet), { install: null, test: 'dotnet test' });
+});
+
+const JULIA_PROJECT = [
+  'name = "Example"',
+  'uuid = "7876af07-990d-54b4-ab0e-23690620f79a"',
+  'version = "0.1.0"',
+  '',
+  '[deps]',
+  'JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"',
+  '',
+  '[extras]',
+  'Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"',
+  ''
+].join('\n');
+
+// repoDir writes flat files; Julia's suite lives in test/runtests.jl
+function juliaRepo(t, { project = JULIA_PROJECT, runtests = 'using Test\n@test true\n', extra = {} } = {}) {
+  const dir = repoDir(t, { ...(project === null ? {} : { 'Project.toml': project }), ...extra });
+  if (runtests !== null) {
+    fs.mkdirSync(path.join(dir, 'test'));
+    fs.writeFileSync(path.join(dir, 'test', 'runtests.jl'), runtests);
+  }
+  return dir;
+}
+
+test('detectTestCommand runs Pkg.test() for a Julia package with test/runtests.jl', (t) => {
+  assert.equal(JULIA_TEST_COMMAND, "julia --project=. -e 'using Pkg; Pkg.test()'");
+  const julia = juliaRepo(t);
+  assert.deepEqual(detectTestCommand(julia), { install: null, test: JULIA_TEST_COMMAND });
+
+  // Single-quoted TOML strings are names too
+  const literal = juliaRepo(t, { project: "name = 'Example'\nuuid = '7876af07-990d-54b4-ab0e-23690620f79a'\n" });
+  assert.deepEqual(detectTestCommand(literal), { install: null, test: JULIA_TEST_COMMAND });
+
+  // Pkg.test() installs the package's dependencies itself, even with installDeps on
+  const withPkg = juliaRepo(t, { extra: { 'package.json': JSON.stringify({ dependencies: { x: '1' } }) } });
+  assert.deepEqual(detectTestCommand(withPkg, {}, { installDeps: true }), { install: null, test: JULIA_TEST_COMMAND });
+
+  assert.deepEqual(
+    detectTestCommand(julia, { testCommand: 'julia --project=. test/runtests.jl' }),
+    { install: null, test: 'julia --project=. test/runtests.jl' }
+  );
+});
+
+test('detectTestCommand skips a Julia project that is not a testable package', (t) => {
+  // No suite: Pkg.test() fails with "Could not find test/runtests.jl"
+  assert.equal(detectTestCommand(juliaRepo(t, { runtests: null })), null);
+
+  // An environment without a name or uuid is not a package Pkg.test() can run
+  assert.equal(detectTestCommand(juliaRepo(t, { project: '[deps]\nJSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"\n' })), null);
+  assert.equal(detectTestCommand(juliaRepo(t, { project: 'name = "Example"\n' })), null);
+  assert.equal(detectTestCommand(juliaRepo(t, { project: 'uuid = "7876af07-990d-54b4-ab0e-23690620f79a"\n' })), null);
+
+  // Keys inside a table are not the package's own name and uuid
+  const tabled = '[deps]\nname = "x"\n\n[extras]\nuuid = "7876af07-990d-54b4-ab0e-23690620f79a"\n';
+  assert.equal(detectTestCommand(juliaRepo(t, { project: tabled })), null);
+
+  // A runtests.jl without a Project.toml, or only regular files count
+  assert.equal(detectTestCommand(juliaRepo(t, { project: null })), null);
+  const dirProject = juliaRepo(t, { project: null });
+  fs.mkdirSync(path.join(dirProject, 'Project.toml'));
+  assert.equal(detectTestCommand(dirProject), null);
+  const dirRuntests = juliaRepo(t, { runtests: null });
+  fs.mkdirSync(path.join(dirRuntests, 'test'));
+  fs.mkdirSync(path.join(dirRuntests, 'test', 'runtests.jl'));
+  assert.equal(detectTestCommand(dirRuntests), null);
+});
+
+test('detectTestCommand prefers npm test, make test, Go and zig over Julia', (t) => {
+  const npm = juliaRepo(t, { extra: { 'package.json': pkg({ test: 'node --test' }) } });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = juliaRepo(t, { extra: { Makefile: 'test:\n\tjulia --project=. test/runtests.jl\n' } });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
+
+  const go = juliaRepo(t, { extra: { 'go.mod': 'module x\n' } });
+  assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
+
+  const zig = juliaRepo(t, { extra: { 'build.zig': ZIG_BUILD } });
+  assert.deepEqual(detectTestCommand(zig), { install: null, test: 'zig build test' });
 });
 
 test('detectTestCommand returns null without a runnable suite', (t) => {

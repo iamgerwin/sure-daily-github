@@ -205,6 +205,23 @@ function hasZigTestStep(dir) {
   return text !== null && ZIG_TEST_STEP.test(text.replace(/\/\/.*$/gm, ''));
 }
 
+// A Julia package (a root Project.toml with a top-level name and uuid) whose
+// suite is the conventional test/runtests.jl. Pkg.test() resolves and
+// installs the package's dependencies and test-only extras itself, so there
+// is no install step. It refuses an unnamed project ("trying to test an
+// unnamed project"), and a Project.toml without a name or uuid is an
+// environment (a docs/ or script folder), not a package, so neither counts.
+// Lines inside a table ([deps], [compat]) are not the package's own fields.
+export const JULIA_TEST_COMMAND = "julia --project=. -e 'using Pkg; Pkg.test()'";
+
+function hasJuliaPackageTests(dir) {
+  if (!isFile(dir, path.join('test', 'runtests.jl'))) return false;
+  const text = readRegularFile(path.join(dir, 'Project.toml'));
+  if (text === null) return false;
+  const top = text.split(/^\s*\[/m)[0];
+  return /^\s*name\s*=\s*["']/m.test(top) && /^\s*uuid\s*=\s*["']/m.test(top);
+}
+
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
@@ -246,6 +263,10 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
 
   if (hasZigTestStep(dir)) {
     return { install: null, test: 'zig build test' };
+  }
+
+  if (hasJuliaPackageTests(dir)) {
+    return { install: null, test: JULIA_TEST_COMMAND };
   }
 
   return null;
