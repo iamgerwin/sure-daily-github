@@ -170,7 +170,9 @@ the result (never forced) only if the repository's own tests pass
 committed `mvnw`/`gradlew` wrapper when present, else
 `deno task test` or `deno test` for a `deno.json` or `deno.jsonc`, else
 `dotnet test` for a lone root solution or .NET project, else
-`zig build test` for a `build.zig` with a `test` step). Source
+`zig build test` for a `build.zig` with a `test` step, else
+`julia --project=. -e 'using Pkg; Pkg.test()'` for a Julia package with a
+`test/runtests.jl`). Source
 hunks keep the newer change; `conflictFixer.sourceHunks` (`push` | `claude` |
 `escalate`) can send them to manual review instead. Test files
 (`test/**`, `tests/**`, `**/__tests__/**`, `*.test.js`, `*.spec.js`) are merged as a union of
