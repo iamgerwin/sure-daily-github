@@ -175,6 +175,21 @@ test('a corrupted state file reports where its backup is kept', () => {
   assert.equal(fs.readFileSync(`${filePath}.bak`, 'utf8'), '{ not json');
 });
 
+test('a second corruption keeps the first backup and reports the new one', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-state-malformed-'));
+  const filePath = path.join(dir, 'state.json');
+  fs.writeFileSync(filePath, '{ first incident');
+  captureConsoleError(() => new StateManager({ filePath }).save());
+
+  fs.writeFileSync(filePath, '{ second incident');
+  const { messages } = captureConsoleError(() => new StateManager({ filePath }));
+
+  assert.equal(fs.readFileSync(`${filePath}.bak`, 'utf8'), '{ first incident');
+  const kept = messages[0].match(/the original is kept at (.*state\.json\.bak-\d+)$/);
+  assert.ok(kept, messages[0]);
+  assert.equal(fs.readFileSync(kept[1], 'utf8'), '{ second incident');
+});
+
 test('a state file whose backup cannot be written says the next save replaces it', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-state-malformed-'));
   const filePath = path.join(dir, 'state.json');

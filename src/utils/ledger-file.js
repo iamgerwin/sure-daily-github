@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { backupFileSync } from './backup-file.js';
 
 const PROJECT_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -55,10 +56,11 @@ function backupUnreadable(filePath, raw, label, reason) {
   if (backedUp.has(filePath) && backedUp.get(filePath) === raw) return;
   backedUp.set(filePath, raw);
   // A file that cannot be read (permissions) cannot be copied either; saying it
-  // was kept would hide that the next save replaces the only copy
-  let kept = `the original is kept at ${filePath}.bak`;
+  // was kept would hide that the next save replaces the only copy. An earlier
+  // incident's different .bak is kept (see backup-file.js).
+  let kept;
   try {
-    fs.copyFileSync(filePath, `${filePath}.bak`);
+    kept = `the original is kept at ${backupFileSync(filePath)}`;
   } catch (error) {
     kept = `the original could not be copied to ${filePath}.bak (${error.message}) and the next save replaces it`;
   }
