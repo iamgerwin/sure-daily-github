@@ -361,6 +361,62 @@ test('detectTestCommand prefers testCommand, npm test and make test over a compo
   assert.deepEqual(detectTestCommand(native), COMPOSER);
 });
 
+test('detectTestCommand installs Composer dependencies for a configured testCommand in a PHP-only repo', (t) => {
+  const repo = { testCommand: 'vendor/bin/phpunit' };
+  const php = { 'composer.json': composer(undefined, { require: { php: '^8.2' }, 'require-dev': { 'phpunit/phpunit': '^11' } }) };
+
+  const dir = repoDir(t, php);
+  assert.deepEqual(detectTestCommand(dir, repo), { install: COMPOSER.install, test: 'vendor/bin/phpunit' });
+  assert.deepEqual(detectTestCommand(dir, repo, { installDeps: false }), { install: null, test: 'vendor/bin/phpunit' });
+
+  // require-dev alone counts, and a composer test script does not change the configured command
+  const devOnly = repoDir(t, { 'composer.json': composer({ test: 'phpunit' }, { 'require-dev': { 'pestphp/pest': '^3' } }) });
+  assert.deepEqual(detectTestCommand(devOnly, { testCommand: 'vendor/bin/pest' }), { install: COMPOSER.install, test: 'vendor/bin/pest' });
+
+  // A committed vendor/ autoloader needs no install (and no composer on PATH)
+  const vendored = repoDir(t, php);
+  fs.mkdirSync(path.join(vendored, 'vendor'));
+  fs.writeFileSync(path.join(vendored, 'vendor/autoload.php'), '<?php\n');
+  assert.deepEqual(detectTestCommand(vendored, repo), { install: null, test: 'vendor/bin/phpunit' });
+
+  // A vendor/autoload.php that is a directory is not a committed autoloader
+  const fake = repoDir(t, php);
+  fs.mkdirSync(path.join(fake, 'vendor/autoload.php'), { recursive: true });
+  assert.deepEqual(detectTestCommand(fake, repo), { install: COMPOSER.install, test: 'vendor/bin/phpunit' });
+});
+
+test('detectTestCommand does not install Composer dependencies for a configured testCommand without declared packages', (t) => {
+  const repo = { testCommand: 'php tests/run.php' };
+  for (const content of [
+    composer(undefined),
+    composer(undefined, { require: {} }),
+    composer(undefined, { require: ['php'] }),
+    '[]',
+    '{ not json'
+  ]) {
+    assert.deepEqual(detectTestCommand(repoDir(t, { 'composer.json': content }), repo), { install: null, test: 'php tests/run.php' }, content);
+  }
+  // A composer.json that is a directory is not a manifest
+  const dir = repoDir(t);
+  fs.mkdirSync(path.join(dir, 'composer.json'));
+  assert.deepEqual(detectTestCommand(dir, repo), { install: null, test: 'php tests/run.php' });
+});
+
+test('detectTestCommand keeps only the JavaScript install for a configured testCommand beside an npm project', (t) => {
+  const php = composer(undefined, { require: { php: '^8.2' } });
+  const locked = repoDir(t, { 'composer.json': php, 'package.json': pkg({ build: 'vite build' }), 'package-lock.json': '{}' });
+  assert.deepEqual(detectTestCommand(locked, { testCommand: 'php artisan test' }), { install: 'npm ci', test: 'php artisan test' });
+
+  const unlocked = repoDir(t, {
+    'composer.json': php,
+    'package.json': JSON.stringify({ name: 'x', devDependencies: { vite: '^6' } })
+  });
+  assert.deepEqual(
+    detectTestCommand(unlocked, { testCommand: 'php artisan test' }),
+    { install: 'npm install --no-package-lock --no-audit --no-fund', test: 'php artisan test' }
+  );
+});
+
 test('detectTestCommand runs Maven and Gradle builds, preferring a committed wrapper', (t) => {
   const maven = repoDir(t, { 'pom.xml': '<project/>\n' });
   assert.deepEqual(detectTestCommand(maven), { install: null, test: 'mvn -B test' });

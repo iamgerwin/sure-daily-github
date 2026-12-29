@@ -47,6 +47,20 @@ function hasComposerTestScript(dir) {
 const COMPOSER_INSTALL = 'composer install --no-interaction --no-progress';
 const COMPOSER_TEST = 'composer run-script --timeout=0 test';
 
+// A PHP project whose composer.json declares packages and whose clone has no
+// vendor/ autoloader committed. A configured testCommand there (`vendor/bin/
+// phpunit`, `php artisan test`) needs `composer install` first, as a detected
+// composer test does: without it every run fails on the missing vendor/.
+function needsComposerInstall(dir) {
+  const manifest = readJson(dir, 'composer.json');
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return false;
+  const declares = ['require', 'require-dev'].some(field => {
+    const deps = manifest[field];
+    return deps && typeof deps === 'object' && !Array.isArray(deps) && Object.keys(deps).length > 0;
+  });
+  return declares && !isFile(dir, 'vendor/autoload.php');
+}
+
 // A rule line whose target list includes `test` (`test:`, `test::`, `unit test:`),
 // but not a variable assignment such as `test := ...` or `test ::= ...`
 const MAKE_TEST_RULE = /^(?:[^\s:#=]+[ \t]+)*test(?:[ \t]+[^\s:#=]+)*[ \t]*::?(?![:=])/m;
@@ -211,7 +225,10 @@ function hasZigTestStep(dir) {
 export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } = {}) {
   const install = installDeps ? lockfileInstall(dir) : null;
   if (repoConfig.testCommand) {
-    return { install, test: repoConfig.testCommand };
+    // A JavaScript install keeps precedence (and stays the only one) in a repo
+    // that has both, as before; a PHP-only repo gets Composer's install
+    const composer = installDeps && !install && needsComposerInstall(dir) ? COMPOSER_INSTALL : null;
+    return { install: install ?? composer, test: repoConfig.testCommand };
   }
 
   const testScript = readPackageJson(dir)?.scripts?.test;
