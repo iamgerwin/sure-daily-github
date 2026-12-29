@@ -157,13 +157,20 @@ test('a corrupted ledger is treated as empty', (t) => {
 test('a corrupted ledger is kept as .bak before the next save replaces it', (t) => {
   const { ledger } = tmpLedger(t);
   fs.mkdirSync(path.dirname(ledger.filePath), { recursive: true });
+  const backups = () => fs.readdirSync(path.dirname(ledger.filePath))
+    .filter(name => name.startsWith(`${path.basename(ledger.filePath)}.bak`))
+    .map(name => fs.readFileSync(path.join(path.dirname(ledger.filePath), name), 'utf8'))
+    .sort();
   for (const content of ['{"me/demo#7": ', '[]']) {
     fs.writeFileSync(ledger.filePath, content);
     ledger.start(KEY, 'sha1', 0);
 
-    assert.equal(fs.readFileSync(`${ledger.filePath}.bak`, 'utf8'), content, content);
+    assert.ok(backups().includes(content), content);
     assert.equal(ledger.load()[KEY].headSha, 'sha1');
   }
+  // The second incident does not overwrite the first one's backup
+  assert.equal(fs.readFileSync(`${ledger.filePath}.bak`, 'utf8'), '{"me/demo#7": ');
+  assert.deepEqual(backups(), ['[]', '{"me/demo#7": ']);
 });
 
 test('a missing or valid ledger leaves no .bak behind', (t) => {

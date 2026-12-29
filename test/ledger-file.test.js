@@ -79,7 +79,9 @@ test('the same broken contents are reported once, new contents again', (t) => {
   fs.writeFileSync(filePath, '"text"');
   readLedgerObject(filePath, 'test ledger');
   assert.equal(errors.length, 2);
-  assert.equal(fs.readFileSync(`${filePath}.bak`, 'utf8'), '"text"');
+  assert.equal(fs.readFileSync(`${filePath}.bak`, 'utf8'), '[]', 'the earlier backup is kept');
+  assert.match(errors[1], /the original is kept at .*ledger\.json\.bak-\d+$/);
+  assert.equal(fs.readFileSync(errors[1].match(/kept at (.*)$/)[1], 'utf8'), '"text"');
 });
 
 test('invalid JSON shapes are backed up instead of returned as ledger objects', async (t) => {
@@ -113,7 +115,9 @@ test('repeated reads copy identical corruption once and changed corruption again
   assert.equal(readLedgerObject(filePath, 'test ledger'), null);
   assert.equal(copy.mock.callCount(), 2);
   assert.equal(errors.length, 2);
-  assert.equal(fs.readFileSync(`${filePath}.bak`, 'utf8'), '{different');
+  assert.equal(fs.readFileSync(`${filePath}.bak`, 'utf8'), '{broken', 'the earlier backup is kept');
+  assert.match(copy.mock.calls[1].arguments[1], /ledger\.json\.bak-\d+$/);
+  assert.equal(fs.readFileSync(copy.mock.calls[1].arguments[1], 'utf8'), '{different');
 });
 
 test('a valid read resets deduplication so identical later corruption is backed up again', (t) => {
@@ -130,10 +134,12 @@ test('a valid read resets deduplication so identical later corruption is backed 
   assert.equal(fs.readFileSync(`${filePath}.bak`, 'utf8'), '{broken', 'recovery preserves the earlier backup');
 
   // A new incident with the same bytes must not be hidden by the old cache.
+  // It is reported again; the backup that already holds those bytes is reused.
   fs.writeFileSync(filePath, '{broken');
   assert.equal(readLedgerObject(filePath, 'test ledger'), null);
-  assert.equal(copy.mock.callCount(), 2);
+  assert.equal(copy.mock.callCount(), 1);
   assert.equal(errors.length, 2);
+  assert.match(errors[1], /the original is kept at .*ledger\.json\.bak$/);
   assert.equal(fs.readFileSync(`${filePath}.bak`, 'utf8'), '{broken');
 });
 

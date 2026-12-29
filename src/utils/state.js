@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 // The default instance below reads SDG_STATE_FILE on import, before the config loader runs
 import '../config/env.js';
 import { syncFileSync, syncParentDirSync } from './durable-file.js';
+import { backupFileSync } from './backup-file.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.join(__dirname, '../..');
@@ -77,12 +78,13 @@ export class StateManager {
   // The next save replaces the file with the reset state, so the message says
   // whether the original survived: a file that cannot be read (permissions)
   // cannot be copied either, and keeping quiet about it would hide that every
-  // counter is about to be lost
+  // counter is about to be lost. An earlier incident's different .bak is kept
+  // (see backup-file.js).
   backup(message) {
     const backupFile = `${this.filePath}.bak`;
-    let kept = `the original is kept at ${backupFile}`;
+    let kept;
     try {
-      fs.copyFileSync(this.filePath, backupFile);
+      kept = `the original is kept at ${backupFileSync(this.filePath)}`;
     } catch (error) {
       kept = `the original could not be copied to ${backupFile} (${error.message}) and the next save replaces it`;
     }
