@@ -274,6 +274,45 @@ test('validate rejects cron fields past the sixth that node-cron would ignore', 
   );
 });
 
+test('validate rejects day-of-week ranges that end on Sunday as 7 or sun', () => {
+  for (const expression of ['0 9 * * 1-7', '0 9 * * mon-sun', '0 9 * * 5-7', '0 9 * * 0-7', '0 9 * * 7-7', '0 9 * * 1-7/2', '0 9 * * 3,Fri-Sunday', '0 0 9 * * 1-7']) {
+    assert.throws(
+      () => config.validate({ repositories: [baseRepo], schedule: { enabled: true, cron: expression } }),
+      /schedule\.cron day-of-week range "[^"]+" does not run as written.*"1-6,0"/,
+      `${JSON.stringify(expression)} should be rejected`
+    );
+  }
+});
+
+test('validate rejects cron ranges written backwards and suggests the wrapped split', () => {
+  const cases = [
+    ['0 22-2 * * *', /schedule\.cron hour range "22-2" is written backwards: the scheduler runs it as 2-22.*"22-23,0-2"/],
+    ['0 0 25-5 * *', /day-of-month range "25-5" .*"25-31,1-5"/],
+    ['0 0 1 nov-feb *', /month range "nov-feb" .*runs it as 2-11.*"11-12,1-2"/],
+    ['50-10 * * * *', /minute range "50-10" .*"50-59,0-10"/],
+    ['0 9 * * 6-1', /day-of-week range "6-1" .*"6-6,0-1"/],
+    ['0 0 9 * * 5-2', /day-of-week range "5-2" is written backwards/]
+  ];
+  for (const [expression, pattern] of cases) {
+    assert.throws(
+      () => config.validate({ repositories: [baseRepo], schedule: { enabled: true, cron: expression } }),
+      pattern,
+      `${JSON.stringify(expression)} should be rejected`
+    );
+  }
+});
+
+test('validate accepts forward ranges, names, steps and Sunday as 0 or a lone 7', () => {
+  for (const expression of ['0 9 * * 1-5', '0 9 * * 1-6,0', '0 9 * * 0-6', '0 9 * * sun-sat', '0 9 * * mon-fri', '0 9 * * 7', '0 9 * * 6,7',
+    '0 9 * * Sun', '*/15 9-17 * * *', '0 0 1-15/2 jan-jun *', '0 8-8 * * *', '0 0 9 * * 1-5']) {
+    const cfg = config.validate({ repositories: [baseRepo], schedule: { enabled: true, cron: expression } });
+    assert.equal(cfg.schedule.cron, expression);
+  }
+  // Only an enabled schedule is checked, as with the other cron rules
+  const cfg = config.validate({ repositories: [baseRepo], schedule: { enabled: false, cron: '0 22-2 * * 1-7' } });
+  assert.equal(cfg.schedule.enabled, false);
+});
+
 test('validate accepts a 6-field cron with a fixed second and ignores field shape when the schedule is disabled', () => {
   for (const expression of ['30 */15 * * * *', ' 0 9 * * * ', '0  9 * * 1-5']) {
     const cfg = config.validate({ repositories: [baseRepo], schedule: { enabled: true, cron: expression } });
