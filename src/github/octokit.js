@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import logger from '../utils/logger.js';
 import { clampTimerMs } from '../utils/process.js';
+import { formatDuration } from '../utils/git.js';
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
 export const DEFAULT_REQUEST_RETRIES = 2;
@@ -167,6 +168,25 @@ export function attemptSignal(callerSignal, timeoutMs) {
   return typeof AbortSignal.any === 'function' ? AbortSignal.any([callerSignal, deadline]) : callerSignal;
 }
 
+// True when the attempt was stopped by its own deadline (not by the caller)
+function hitDeadline(signal) {
+  return Boolean(signal?.aborted) && signal.reason?.name === 'TimeoutError';
+}
+
+// The transport reports a spent deadline only as "The operation was aborted
+// due to timeout" with a made-up status 500, which names neither the request
+// nor the setting to raise. A write that timed out may still have been
+// applied by GitHub (an issue or commit created but never counted), so the
+// message says so. Status and the rest of the error are kept for callers.
+export function describeTimeout(error, requestOptions, timeoutMs) {
+  const { method = 'GET', url = '' } = requestOptions || {};
+  const request = `${String(method).toUpperCase()} ${url}`.trim();
+  const applied = isIdempotentRequest(requestOptions) ? '' : '; GitHub may still have applied it, check before retrying';
+  error.message = `GitHub request ${request} timed out after ${formatDuration(timeoutMs)} (GITHUB_REQUEST_TIMEOUT_MS)${applied}`;
+  error.timedOut = true;
+  return error;
+}
+
 // Every GitHub API call gets an abort deadline (per attempt) so a stalled
 // connection cannot keep a scheduled execution (and the scheduler's overlap
 // guard) stuck, and transient failures are retried with bounded backoff
@@ -188,7 +208,8 @@ export function createOctokit(options = {}) {
 
     for (let attempt = 0; ; attempt++) {
       callerSignal?.throwIfAborted();
-      requestOptions.request.signal = attemptSignal(callerSignal, timeoutMs);
+      const signal = attemptSignal(callerSignal, timeoutMs);
+      requestOptions.request.signal = signal;
 
       let response;
       let failure;
@@ -209,13 +230,14 @@ export function createOctokit(options = {}) {
       if (delay === null) {
         // A GraphQL response goes back as is, so the caller gets GitHub's own error
         if (response) return response;
-        throw failure;
+        throw hitDeadline(signal) ? describeTimeout(failure, requestOptions, timeoutMs) : failure;
       }
 
       logger.warn('GitHub request failed, retrying', {
         method: requestOptions.method,
         url: requestOptions.url,
         status: failure.status,
+        ...(hitDeadline(signal) ? { timedOut: true } : {}),
         attempt: attempt + 1,
         delayMs: delay
       });
