@@ -772,6 +772,41 @@ test('getRequestRetries does not warn for unset, blank or valid values', (t) => 
   }
 });
 
+test('getRequestTimeoutMs warns once per ignored GITHUB_REQUEST_TIMEOUT_MS value', (t) => {
+  // Values no other test uses: the last reported value is module state
+  const warnings = captureWarnings(t);
+  try {
+    process.env.GITHUB_REQUEST_TIMEOUT_MS = '45s';
+    assert.equal(getRequestTimeoutMs(), DEFAULT_REQUEST_TIMEOUT_MS);
+    assert.equal(getRequestTimeoutMs(), DEFAULT_REQUEST_TIMEOUT_MS);
+    assert.equal(warnings.length, 1, 'the same value is reported once');
+    assert.match(warnings[0].message, /Ignoring GITHUB_REQUEST_TIMEOUT_MS/);
+    assert.equal(warnings[0].meta.value, '45s');
+
+    process.env.GITHUB_REQUEST_TIMEOUT_MS = '000';
+    assert.equal(getRequestTimeoutMs(), DEFAULT_REQUEST_TIMEOUT_MS);
+    assert.equal(warnings.length, 2, 'a different ignored value is reported again');
+    assert.equal(warnings[1].meta.value, '000');
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+  }
+});
+
+test('getRequestTimeoutMs does not warn for unset, blank, valid or capped values', (t) => {
+  const warnings = captureWarnings(t);
+  try {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+    getRequestTimeoutMs();
+    for (const value of ['', '  ', '1', ' 45000\n', '9999999999']) {
+      process.env.GITHUB_REQUEST_TIMEOUT_MS = value;
+      getRequestTimeoutMs();
+    }
+    assert.deepEqual(warnings, []);
+  } finally {
+    delete process.env.GITHUB_REQUEST_TIMEOUT_MS;
+  }
+});
+
 test('getRequestTimeoutMs caps GITHUB_REQUEST_TIMEOUT_MS at the timer limit', () => {
   process.env.GITHUB_REQUEST_TIMEOUT_MS = '9999999999';
   try {
