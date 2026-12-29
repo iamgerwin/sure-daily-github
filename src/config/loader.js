@@ -149,6 +149,54 @@ export function cronFieldError(expression) {
   if (fields.length === 6 && !/^\d+$/.test(fields[0])) {
     return `schedule.cron seconds field must be a single number so the scheduler runs at most once a minute, got "${fields[0]}": ${expression}`;
   }
+  return cronRangeError(fields.length === 5 ? CRON_FIELDS.slice(1) : CRON_FIELDS, fields, expression);
+}
+
+// Field names and value bounds, seconds first; a 5-field expression has none
+const CRON_FIELDS = [
+  { name: 'seconds', min: 0, max: 59 },
+  { name: 'minute', min: 0, max: 59 },
+  { name: 'hour', min: 0, max: 23 },
+  { name: 'day-of-month', min: 1, max: 31 },
+  { name: 'month', min: 1, max: 12, names: ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'], first: 1 },
+  { name: 'day-of-week', min: 0, max: 6, names: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], first: 0 }
+];
+
+// A range endpoint as a number: digits, or a month or weekday name (full or
+// three letters, as node-cron accepts). null when it is neither.
+function cronValue(token, field) {
+  if (/^\d+$/.test(token)) return Number(token);
+  const index = field.names?.indexOf(token.slice(0, 3).toLowerCase()) ?? -1;
+  return /^[a-z]+$/i.test(token) && index !== -1 ? index + field.first : null;
+}
+
+// node-cron 3 expands ranges in ways that differ from how they read, and
+// validates them anyway:
+// - a range written backwards is swapped, not wrapped: hour `22-2` (meant as
+//   overnight) runs every hour from 02:00 to 22:00, `nov-feb` runs March to
+//   October as well
+// - in day-of-week only the first "7" becomes Sunday (0) before ranges are
+//   expanded, and `sun` is always 0: `1-7` and `mon-sun` run on Sunday and
+//   Monday only, `5-7` from Sunday to Friday, `0-7` on Sunday only
+// Returns the first such range, or null.
+function cronRangeError(fieldSpecs, fields, expression) {
+  for (const [index, field] of fieldSpecs.entries()) {
+    for (const item of fields[index].split(',')) {
+      const match = /^([^-/]+)-([^-/]+)(?:\/.*)?$/.exec(item);
+      if (!match) continue;
+      const [, startText, endText] = match;
+      const start = cronValue(startText, field);
+      const end = cronValue(endText, field);
+      if (start === null || end === null) continue;
+      const sundayEnd = /^sun/i.test(endText) && start !== 0;
+      if (field.name === 'day-of-week' && (start === 7 || end === 7 || sundayEnd)) {
+        return `schedule.cron day-of-week range "${item}" does not run as written: the scheduler does not read 7 or sun at the end of a range as Sunday; list Sunday as 0 on its own (e.g. "1-6,0"): ${expression}`;
+      }
+      if (start > end) {
+        return `schedule.cron ${field.name} range "${item}" is written backwards: the scheduler runs it as ${end}-${start}, not wrapping around; split it (e.g. "${start}-${field.max},${field.min}-${end}"): ${expression}`;
+      }
+    }
+  }
   return null;
 }
 

@@ -15,6 +15,8 @@ schedule:
 
 `cron` takes the standard 5 fields (minute, hour, day of month, month, day of week). A 6-field expression is also accepted, with a leading seconds field, but that field must be a single number (e.g. `30 */15 * * * *`): every execution makes GitHub API calls, so `validate` and `start` reject a seconds field such as `*` or `*/10` that would run several times a minute. More than 6 fields is rejected too, since the scheduler would silently ignore the extra fields (a trailing year included).
 
+Ranges must run forwards. The scheduler (node-cron 3) swaps a backwards range instead of wrapping it around, so an overnight hour range `22-2` would run every hour from 02:00 to 22:00; `validate` and `start` reject it and suggest the split form (`22-23,0-2`). In the day-of-week field, write Sunday as `0` (a lone `7` also works): a range ending in `7` or `sun` is rejected, because `1-7` or `mon-sun` would run on Sunday and Monday only. Use `1-6,0` or `*` for every day.
+
 ## Common Interval Patterns
 
 ### Minutes
