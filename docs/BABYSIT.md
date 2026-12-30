@@ -179,7 +179,9 @@ interpreter gap completely requires running the engine in a container.
    comment. An entry with an unknown action or empty reasoning is dropped:
    that comment stays undecided and is charged an attempt with the reason,
    while the other comments in the same engine call keep their decisions.
-   Anything the engine changed during triage is discarded.
+   A dropped entry never counts as a second action: listed next to a valid
+   entry for the same comment, in either order, it neither overrides that
+   decision nor makes the comment conflicting. Anything the engine changed during triage is discarded.
 5. **Implement** (only if there are `fix` items). The engine applies the
    fixes, adds tests, and commits with conventional messages. If it leaves
    uncommitted edits, babysit commits them as
