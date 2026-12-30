@@ -437,6 +437,90 @@ test('countTests counts Python test functions and methods in a .py file', () => 
   assert.equal(countTests('def helper():\n    pass\n', 'test_app.py'), 0);
 });
 
+test('isTestFile matches PHPUnit and Pest *Test.php files at any depth', () => {
+  for (const file of ['InvoiceTest.php', 'packages/billing/tests/InvoiceTest.php',
+    'Modules/Blog/Tests/Feature/PostApiTest.php', 'src/Unit/MathTest.php', 'tests/Feature/LoginTest.php']) {
+    assert.equal(isTestFile(file), true, file);
+  }
+  for (const file of ['Test.php', 'src/Invoice.php', 'src/TestCase.php', 'src/InvoiceTest.phpt',
+    'src/InvoiceTest.php.orig', 'src/Invoicetest.php', 'src/InvoiceTests.php']) {
+    assert.equal(isTestFile(file), false, file);
+  }
+});
+
+test('countTests counts PHPUnit test methods, #[Test] attributes, @test tags and Pest calls in a .php file', () => {
+  const text = [
+    '<?php\n',
+    'use PHPUnit\\Framework\\Attributes\\DataProvider;\n',
+    'use PHPUnit\\Framework\\Attributes\\Test;\n',
+    '\n',
+    'final class InvoiceTest extends TestCase\n',
+    '{\n',
+    '    public function test_it_totals(): void {}\n',
+    '    public function testRounds(): void {}\n',
+    '    public static function test_static(): void {}\n',
+    '    function testWithoutVisibility() {}\n',
+    '    #[Test]\n',
+    '    public function it_has_an_attribute(): void {}\n',
+    "    #[DataProvider('amounts'), Test]\n",
+    '    public function it_is_in_a_group(int $a): void {}\n',
+    '    #[\\PHPUnit\\Framework\\Attributes\\Test]\n',
+    '    public function it_is_fully_qualified(): void {}\n',
+    '    /** @test */\n',
+    '    public function it_has_a_tag(): void {}\n',
+    '    /**\n',
+    '     * @test\n',
+    '     */\n',
+    '    public function it_has_a_multiline_tag(): void {}\n',
+    '    /** @testdox Totals an invoice */\n',
+    '    #[TestDox(\'Totals\')]\n',
+    '    public function helper(): void {}\n',
+    '    protected function setUp(): void {}\n',
+    '}\n'
+  ].join('');
+  assert.equal(countTests(text, 'tests/Unit/InvoiceTest.php'), 9);
+  // Pest registers tests with test(...) and it(...), as Jest does
+  const pest = "<?php\n\nit('totals', function () {\n});\ntest('rounds', fn () => true)->skip();\n";
+  assert.equal(countTests(pest, 'tests/Feature/InvoiceTest.php'), 2);
+  // A helper under tests/ counts nothing instead of failing closed
+  assert.equal(countTests('<?php\nfunction makeInvoice() {}\n', 'tests/helpers.php'), 0);
+});
+
+test('unionHunk keeps a PHP attribute or docblock both sides added with each test method', () => {
+  for (const marker of [['    #[Test]\n'], ['    /** @test */\n'], ['    /**\n', '     * @test\n', '     */\n'], ['    /**\n', '    * @test\n', '    */\n']]) {
+    const method = (name) => [...marker, `    public function it_${name}(): void\n`, '    {\n', '        $this->assertTrue(true);\n', '    }\n'];
+    assert.deepEqual(
+      unionHunk({ base: [], ours: method('ours'), theirs: method('theirs') }),
+      [...method('ours'), ...method('theirs')],
+      marker.join('')
+    );
+  }
+});
+
+// The lone `{` started a block of its own, so the identical body both sides'
+// methods shared was kept once and the first method was left without one
+test('unionHunk keeps an opening brace on its own line with its method', () => {
+  const method = (name) => [`    public function test_${name}(): void\n`, '    {\n', '        $this->assertTrue(true);\n', '    }\n'];
+  assert.deepEqual(
+    unionHunk({ base: [], ours: method('ours'), theirs: method('theirs') }),
+    [...method('ours'), ...method('theirs')]
+  );
+  const allman = (name) => [`function test${name}()\n`, '{\n', '    assert(true);\n', '}\n'];
+  assert.deepEqual(
+    unionHunk({ base: [], ours: allman('Ours'), theirs: allman('Theirs') }),
+    [...allman('Ours'), ...allman('Theirs')]
+  );
+});
+
+test('unionHunk still treats a lone { after a comma as a new array element', () => {
+  const element = (name) => ['  {\n', `    name: '${name}',\n`, '  },\n'];
+  // The shared element is kept once, as before
+  assert.deepEqual(
+    unionHunk({ base: [], ours: [...element('shared'), ...element('ours')], theirs: [...element('shared'), ...element('theirs')] }),
+    [...element('shared'), ...element('ours'), ...element('theirs')]
+  );
+});
+
 test('unionHunk keeps a decorator both sides added with each decorated function', () => {
   const union = unionHunk({
     base: [],

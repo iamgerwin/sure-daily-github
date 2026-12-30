@@ -632,6 +632,62 @@ test('resolveConflicts runs the test-count guard on a Python test file', async (
   assert.match(result.reason, /resolution keeps \d+ tests, fewer than/);
 });
 
+const phpTestFile = (...names) => [
+  '<?php\n',
+  '\n',
+  'final class InvoiceTest extends TestCase\n',
+  '{\n',
+  ...names.flatMap(name => ['    /** @test */\n', `    public function it_${name}(): void\n`, '    {\n', '        $this->assertTrue(true);\n', '    }\n', '\n']),
+  '}\n'
+].join('');
+
+// A *Test.php outside a root tests/ was a source file: newer-wins kept only
+// one side's methods, and a shared `/** @test */` line was kept once
+test('resolveConflicts keeps PHPUnit test methods added on both sides of a nested *Test.php file', async (t) => {
+  const file = 'packages/billing/tests/InvoiceTest.php';
+  const dir = await conflictedRepo(t, {
+    base: { [file]: phpTestFile('base') },
+    master: [[{ [file]: phpTestFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ [file]: phpTestFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+  const merged = fs.readFileSync(path.join(dir, file), 'utf8');
+  assert.equal(merged, phpTestFile('base', 'feature', 'master'));
+  assert.equal((merged.match(/@test\b/g) || []).length, 3);
+});
+
+// PHPUnit methods never matched the JavaScript counter, so every version
+// counted 0 and the guard passed whatever the resolution dropped
+test('resolveConflicts runs the test-count guard on a PHPUnit file under tests/', async (t) => {
+  const filler = Array.from({ length: 6 }, (_, i) => `    // spacer ${i + 1}\n`).join('');
+  const file = (top, bottom) => [
+    '<?php\n',
+    'final class InvoiceTest extends TestCase\n',
+    '{\n',
+    ...top.map(name => `    public function test_${name}(): void {}\n`),
+    filler,
+    '    public function test_three(): void {}\n',
+    ...bottom.map(name => `    public function test_${name}(): void {}\n`),
+    '}\n'
+  ].join('');
+  const dir = await conflictedRepo(t, {
+    base: { 'tests/Unit/InvoiceTest.php': file(['one', 'two'], []) },
+    // master cleanly deletes two tests at the top; both sides add one at the end
+    master: [[{ 'tests/Unit/InvoiceTest.php': file([], ['master']) }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'tests/Unit/InvoiceTest.php': file(['one', 'two'], ['feature']) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.equal(result.file, 'tests/Unit/InvoiceTest.php');
+  assert.match(result.reason, /keeps 3 tests, fewer than the 4 on one side/);
+});
+
 test('resolveConflicts resolves a file that already had a marker-like line outside the hunks', async (t) => {
   // A Markdown heading underlined with exactly seven "=" reads like a separator
   const readme = (overrides) => `License\n=======\n\n${numbered(overrides)}`;

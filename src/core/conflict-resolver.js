@@ -147,12 +147,21 @@ const PYTHON_TEST_FILE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/;
 // older side added. Deno.test registrations are counted like test(...) calls.
 const DENO_TEST_FILE = /_test\.(?:ts|tsx|mts|js|mjs|jsx)$/;
 
+// PHPUnit's default test suffix (`suffix="Test.php"`), which Pest uses too, at
+// any depth: Laravel packages, monorepos and modules keep tests outside a root
+// tests/ (packages/billing/tests/InvoiceTest.php, Modules/Blog/Tests/...), and
+// the test gate runs a composer test script. Resolved newer-wins, a conflict
+// there dropped the test methods the older side added. A bare Test.php is not
+// one (PHPUnit needs a class name before the suffix).
+const PHP_TEST_FILE = /(?:^|\/)[^/]+Test\.php$/;
+
 export function isTestFile(file) {
   return TEST_FILE_PATTERNS.some(pattern => pattern.test(file))
     || TEST_FILE_SUFFIX.test(file)
     || GO_TEST_FILE.test(file)
     || PYTHON_TEST_FILE.test(file)
-    || DENO_TEST_FILE.test(file);
+    || DENO_TEST_FILE.test(file)
+    || PHP_TEST_FILE.test(file);
 }
 
 const blankOut = (text) => text.replace(/[^\n]/g, ' ');
@@ -259,14 +268,31 @@ function stripCommentsAndStrings(text) {
 // on a suite type (`func (s *Suite) TestX(`), as `go test` and testify find them
 const GO_TEST_FUNC = /^func[ \t]+(?:\([^)\n]*\)[ \t]*)?(?:Test|Benchmark|Fuzz|Example)\w*[ \t]*\(/gm;
 
+// PHPUnit runs `test`-prefixed methods (any visibility keyword or none,
+// optionally static or final) and, without the prefix, a method marked by a
+// #[Test] attribute (bare, fully qualified, or inside an attribute group) or
+// a docblock @test tag. Each marker counts once per method; a method carrying
+// both a prefix and a marker counts twice in every version alike, so the
+// count still drops whenever a test is removed.
+const PHP_TEST_METHOD = /^[ \t]*(?:(?:public|protected|private|static|final|abstract)[ \t]+)*function[ \t]+test\w*[ \t]*\(/gm;
+const PHP_TEST_ATTRIBUTE = /#\[(?:[^\]\n]*,)?[ \t]*\\?(?:PHPUnit\\Framework\\Attributes\\)?Test[ \t]*[\],(]/g;
+const PHP_TEST_TAG = /^[ \t]*(?:\/\*\*|\*)[ \t]*@test\b/gm;
+
 // Number of test registrations in `text`, or null when it cannot be told.
 // `file` picks the language: a *_test.go file counts Go test functions, a
 // Python file (`file` ending in .py, wherever it sits) counts `def test...(`
-// functions and methods, and anything else counts JavaScript test(...)/it(...)
-// registrations.
+// functions and methods, a PHP file counts PHPUnit test methods plus Pest's
+// test(...)/it(...) calls, and anything else counts JavaScript
+// test(...)/it(...) registrations.
 export function countTests(text, file = '') {
   if (GO_TEST_FILE.test(file)) return (text.match(GO_TEST_FUNC) || []).length;
   if (/\.py$/.test(file)) return (text.match(PYTHON_TEST_DEF) || []).length;
+  // A PHPUnit file under tests/ used to be counted as JavaScript: its methods
+  // never matched, so every version counted 0 and the guard always passed
+  if (/\.php$/.test(file)) {
+    return [PHP_TEST_METHOD, PHP_TEST_ATTRIBUTE, PHP_TEST_TAG, TEST_CALL]
+      .reduce((sum, pattern) => sum + (text.match(pattern) || []).length, 0);
+  }
   const count = (text.match(TEST_CALL) || []).length;
   return count === 0 && ANY_TEST_CALL.test(stripCommentsAndStrings(text)) ? null : count;
 }
@@ -293,6 +319,12 @@ function blockKey(block) {
 // lines just before it. Decorators (`@pytest.mark.slow`, `@Test()`) stay in the
 // block of the definition they decorate: as blocks of their own, a decorator
 // both sides added identically was kept once, so one side's function lost it.
+// A PHP attribute (`#[Test]`) or docblock opening (`/** @test */`, or a
+// multi-line `/**` whose indented lines follow) marks a PHPUnit test the same
+// way: kept once, one side's method silently stopped being a test while the
+// test-count guard still saw one marker per side.
+const DECORATOR_LINE = /^[ \t]*(?:@|#\[|\/\*\*)/;
+
 function splitBlocks(lines) {
   const filled = lines.filter(line => !isBlank(line));
   const minIndent = Math.min(...filled.map(indentOf));
@@ -301,13 +333,24 @@ function splitBlocks(lines) {
   let inTemplate = false;
   // The current block so far holds only decorators (and their arguments)
   let decorating = false;
+  let previous = null;
   for (const line of lines) {
     if (isBlank(line) && !inTemplate) {
       blanks.push(line);
       continue;
     }
-    const topLevel = !inTemplate && indentOf(line) === minIndent && !/^[ \t]*[)\]}]/.test(line);
-    const decorator = topLevel && /^[ \t]*@/.test(line);
+    // An opening brace on its own line after a signature (PSR-12 methods and
+    // classes, Allman style) opens that definition's body. As a block of its
+    // own, the body both sides' identical methods share was kept once and one
+    // method lost it. After a `,` or `;` (an array of object literals) or an
+    // opener, it starts a new element instead.
+    const openingBrace = /^[ \t]*\{[ \t]*\r?\n?$/.test(line)
+      && previous !== null && !/[,;([{][ \t]*\r?\n?$/.test(previous);
+    previous = line;
+    const topLevel = !inTemplate && indentOf(line) === minIndent && !openingBrace && !/^[ \t]*[)\]}]/.test(line);
+    // A docblock's ` * ...` and ` */` lines written at the same indent as its
+    // `/**` still belong to it
+    const decorator = topLevel && (DECORATOR_LINE.test(line) || (decorating && /^[ \t]*\*/.test(line)));
     if (blocks.length === 0 || (topLevel && !decorating)) {
       blocks.push([...blanks, line]);
       decorating = decorator;
