@@ -104,6 +104,17 @@ export class BabysitterLedger {
     return this.data.comments[key] || null;
   }
 
+  // The comment record a delivery may update, or null. A record that is not an
+  // object (a hand edit or damaged file) is kept as written, which already
+  // stops its comment from being processed again, but writing a field onto it
+  // throws: after a reply was posted, settling its delivery would then fail,
+  // the delivery would stay pending, and every later scan would post the
+  // same reply again. Such a record is skipped instead.
+  deliveryComment(key) {
+    const entry = this.getComment(key);
+    return isObject(entry) ? entry : null;
+  }
+
   shouldProcess(key) {
     const entry = this.getComment(key);
     if (!entry) return true;
@@ -138,7 +149,7 @@ export class BabysitterLedger {
     for (const { id, ...delivery } of deliveries) {
       this.data.deliveries[id] = { attempts: 0, createdAt: now.toISOString(), ...delivery };
       for (const key of delivery.keys) {
-        const entry = this.getComment(key);
+        const entry = this.deliveryComment(key);
         if (entry && entry.state !== PUSHED_STATE) entry.replyPending = true;
       }
     }
@@ -153,7 +164,7 @@ export class BabysitterLedger {
     const delivery = this.data.deliveries[id];
     if (!delivery) return;
     for (const key of delivery.keys) {
-      const entry = this.getComment(key);
+      const entry = this.deliveryComment(key);
       if (!entry) continue;
       if (entry.state === PUSHED_STATE) entry.state = delivery.states?.[key] || 'addressed';
       delete entry.replyPending;
@@ -173,7 +184,7 @@ export class BabysitterLedger {
     delivery.error = String(error ?? 'unknown error');
     delivery.updatedAt = now.toISOString();
     for (const key of delivery.keys) {
-      const entry = this.getComment(key);
+      const entry = this.deliveryComment(key);
       if (!entry) continue;
       if (entry.state === PUSHED_STATE) entry.state = delivery.states?.[key] || 'addressed';
       entry.replyPending = true;

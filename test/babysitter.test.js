@@ -836,6 +836,35 @@ test('a malformed pending delivery in the ledger does not abort the scan', async
   assert.deepEqual(state.ledger().deliveries, {});
 });
 
+test('a pending reply covering a malformed comment record is posted once and settled', async (t) => {
+  const state = useTmpState(t);
+  const remote = setupRemote();
+  const pulls = { 7: pull(remote.headSha) };
+  const { client, calls } = stubClient({ pulls, reviewComments: [] });
+  const { engine } = stubEngine({ actions: {} });
+  // A hand-edited record that is a string, not an object. Settling the
+  // delivery used to throw after the reply was posted, so the delivery stayed
+  // pending and every later scan posted the same reply again
+  fs.writeFileSync(state.ledgerFile, JSON.stringify({
+    version: 1,
+    comments: { 'me/demo#7/issue_comment:5': 'noted' },
+    deliveries: {
+      pending: { kind: 'summary', owner: 'me', repo: 'demo', pr: 7, body: 'reply', keys: ['me/demo#7/issue_comment:5'], states: { 'me/demo#7/issue_comment:5': 'noted' }, attempts: 1 }
+    },
+    pushIntents: {}
+  }));
+
+  const first = await babysitter(remote, client, engine).execute(makeConfig());
+  assert.equal(first.success, true, first.error);
+  assert.equal(getBabysitExitCode(first), 0);
+  assert.equal(calls.issueComments.length, 1);
+  assert.deepEqual(state.ledger().deliveries, {});
+  assert.equal(state.ledger().comments['me/demo#7/issue_comment:5'], 'noted');
+
+  await babysitter(remote, client, engine).execute(makeConfig());
+  assert.equal(calls.issueComments.length, 1, 'the reply is not posted again');
+});
+
 test('a failed head lookup leaves a pending reply untouched and uncharged', async (t) => {
   const state = useTmpState(t);
   const remote = setupRemote();

@@ -303,3 +303,31 @@ test('save throws instead of silently dropping a record', () => {
   const ledger = new BabysitterLedger({ filePath: path.join(blocker, 'state.json') });
   assert.throws(() => ledger.recordOutcome(key, { state: 'noted', pr: 7 }), /Failed to save babysitter ledger/);
 });
+
+test('a comment record that is not an object does not stop a delivery from settling', () => {
+  const filePath = tmpLedgerPath();
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const odd = 'me/demo#7/review_comment:12';
+  const delivery = { owner: 'me', repo: 'demo', pr: 7, body: 'b', keys: [key, odd], states: { [key]: 'addressed', [odd]: 'noted' }, attempts: 0 };
+  fs.writeFileSync(filePath, JSON.stringify({
+    version: 1,
+    comments: { [key]: { state: PUSHED_STATE, pr: 7 }, [odd]: 'noted' },
+    deliveries: { done: delivery, failing: { ...delivery }, abandoned: { ...delivery, attempts: MAX_DELIVERY_ATTEMPTS - 1 } }
+  }));
+
+  const ledger = new BabysitterLedger({ filePath });
+  ledger.addDeliveries([{ id: 'added', ...delivery }]);
+  const failed = ledger.failDelivery('failing', 'HTTP 502');
+  assert.equal(failed.exhausted, false);
+  assert.equal(ledger.failDelivery('abandoned', 'gone').exhausted, true);
+  ledger.completeDelivery('done', 42);
+
+  // The well-formed record settles; the odd one is kept exactly as written,
+  // which still keeps its comment from being processed again
+  const reloaded = new BabysitterLedger({ filePath });
+  assert.deepEqual(reloaded.getDeliveries().map(d => d.id).sort(), ['added', 'failing']);
+  assert.equal(reloaded.getComment(key).state, 'addressed');
+  assert.equal(reloaded.getComment(key).replyId, 42);
+  assert.equal(reloaded.getComment(odd), 'noted');
+  assert.equal(reloaded.shouldProcess(odd), false);
+});
