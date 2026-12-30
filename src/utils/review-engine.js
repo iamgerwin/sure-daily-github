@@ -334,16 +334,20 @@ export function parseTriage(raw, expectedIds) {
     if (!entry || typeof entry !== 'object') continue;
     const id = String(entry.id ?? '');
     if (!expected.has(id)) continue;
-    if (decided.has(id)) {
-      if (TRIAGE_ACTIONS.includes(entry.action) && entry.action !== decided.get(id).action) conflicting.add(id);
-      continue;
-    }
+    // Validated before the repeat check: a dropped entry decides nothing, so a
+    // repeat without reasoning cannot contradict a valid decision. Checked the
+    // other way round, the outcome depended on order: an invalid entry first
+    // was dropped, but the same entry after a valid one made the id conflicting.
     if (!TRIAGE_ACTIONS.includes(entry.action)) {
       if (!rejected.has(id)) rejected.set(id, `triage action for ${id} must be one of: ${TRIAGE_ACTIONS.join(', ')}`);
       continue;
     }
     if (typeof entry.reasoning !== 'string' || entry.reasoning.trim() === '') {
       if (!rejected.has(id)) rejected.set(id, `triage reasoning for ${id} is missing`);
+      continue;
+    }
+    if (decided.has(id)) {
+      if (entry.action !== decided.get(id).action) conflicting.add(id);
       continue;
     }
     decided.set(id, {

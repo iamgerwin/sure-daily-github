@@ -263,6 +263,19 @@ test('parseTriage leaves an id with conflicting actions undecided instead of kee
   assert.deepEqual(result.conflicting, ['review_comment:1']);
 });
 
+test('parseTriage ignores a repeat without reasoning in either order instead of calling it conflicting', () => {
+  const valid = { id: 'review_comment:1', action: 'fix', reasoning: 'off-by-one in the loop' };
+  const dropped = { id: 'review_comment:1', action: 'wontfix', reasoning: ' ' };
+  for (const comments of [[valid, dropped], [dropped, valid]]) {
+    const result = parseTriage(JSON.stringify({ comments }), ['review_comment:1']);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.decisions.map(d => [d.id, d.action, d.reasoning]), [['review_comment:1', 'fix', 'off-by-one in the loop']]);
+    assert.deepEqual(result.missing, []);
+    assert.deepEqual(result.conflicting, []);
+    assert.deepEqual(result.invalid, []);
+  }
+});
+
 test('runTriage collects conflicting ids across batches', async () => {
   const outputFile = path.join(tmpDir(), 'triage.json');
   const big = 'x'.repeat(60000);
