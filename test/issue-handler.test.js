@@ -327,6 +327,46 @@ test('createDailyIssue counts an issue in the day it is dated, not the day the A
   assert.equal(state.getCounts('me', 'midnight', 'Asia/Manila', nextDay).daily, 1);
 });
 
+test('processRepositories selects, dates and counts every issue in a run from one clock reading', async () => {
+  const { handler, calls } = createHandler();
+  const lastSecond = new Date('2026-10-14T15:59:59Z'); // 23:59:59 in Asia/Manila
+  const nextDay = new Date('2026-10-14T16:00:01Z');
+  const config = { general: { timezone: 'Asia/Manila' } };
+  // Already at its limit on the run's day, though not on the host clock's day
+  const done = { ...repoConfig('run-clock-done'), dailyTarget: { min: 1, max: 1 } };
+  state.recordAction('me', 'run-clock-done', { type: 'issue', timezone: 'Asia/Manila', now: lastSecond });
+  const open = { ...repoConfig('run-clock'), dailyTarget: { min: 2, max: 2 } };
+
+  // The issue delays are stubbed, so without one reading the batch would be
+  // sized, dated and counted against the host clock instead of the run's
+  const results = await handler.processRepositories([done, open], { title: '${date}' }, false, config, lastSecond);
+
+  assert.deepEqual(results.map(r => [r.repo, r.skipped, r.reason]), [
+    ['run-clock-done', true, 'limit_reached'],
+    ['run-clock', false, undefined]
+  ]);
+  assert.deepEqual(calls.map(c => [c.repo, c.title]), [['run-clock', '2026-10-14'], ['run-clock', '2026-10-14']]);
+  assert.equal(state.getCounts('me', 'run-clock', 'Asia/Manila', lastSecond).daily, 2);
+  assert.equal(state.getCounts('me', 'run-clock', 'Asia/Manila', nextDay).daily, 0);
+});
+
+test('a dry run sizes its previews against the run clock reading', async () => {
+  const { handler, calls } = createHandler();
+  const at = new Date('2026-10-14T15:59:59Z');
+  const config = { general: { timezone: 'Asia/Manila' } };
+  const repo = { ...repoConfig('run-clock-dry'), dailyTarget: { min: 3, max: 3 } };
+  // Two of the three are already created on the run's day
+  state.recordAction('me', 'run-clock-dry', { type: 'issue', timezone: 'Asia/Manila', now: at });
+  state.recordAction('me', 'run-clock-dry', { type: 'issue', timezone: 'Asia/Manila', now: at });
+
+  const results = await handler.processRepositories([repo], { title: '${date}' }, true, config, at);
+
+  assert.equal(calls.length, 0);
+  assert.equal(results[0].count, 1);
+  assert.equal(results[0].dryRun, true);
+  assert.deepEqual(results[0].preview, { title: '2026-10-14', labels: ['automated'] });
+});
+
 test('rate-limit delays only separate real API calls, never trail the last repo', async () => {
   const { handler, calls } = createHandler();
   const delays = [];

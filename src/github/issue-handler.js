@@ -177,7 +177,7 @@ class IssueHandler {
     }
   }
 
-  async createMultipleIssues(repoConfig, contentTemplate, count, dryRun = false, config = {}) {
+  async createMultipleIssues(repoConfig, contentTemplate, count, dryRun = false, config = {}, now = new Date()) {
     const { owner, repo } = repoConfig;
     const results = [];
 
@@ -185,12 +185,12 @@ class IssueHandler {
 
     // A dry run records nothing, so every preview would pass the same limit
     // check; stop where a real run would, once the previews use up the headroom
-    const headroom = dryRun ? this.remainingIssues(repoConfig, config) : Infinity;
+    const headroom = dryRun ? this.remainingIssues(repoConfig, config, now) : Infinity;
 
     for (let i = 0; i < count; i++) {
       let result;
       if (i < headroom) {
-        result = await this.createDailyIssue(repoConfig, contentTemplate, dryRun, null, config);
+        result = await this.createDailyIssue(repoConfig, contentTemplate, dryRun, null, config, now);
       } else {
         logger.info('[DRY RUN] Limit reached, would skip further issues', { owner, repo, previewed: i });
         result = { success: true, skipped: true, reason: 'limit_reached' };
@@ -211,7 +211,13 @@ class IssueHandler {
     return results;
   }
 
-  async processRepositories(repositories, contentTemplate, dryRun = false, config = {}) {
+  // One clock reading (`at`) selects the repositories, sizes each one's batch
+  // and dates and counts every issue in the run, as in commit and advanced
+  // issue mode. Reading the clock again for each issue (after API calls and
+  // the pauses between issues and repositories) could size a batch against
+  // one day's limit and then create and count part of it on the next day,
+  // spending that day's budget and dating one run's issues on two days.
+  async processRepositories(repositories, contentTemplate, dryRun = false, config = {}, at = new Date()) {
     const results = [];
 
     // Apply repository selection strategy
@@ -222,7 +228,7 @@ class IssueHandler {
     // so maxPerExecution slots are not spent on repos that are done for now
     const ready = [];
     for (const repo of repositories.filter(r => r.enabled)) {
-      if (this.checkLimits(repo, config).allowed) {
+      if (this.checkLimits(repo, config, null, at).allowed) {
         ready.push(repo);
       } else {
         logger.info('Limit reached, skipping issue creation', { owner: repo.owner, repo: repo.repo });
@@ -257,7 +263,7 @@ class IssueHandler {
       // weekly caps). Rolling a second, per-run count from the same range and
       // stopping at the lower of the two skewed a once-a-day schedule toward
       // the range's min and left the day short of the target status reports.
-      const remaining = this.remainingIssues(repo, config);
+      const remaining = this.remainingIssues(repo, config, at);
       let issueCount;
       if (Number.isFinite(remaining)) {
         issueCount = remaining;
@@ -275,7 +281,7 @@ class IssueHandler {
 
       // Create issues for this repository
       if (issueCount > 1) {
-        const multiResults = await this.createMultipleIssues(repo, contentTemplate, issueCount, dryRun, config);
+        const multiResults = await this.createMultipleIssues(repo, contentTemplate, issueCount, dryRun, config, at);
 
         // Aggregate results; `skipped` stays a boolean so the executor summary
         // does not count a limit-reached repo as both skipped and failed.
@@ -297,7 +303,7 @@ class IssueHandler {
           details: multiResults
         });
       } else {
-        const result = await this.createDailyIssue(repo, contentTemplate, dryRun, null, config);
+        const result = await this.createDailyIssue(repo, contentTemplate, dryRun, null, config, at);
         results.push({
           owner: repo.owner,
           repo: repo.repo,
