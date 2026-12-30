@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { readLedgerObject, ledgerFilePath } from './ledger-file.js';
+import { writeFileDurableSync } from './durable-file.js';
 
 // SDG_PR_MAINT_STATE_FILE, a relative value anchored to the project root
 export const prMaintLedgerFilePath = () => ledgerFilePath('SDG_PR_MAINT_STATE_FILE', 'data/pr-maint-state.json');
@@ -57,18 +58,10 @@ export class PrMaintLedger {
     return parsed ? normalize(parsed) : emptyState();
   }
 
-  // Temp file + rename so a crash mid-write never leaves a truncated ledger.
-  // A failed write or rename removes the temp file before rethrowing, so
-  // repeated failures do not leave one orphaned file per process in data/.
+  // Temp file, flush, rename, so neither a crash nor a power loss mid-write
+  // leaves a truncated ledger (see durable-file.js)
   save(state) {
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const tmpFile = `${this.filePath}.${process.pid}.tmp`;
-    try {
-      fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2));
-      fs.renameSync(tmpFile, this.filePath);
-    } catch (error) {
-      try { fs.rmSync(tmpFile, { force: true }); } catch (_) {}
-      throw error;
-    }
+    writeFileDurableSync(this.filePath, JSON.stringify(state, null, 2));
   }
 }

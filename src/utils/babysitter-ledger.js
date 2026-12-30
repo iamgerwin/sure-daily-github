@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { readLedgerObject, ledgerFilePath } from './ledger-file.js';
+import { writeFileDurableSync } from './durable-file.js';
 
 // SDG_BABYSITTER_STATE_FILE, a relative value anchored to the project root
 export const babysitterLedgerFilePath = () => ledgerFilePath('SDG_BABYSITTER_STATE_FILE', 'data/babysitter-state.json');
@@ -76,16 +77,14 @@ export class BabysitterLedger {
     };
   }
 
-  // Write-then-rename so a crash mid-write cannot leave truncated JSON behind.
+  // Write, flush, rename, so neither a crash nor a power loss mid-write leaves
+  // truncated JSON behind (see durable-file.js).
   // Throws: losing this record would make the next run reply a second time.
   save() {
-    const tmpFile = `${this.filePath}.${process.pid}.tmp`;
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      fs.writeFileSync(tmpFile, JSON.stringify(this.data, null, 2));
-      fs.renameSync(tmpFile, this.filePath);
+      writeFileDurableSync(this.filePath, JSON.stringify(this.data, null, 2));
     } catch (error) {
-      try { fs.rmSync(tmpFile, { force: true }); } catch (_) {}
       throw new Error(`Failed to save babysitter ledger: ${error.message}`);
     }
   }

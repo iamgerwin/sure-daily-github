@@ -51,6 +51,26 @@ export function syncDirSync(dir) {
 
 export const syncParentDirSync = (filePath) => syncDirSync(path.dirname(filePath));
 
+// Writes `data` to `<file>.<pid>.tmp`, flushes it, renames it over `filePath`
+// and flushes the directory. A failed write, flush or rename removes the temp
+// file before rethrowing, so repeated failures do not leave one orphaned file
+// per process beside the target. The ledgers save through this: a ledger left
+// empty by a power loss is read back as unreadable and replaced, dropping the
+// head-SHA attempts, reply records and write budgets that keep automation from
+// repeating its pushes and replies.
+export function writeFileDurableSync(filePath, data) {
+  const tmpFile = `${filePath}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmpFile, data);
+    syncFileSync(tmpFile);
+    fs.renameSync(tmpFile, filePath);
+  } catch (error) {
+    try { fs.rmSync(tmpFile, { force: true }); } catch (_) {}
+    throw error;
+  }
+  syncParentDirSync(filePath);
+}
+
 // The same two flushes for callers on fs/promises
 export async function syncFile(filePath) {
   let handle;

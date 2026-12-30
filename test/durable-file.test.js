@@ -6,7 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { StateManager } from '../src/utils/state.js';
 import AdvancedIssueHandler from '../src/github/advanced-issue-handler.js';
-import { syncFileSync, syncDirSync, syncFile } from '../src/utils/durable-file.js';
+import { syncFileSync, syncDirSync, syncFile, writeFileDurableSync } from '../src/utils/durable-file.js';
+import { FixerLedger } from '../src/utils/fixer-ledger.js';
+import { BabysitterLedger } from '../src/utils/babysitter-ledger.js';
+import { PrMaintLedger, emptyState } from '../src/utils/pr-maint-ledger.js';
 
 const errorWithCode = (code) => Object.assign(new Error(`simulated ${code}`), { code });
 
@@ -183,3 +186,88 @@ test('advanced issue state save that cannot flush the temp file fails and keeps 
   assert.equal(await fsp.readFile(handler.stateFile, 'utf8'), before);
   assert.deepEqual(await fsp.readdir(dir), ['issue-state.json']);
 });
+
+test('writeFileDurableSync flushes the temp file before the rename and the directory after it', (t) => {
+  const dir = tmpDir();
+  const filePath = path.join(dir, 'ledger.json');
+  const tmpFile = `${filePath}.${process.pid}.tmp`;
+  const events = traceSyncCalls(t);
+
+  writeFileDurableSync(filePath, '{"a":1}');
+
+  assert.deepEqual(events, [
+    ['fsync', tmpFile],
+    ['rename', tmpFile, filePath],
+    ['fsync', dir]
+  ]);
+  assert.equal(fs.readFileSync(filePath, 'utf8'), '{"a":1}');
+});
+
+test('writeFileDurableSync that cannot flush the temp file throws and keeps the previous file', (t) => {
+  const dir = tmpDir();
+  const filePath = path.join(dir, 'ledger.json');
+  writeFileDurableSync(filePath, 'old');
+
+  t.mock.method(fs, 'fsyncSync', () => { throw errorWithCode('EIO'); });
+  assert.throws(() => writeFileDurableSync(filePath, 'new'), /simulated EIO/);
+  fs.fsyncSync.mock.restore();
+
+  assert.equal(fs.readFileSync(filePath, 'utf8'), 'old');
+  assert.deepEqual(fs.readdirSync(dir), ['ledger.json'], 'removes the unflushed temp file');
+});
+
+test('writeFileDurableSync removes the temp file when the rename fails', (t) => {
+  const dir = tmpDir();
+  const filePath = path.join(dir, 'ledger.json');
+  t.mock.method(fs, 'renameSync', () => { throw errorWithCode('EXDEV'); });
+
+  assert.throws(() => writeFileDurableSync(filePath, 'new'), /simulated EXDEV/);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('writeFileDurableSync still writes on a filesystem that cannot flush files or the directory', (t) => {
+  const dir = tmpDir();
+  const filePath = path.join(dir, 'ledger.json');
+  const openSync = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, ...rest) => {
+    if (file === dir) throw errorWithCode('EISDIR');
+    return openSync(file, ...rest);
+  });
+  t.mock.method(fs, 'fsyncSync', () => { throw errorWithCode('ENOTSUP'); });
+
+  writeFileDurableSync(filePath, 'kept');
+  assert.equal(fs.readFileSync(filePath, 'utf8'), 'kept');
+});
+
+const LEDGER_SAVES = [
+  ['conflict-fixer', (filePath) => new FixerLedger({ filePath }).save({ 'me/demo#1': { headSha: 'abc', status: 'fixed' } })],
+  ['babysitter', (filePath) => new BabysitterLedger({ filePath }).save()],
+  ['pr-maint', (filePath) => new PrMaintLedger({ filePath }).save(emptyState())]
+];
+
+for (const [label, save] of LEDGER_SAVES) {
+  test(`${label} ledger save flushes the temp file before the rename and the directory after it`, (t) => {
+    const dir = path.join(tmpDir(), 'data');
+    const filePath = path.join(dir, 'ledger.json');
+    const tmpFile = `${filePath}.${process.pid}.tmp`;
+    const events = traceSyncCalls(t);
+
+    save(filePath);
+
+    assert.deepEqual(events, [
+      ['fsync', tmpFile],
+      ['rename', tmpFile, filePath],
+      ['fsync', dir]
+    ]);
+    assert.equal(typeof JSON.parse(fs.readFileSync(filePath, 'utf8')), 'object');
+  });
+
+  test(`${label} ledger save that cannot flush fails and leaves no temp file`, (t) => {
+    const dir = tmpDir();
+    const filePath = path.join(dir, 'ledger.json');
+    t.mock.method(fs, 'fsyncSync', () => { throw errorWithCode('EIO'); });
+
+    assert.throws(() => save(filePath), /simulated EIO/);
+    assert.deepEqual(fs.readdirSync(dir), []);
+  });
+}

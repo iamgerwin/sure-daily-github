@@ -306,7 +306,8 @@ change the work tree after the engine is done.
 relative value is resolved against the project root, not the working directory)
 records each comment, keyed by repository, PR, and comment id. Each entry
 holds its state, the PR head SHA at handling time, the action, the reply id,
-and the commit SHA. Writes are atomic (write, then rename). A corrupt or
+and the commit SHA. Writes are atomic and durable (write, flush to disk, then
+rename), so neither a crash nor a power loss leaves a truncated file. A corrupt or
 unreadable file is copied to `.bak` and the ledger starts fresh; the error
 line says whether that copy was kept or failed (in which case the next save
 replaces the only copy, and already answered comments may be answered again).
