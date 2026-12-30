@@ -181,7 +181,9 @@ and so are Go `*_test.go` files, whose guard counts `Test`, `Benchmark`,
 `Fuzz` and `Example` functions, and so are Python `test_*.py` and `*_test.py`
 files, whose guard counts `def test...(` functions, and so are Deno
 `*_test.ts` (and `.tsx`, `.mts`, `.js`, `.mjs`, `.jsx`) files, whose guard
-counts `Deno.test(...)` calls.
+counts `Deno.test(...)` calls, and so are PHPUnit and Pest `*Test.php`
+files, whose guard (for any `.php` file) counts `test...` methods, `#[Test]`
+attributes, `@test` tags and Pest `test(...)`/`it(...)` calls.
 Nothing runs until a repository is
 allowed in the `conflictFixer:` block (default: empty allowlist). Runs are
 idempotent via the run lock and a per-PR head-SHA ledger. See
