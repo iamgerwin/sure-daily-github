@@ -205,6 +205,25 @@ function hasZigTestStep(dir) {
   return text !== null && ZIG_TEST_STEP.test(text.replace(/\/\/.*$/gm, ''));
 }
 
+// CMake registers tests for ctest only once the top-level CMakeLists.txt calls
+// enable_testing() (directly or through include(CTest)); without it ctest
+// finds nothing. CMake command names are case-insensitive, and `#` comments
+// are ignored so a commented-out call does not count. The build goes to an
+// untracked directory of its own, out of source, so a committed build/ is
+// never touched. --no-tests=error makes a configuration that registers no
+// test fail the gate instead of passing with nothing run (ctest exits 0 then
+// by default); --test-dir needs CMake 3.20 or newer. CMake fetches what the
+// project declares itself (FetchContent), so there is no install step.
+const CTEST_ENABLED = /^[ \t]*(?:enable_testing[ \t]*\(|include[ \t]*\([ \t]*CTest[ \t]*\))/im;
+const CMAKE_BUILD_DIR = '.sdg-cmake-build';
+export const CMAKE_TEST_COMMAND = `cmake -S . -B ${CMAKE_BUILD_DIR} && cmake --build ${CMAKE_BUILD_DIR}`
+  + ` && ctest --test-dir ${CMAKE_BUILD_DIR} --output-on-failure --no-tests=error`;
+
+function hasCTestSuite(dir) {
+  const text = readRegularFile(path.join(dir, 'CMakeLists.txt'));
+  return text !== null && CTEST_ENABLED.test(text.replace(/#.*$/gm, ''));
+}
+
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
@@ -246,6 +265,10 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
 
   if (hasZigTestStep(dir)) {
     return { install: null, test: 'zig build test' };
+  }
+
+  if (hasCTestSuite(dir)) {
+    return { install: null, test: CMAKE_TEST_COMMAND };
   }
 
   return null;

@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { scrubEnv } from '../src/utils/git.js';
-import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure, MAKE_TEST_COMMAND } from '../src/utils/test-detector.js';
+import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure, MAKE_TEST_COMMAND, CMAKE_TEST_COMMAND } from '../src/utils/test-detector.js';
 
 function repoDir(t, files = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-detect-'));
@@ -579,6 +579,75 @@ test('detectTestCommand prefers npm test, make test, Go and dotnet over zig', (t
 
   const dotnet = repoDir(t, { 'build.zig': ZIG_BUILD, 'App.csproj': '' });
   assert.deepEqual(detectTestCommand(dotnet), { install: null, test: 'dotnet test' });
+});
+
+const CMAKE_LISTS = [
+  'cmake_minimum_required(VERSION 3.20)',
+  'project(demo C)',
+  'enable_testing()',
+  'add_executable(unit test/unit.c)',
+  'add_test(NAME unit COMMAND unit)',
+  ''
+].join('\n');
+
+test('detectTestCommand builds and runs ctest for a CMakeLists.txt that enables testing', (t) => {
+  assert.equal(
+    CMAKE_TEST_COMMAND,
+    'cmake -S . -B .sdg-cmake-build && cmake --build .sdg-cmake-build'
+      + ' && ctest --test-dir .sdg-cmake-build --output-on-failure --no-tests=error'
+  );
+  const cmake = repoDir(t, { 'CMakeLists.txt': CMAKE_LISTS });
+  assert.deepEqual(detectTestCommand(cmake), { install: null, test: CMAKE_TEST_COMMAND });
+
+  // include(CTest) calls enable_testing() itself; command names are case-insensitive
+  const ctest = repoDir(t, { 'CMakeLists.txt': 'project(x)\n  include( CTest )\n' });
+  assert.deepEqual(detectTestCommand(ctest), { install: null, test: CMAKE_TEST_COMMAND });
+  const upper = repoDir(t, { 'CMakeLists.txt': 'PROJECT(x)\nENABLE_TESTING ()\n' });
+  assert.deepEqual(detectTestCommand(upper), { install: null, test: CMAKE_TEST_COMMAND });
+
+  // CMake fetches its own dependencies, even with installDeps on
+  const withPkg = repoDir(t, { 'CMakeLists.txt': CMAKE_LISTS, 'package.json': JSON.stringify({ dependencies: { x: '1' } }) });
+  assert.deepEqual(detectTestCommand(withPkg, {}, { installDeps: true }), { install: null, test: CMAKE_TEST_COMMAND });
+
+  // A configured testCommand still wins
+  assert.deepEqual(
+    detectTestCommand(cmake, { testCommand: 'ctest --preset ci' }),
+    { install: null, test: 'ctest --preset ci' }
+  );
+});
+
+test('detectTestCommand skips a CMakeLists.txt that does not enable testing', (t) => {
+  // ctest would find no tests for these
+  assert.equal(detectTestCommand(repoDir(t, { 'CMakeLists.txt': 'project(x)\nadd_executable(x main.c)\n' })), null);
+  assert.equal(detectTestCommand(repoDir(t, { 'CMakeLists.txt': '' })), null);
+
+  // A commented-out call does not count, nor does another module or a longer name
+  assert.equal(detectTestCommand(repoDir(t, { 'CMakeLists.txt': 'project(x)\n# enable_testing()\n' })), null);
+  assert.equal(detectTestCommand(repoDir(t, { 'CMakeLists.txt': 'include(CTestUseLaunchers)\n' })), null);
+  assert.equal(detectTestCommand(repoDir(t, { 'CMakeLists.txt': 'my_enable_testing()\n' })), null);
+
+  // Only a regular file at the root counts: ctest needs testing enabled at the top level
+  const dirNamed = repoDir(t);
+  fs.mkdirSync(path.join(dirNamed, 'CMakeLists.txt'));
+  assert.equal(detectTestCommand(dirNamed), null);
+  const nested = repoDir(t, { 'CMakeLists.txt': 'project(x)\nadd_subdirectory(lib)\n' });
+  fs.mkdirSync(path.join(nested, 'lib'));
+  fs.writeFileSync(path.join(nested, 'lib', 'CMakeLists.txt'), CMAKE_LISTS);
+  assert.equal(detectTestCommand(nested), null);
+});
+
+test('detectTestCommand prefers npm test, make test, Cargo and zig over CMake', (t) => {
+  const npm = repoDir(t, { 'CMakeLists.txt': CMAKE_LISTS, 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = repoDir(t, { 'CMakeLists.txt': CMAKE_LISTS, Makefile: 'test:\n\tctest --test-dir build\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
+
+  const cargo = repoDir(t, { 'CMakeLists.txt': CMAKE_LISTS, 'Cargo.toml': '[package]\nname = "x"\n' });
+  assert.deepEqual(detectTestCommand(cargo), { install: null, test: 'cargo test' });
+
+  const zig = repoDir(t, { 'CMakeLists.txt': CMAKE_LISTS, 'build.zig': ZIG_BUILD });
+  assert.deepEqual(detectTestCommand(zig), { install: null, test: 'zig build test' });
 });
 
 test('detectTestCommand returns null without a runnable suite', (t) => {
