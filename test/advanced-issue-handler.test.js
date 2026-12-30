@@ -561,6 +561,36 @@ test('status does not report a previous day\'s progress as today', async () => {
   assert.equal(status.lastIssueTime, new Date(yesterday).toISOString());
 });
 
+test('status decides the day and the pending wait from the instant it is read at', async () => {
+  const { handler } = createHandler();
+  const beforeMidnight = new Date('2026-10-14T15:59:59Z'); // 23:59:59 in Manila
+  const afterMidnight = new Date('2026-10-14T16:00:01Z'); // 00:00:01 the next day
+  const next = beforeMidnight.getTime() + 30 * 60 * 1000;
+  writeState(handler, {
+    lastDailyReset: '2026-10-14T00:00:00.000Z',
+    repositories: {
+      'me/demo': { issuesCreatedToday: 2, lastIssueTime: beforeMidnight.getTime() - 1000, todayTarget: 3, targetRange: { min: 3, max: 3 }, nextIssueTime: next }
+    }
+  });
+
+  // Both readings come from the given instant, not the host clock: the wait is
+  // still pending and the day's progress still counts
+  const { repositories: [sameDay] } = await handler.getStatus([repo()], 'Asia/Manila', beforeMidnight);
+  assert.equal(sameDay.issuesCreatedToday, 2);
+  assert.equal(sameDay.todayTarget, 3);
+  assert.equal(sameDay.nextIssueTime, new Date(next).toISOString());
+
+  // Past local midnight the next run resets the counts but keeps the wait
+  const { repositories: [nextDay] } = await handler.getStatus([repo()], 'Asia/Manila', afterMidnight);
+  assert.equal(nextDay.issuesCreatedToday, 0);
+  assert.equal(nextDay.todayTarget, 'Not set');
+  assert.equal(nextDay.nextIssueTime, new Date(next).toISOString());
+
+  // Once the wait has elapsed at the given instant it no longer holds the repo back
+  const { repositories: [elapsed] } = await handler.getStatus([repo()], 'Asia/Manila', new Date(next + 1000));
+  assert.equal(elapsed.nextIssueTime, 'Any time');
+});
+
 test('status does not report a target rolled for a dailyTarget range that has since changed', async () => {
   const { handler, created } = createHandler();
   writeState(handler, {
