@@ -12,6 +12,20 @@ export function scheduleTimezone(cfg) {
   return cfg?.schedule?.timezone || cfg?.general?.timezone || 'UTC';
 }
 
+// With babysit.enabled, each tick's babysit scan runs inside the execution
+// guard, so SDG_MAX_EXECUTION_MINUTES measures it too. A scan may handle
+// maxPrsPerRun pull requests, each with two engine calls (triage, implement)
+// and two test gate steps (install, tests) that may each run to their
+// timeout. Returns those timeouts added up, in minutes (git fetch and push
+// come on top), or null when the scheduler runs no babysit scan.
+export function babysitScanTimeoutMinutes(cfg) {
+  const babysit = cfg?.babysit;
+  if (!babysit?.enabled) return null;
+  const { maxPrsPerRun, engineTimeoutMinutes, testTimeoutMinutes } = babysit;
+  if (![maxPrsPerRun, engineTimeoutMinutes, testTimeoutMinutes].every(Number.isFinite)) return null;
+  return maxPrsPerRun * 2 * (engineTimeoutMinutes + testTimeoutMinutes);
+}
+
 class Scheduler {
   constructor() {
     this.task = null;
@@ -127,6 +141,17 @@ class Scheduler {
     const invalidLimit = invalidMaxExecutionMinutes();
     if (invalidLimit !== null) {
       logger.warn('Ignoring SDG_MAX_EXECUTION_MINUTES (expected whole minutes); hung executions will not be detected', { value: invalidLimit });
+    }
+    // A limit sized for commits and issues alone lets a long but healthy
+    // babysit scan look hung, and the health check restarts the service
+    // mid-scan (killing its engine and test runs); say so once
+    const limitMinutes = maxExecutionMs() / 60000;
+    const scanMinutes = babysitScanTimeoutMinutes(config);
+    if (limitMinutes > 0 && scanMinutes !== null && limitMinutes < scanMinutes) {
+      logger.warn('SDG_MAX_EXECUTION_MINUTES is below the babysit scan timeouts; a long scan can be treated as hung and restarted', {
+        maxExecutionMinutes: limitMinutes,
+        babysitScanTimeoutMinutes: scanMinutes
+      });
     }
 
     return true;
