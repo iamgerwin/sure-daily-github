@@ -574,12 +574,15 @@ class AdvancedIssueHandler {
     return results;
   }
 
-  async getStatus(repositories, timezone = 'UTC') {
+  // One clock reading decides the day and the pending wait, as in the run
+  // (processRepositories) and commit-mode status: a status read across
+  // midnight cannot pair one day's counts with the next instant's wait
+  async getStatus(repositories, timezone = 'UTC', at = new Date()) {
     const state = await this.loadState();
     const statuses = [];
     // State from a previous day is only cleared by the next run; report what that run will see
-    const stale = this.shouldResetDaily(state, timezone);
-    const now = Date.now();
+    const stale = this.shouldResetDaily(state, timezone, at);
+    const now = at.getTime();
 
     for (const repo of repositories) {
       const repoState = state.repositories[this.findRepoKey(state, repo)] || {};
