@@ -32,6 +32,11 @@ scan was skipped.
 
 To scan on a schedule, set `babysit.enabled: true`. Each scheduler tick then
 runs a babysit scan after the regular commit/issue execution, on the same cron.
+The scan counts toward `SDG_MAX_EXECUTION_MINUTES` (hung scheduler detection,
+see [SCHEDULER_SETUP.md](SCHEDULER_SETUP.md#hung-scheduler-detection)); the
+scheduler warns on start when that limit is below
+`maxPrsPerRun × 2 × (engineTimeoutMinutes + testTimeoutMinutes)`, the time the
+scan's engine and test gate timeouts add up to.
 
 ## Configuration
 

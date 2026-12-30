@@ -7,7 +7,8 @@ import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { writeHeartbeat, heartbeatFilePath, maxExecutionMs, invalidMaxExecutionMinutes } from '../src/utils/heartbeat.js';
 import logger from '../src/utils/logger.js';
-import scheduler from '../src/core/scheduler.js';
+import scheduler, { babysitScanTimeoutMinutes } from '../src/core/scheduler.js';
+import { BABYSIT_DEFAULTS } from '../src/config/loader.js';
 import executor from '../src/core/executor.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -258,6 +259,55 @@ test('start logs the active execution limit without a warning', (t) => {
 
   assert.equal(scheduler.start({ schedule: { enabled: true, cron: '0 0 1 1 *' }, general: {} }), true);
   assert.equal(calls.find(c => c.message === 'Scheduler started').meta.maxExecutionMinutes, 120);
+  assert.equal(calls.filter(c => c.level === 'warn').length, 0);
+});
+
+const babysitCfg = (babysit) => ({
+  schedule: { enabled: true, cron: '0 0 1 1 *' },
+  general: {},
+  babysit: { ...BABYSIT_DEFAULTS, ...babysit }
+});
+
+test('babysitScanTimeoutMinutes adds up the engine and test timeouts of a scan', () => {
+  // 5 PRs x (triage + implement at 30, install + tests at 15)
+  assert.equal(babysitScanTimeoutMinutes(babysitCfg({ enabled: true })), 450);
+  assert.equal(babysitScanTimeoutMinutes(babysitCfg({ enabled: true, maxPrsPerRun: 1, engineTimeoutMinutes: 10, testTimeoutMinutes: 5 })), 30);
+  assert.equal(babysitScanTimeoutMinutes(babysitCfg({ enabled: false })), null);
+  assert.equal(babysitScanTimeoutMinutes({}), null);
+  assert.equal(babysitScanTimeoutMinutes(undefined), null);
+  assert.equal(babysitScanTimeoutMinutes({ babysit: { enabled: true } }), null);
+});
+
+test('start warns when SDG_MAX_EXECUTION_MINUTES is below the babysit scan timeouts', (t) => {
+  useHeartbeatFile(t, path.join(tmpDir(t), 'heartbeat.json'));
+  useMaxExecutionMinutes(t, '120');
+  const calls = captureLogs(t);
+  t.after(() => scheduler.stop());
+
+  assert.equal(scheduler.start(babysitCfg({ enabled: true })), true);
+  const warnings = calls.filter(c => c.level === 'warn');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].message, /below the babysit scan timeouts/);
+  assert.deepEqual(warnings[0].meta, { maxExecutionMinutes: 120, babysitScanTimeoutMinutes: 450 });
+});
+
+test('start does not warn about the babysit scan when the limit covers it, is off, or babysit is disabled', (t) => {
+  useHeartbeatFile(t, path.join(tmpDir(t), 'heartbeat.json'));
+  useMaxExecutionMinutes(t, '');
+  const calls = captureLogs(t);
+  t.after(() => scheduler.stop());
+
+  for (const [limit, babysit] of [
+    ['450', { enabled: true }],
+    ['600', { enabled: true }],
+    ['0', { enabled: true }],
+    ['', { enabled: true }],
+    ['120', { enabled: false }]
+  ]) {
+    process.env.SDG_MAX_EXECUTION_MINUTES = limit;
+    assert.equal(scheduler.start(babysitCfg(babysit)), true);
+    scheduler.stop();
+  }
   assert.equal(calls.filter(c => c.level === 'warn').length, 0);
 });
 
