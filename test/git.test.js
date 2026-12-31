@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
-import { runGit, gitAuthEnv, scrubEnv, formatDuration } from '../src/utils/git.js';
+import { runGit, gitAuthEnv, scrubEnv, formatDuration, GIT_MAX_BUFFER_BYTES } from '../src/utils/git.js';
 
 test('gitAuthEnv passes the token as a GitHub-scoped header, not in plain text', () => {
   const env = gitAuthEnv('ghp_secret');
@@ -217,4 +217,62 @@ test('runGit keeps the original error for a git that cannot be started', async (
       return true;
     }
   );
+});
+
+test('runGit names the subcommand when its output exceeds maxBuffer', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-git-maxbuffer-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'git'), '#!/bin/sh\nhead -c 4096 /dev/zero | tr "\\\\0" x\n', { mode: 0o755 });
+    await assert.rejects(
+      runGit(['-c', 'core.pager=cat', 'log', '--format=%B'], {
+        cwd: dir,
+        maxBuffer: 1024,
+        baseEnv: { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}` }
+      }),
+      (error) => {
+        assert.equal(error.message, 'git log output exceeded the 1 KiB limit and git was stopped');
+        assert.equal(error.timedOut, false);
+        assert.equal(error.cause.code, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
+        return true;
+      }
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runGit says when stderr is what exceeded maxBuffer', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-git-maxbuffer-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'git'), '#!/bin/sh\nhead -c 4096 /dev/zero | tr "\\\\0" x >&2\n', { mode: 0o755 });
+    await assert.rejects(
+      runGit(['fetch', 'origin'], {
+        cwd: dir,
+        maxBuffer: 1000,
+        baseEnv: { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}` }
+      }),
+      { message: 'git fetch stderr exceeded the 1000 bytes limit and git was stopped', timedOut: false }
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runGit still resolves output within maxBuffer', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-git-maxbuffer-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'git'), '#!/bin/sh\nprintf "ok"\n', { mode: 0o755 });
+    const result = await runGit(['status'], {
+      cwd: dir,
+      maxBuffer: 1024,
+      baseEnv: { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}` }
+    });
+    assert.deepEqual(result, { code: 0, stdout: 'ok', stderr: '' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('GIT_MAX_BUFFER_BYTES keeps the 64 MiB default', () => {
+  assert.equal(GIT_MAX_BUFFER_BYTES, 64 * 1024 * 1024);
 });
