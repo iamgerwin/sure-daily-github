@@ -1500,6 +1500,33 @@ test('an interrupt kills the engine group and its grandchild, cleans the workspa
   assert.equal(ledger.prs['me/demo#7'].interrupted.signal, 'SIGTERM');
 });
 
+test('an interrupt still releases the lock and exits when a workspace cannot be removed', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-babysit-rm-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const stuck = fs.mkdtempSync(path.join(root, 'sdg-babysit-'));
+  const other = fs.mkdtempSync(path.join(root, 'sdg-babysit-'));
+  const exits = [];
+  const released = [];
+  const sitter = new Babysitter({
+    killTests: () => {}, killEngines: async () => {}, exit: (code) => exits.push(code)
+  });
+  sitter.lock = { release: () => released.push(true) };
+  sitter.activeDirs.add(stuck);
+  sitter.activeDirs.add(other);
+  const realRm = fs.rmSync;
+  t.mock.method(fs, 'rmSync', (dir, options) => {
+    if (dir === stuck) throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+    return realRm(dir, options);
+  });
+
+  await sitter.interrupt('SIGINT');
+
+  assert.deepEqual(exits, [130]);
+  assert.deepEqual(released, [true]);
+  assert.equal(fs.existsSync(other), false, 'the other workspace is still removed');
+  assert.equal(sitter.activeDirs.size, 0);
+});
+
 test('a held run lock skips the scan without touching GitHub', async (t) => {
   const state = useTmpState(t);
   const remote = setupRemote();

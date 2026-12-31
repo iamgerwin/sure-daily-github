@@ -218,8 +218,16 @@ class ConflictFixer {
     } catch (error) {
       logger.error('Failed to mark interrupted attempts', { error: error.message });
     }
+    // A directory that cannot be removed (EACCES, EBUSY) must not skip the
+    // lock release and the exit: the signal handler would throw instead,
+    // leaving the lock behind and the process exiting with a crash code
     for (const dir of [this.activeDir, this.activePushDir]) {
-      if (dir) fs.rmSync(dir, { recursive: true, force: true });
+      if (!dir) continue;
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch (error) {
+        logger.error('Failed to remove work directory', { dir, error: error.message });
+      }
     }
     this.lock?.release();
     this.exit(signal === 'SIGINT' ? 130 : 143);

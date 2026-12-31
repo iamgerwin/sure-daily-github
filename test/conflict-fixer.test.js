@@ -794,6 +794,33 @@ test('interrupt marks in-progress attempts as interrupted and exits non-zero', a
   assert.deepEqual(exits, [143, 130]);
 });
 
+test('interrupt still releases the lock and exits when a work directory cannot be removed', async (t) => {
+  const fx = await fixture(t);
+  const exits = [];
+  const released = [];
+  const { fixer } = makeFixer(fx, [], { now: () => 2000, exit: (code) => exits.push(code) });
+  fixer.ledger.start(KEY, fx.pr.headRefOid, 1000);
+  fixer.activeKeys.add(KEY);
+  fixer.activeDir = fs.mkdtempSync(path.join(fx.workRoot, 'sdg-fix-'));
+  fixer.activePushDir = fs.mkdtempSync(path.join(fx.workRoot, 'sdg-push-'));
+  fixer.lock = { release: () => released.push(true) };
+  const realRm = fs.rmSync;
+  const attempted = [];
+  t.mock.method(fs, 'rmSync', (dir, options) => {
+    attempted.push(dir);
+    if (dir === fixer.activeDir) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    return realRm(dir, options);
+  });
+
+  assert.doesNotThrow(() => fixer.interrupt('SIGTERM'));
+
+  assert.deepEqual(exits, [143]);
+  assert.deepEqual(released, [true]);
+  assert.equal(attempted.length, 2, 'the push directory is still removed');
+  assert.equal(fs.existsSync(fixer.activePushDir), false);
+  assert.equal(fixer.ledger.load()[KEY].status, 'interrupted');
+});
+
 test('interrupt kills a running test command before exiting', async (t) => {
   const fx = await fixture(t);
   const marker = path.join(fx.root, 'test-survived');
