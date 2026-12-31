@@ -112,6 +112,44 @@ export function unmatchedGateEntries(repositories = [], conflictFixer = {}) {
   return unmatched;
 }
 
+// Gate settings that match a configured repository but can never decide its
+// gate (see gateReason for the order). Each validates fine, so without a
+// warning a denylisted repository with `conflictFixer: true` would still get
+// pushes, and an allowlist under mode "all" would read as a restriction while
+// every repository not in the denylist is fixed. Entries that match no
+// repository are left to unmatchedGateEntries. Returns one message per
+// ineffective setting, for `validate` to print.
+export function ineffectiveGateEntries(repositories = [], conflictFixer = {}) {
+  const byName = new Map((repositories || []).map(r => [`${r.owner}/${r.repo}`.toLowerCase(), r]));
+  const listed = (field) => (conflictFixer?.[field] || []).map(entry => ({ entry, repo: byName.get(String(entry).toLowerCase()) }));
+  const denied = new Set(listed('denylist').filter(({ repo }) => repo).map(({ repo }) => repo));
+  const messages = [];
+
+  for (const { entry, repo } of listed('denylist')) {
+    if (repo?.conflictFixer === true) {
+      messages.push(`conflictFixer.denylist entry "${entry}" has no effect: conflictFixer: true on ${repo.owner}/${repo.repo} overrides it, so its pull requests are still fixed`);
+    }
+  }
+
+  const mode = conflictFixer?.mode ?? 'allowlist';
+  if (mode !== 'allowlist') {
+    if ((conflictFixer?.allowlist || []).length > 0) {
+      messages.push(`conflictFixer.allowlist is not used in "${mode}" mode: every configured repository not in the denylist is fixed`);
+    }
+    return messages;
+  }
+
+  for (const { entry, repo } of listed('allowlist')) {
+    if (!repo) continue;
+    if (repo.conflictFixer === false) {
+      messages.push(`conflictFixer.allowlist entry "${entry}" has no effect: conflictFixer: false on ${repo.owner}/${repo.repo} overrides it`);
+    } else if (repo.conflictFixer !== true && denied.has(repo)) {
+      messages.push(`conflictFixer.allowlist entry "${entry}" has no effect: ${repo.owner}/${repo.repo} is also in conflictFixer.denylist, which wins`);
+    }
+  }
+  return messages;
+}
+
 // The lines `fix-conflicts` prints for one result: the target, status and
 // reason on one line, then the test output (if any) indented beneath it. A
 // rejected push or a failing git command carries git's multi-line stderr in

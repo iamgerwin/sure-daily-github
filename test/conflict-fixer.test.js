@@ -9,7 +9,7 @@ process.env.SDG_RUN_LOCK_FILE = path.join(lockDir, 'run.lock');
 process.env.SDG_CONFLICT_FIXER_STATE_FILE = path.join(lockDir, 'conflict-fixer-state.json');
 
 const {
-  default: ConflictFixer, isConflicted, selectRepositories, summarize, parseScanTimeout, gateReason, unmatchedGateEntries,
+  default: ConflictFixer, isConflicted, selectRepositories, summarize, parseScanTimeout, gateReason, unmatchedGateEntries, ineffectiveGateEntries,
   UNKNOWN_RETRIES
 } = await import('../src/core/conflict-fixer.js');
 const { FixerLedger, ledgerKey } = await import('../src/utils/fixer-ledger.js');
@@ -1029,6 +1029,52 @@ test('unmatchedGateEntries reports list entries that name no configured reposito
   assert.deepEqual(unmatchedGateEntries(repos, { allowlist: ['Me/API'], denylist: [] }), []);
   assert.deepEqual(unmatchedGateEntries(repos), []);
   assert.deepEqual(unmatchedGateEntries(repos, undefined), []);
+});
+
+test('ineffectiveGateEntries flags a denylist entry that conflictFixer: true overrides', () => {
+  const repos = [{ owner: 'me', repo: 'api', conflictFixer: true }, { owner: 'me', repo: 'web', conflictFixer: null }];
+  const cfg = { mode: 'all', denylist: ['ME/Api', 'me/web'] };
+  assert.equal(gateReason(repos[0], cfg), null);
+  assert.deepEqual(ineffectiveGateEntries(repos, cfg), [
+    'conflictFixer.denylist entry "ME/Api" has no effect: conflictFixer: true on me/api overrides it, so its pull requests are still fixed'
+  ]);
+});
+
+test('ineffectiveGateEntries flags allowlist entries a per-repo false or the denylist outranks', () => {
+  const repos = [
+    { owner: 'me', repo: 'api', conflictFixer: false },
+    { owner: 'me', repo: 'web', conflictFixer: null },
+    { owner: 'me', repo: 'cli', conflictFixer: true },
+    { owner: 'me', repo: 'ok', conflictFixer: null }
+  ];
+  const cfg = { allowlist: ['me/api', 'me/web', 'me/cli', 'me/ok', 'me/missing'], denylist: ['me/web', 'me/cli'] };
+  assert.equal(gateReason(repos[0], cfg), 'disabled-per-repo');
+  assert.equal(gateReason(repos[1], cfg), 'denylisted');
+  assert.deepEqual(ineffectiveGateEntries(repos, cfg), [
+    'conflictFixer.denylist entry "me/cli" has no effect: conflictFixer: true on me/cli overrides it, so its pull requests are still fixed',
+    'conflictFixer.allowlist entry "me/api" has no effect: conflictFixer: false on me/api overrides it',
+    'conflictFixer.allowlist entry "me/web" has no effect: me/web is also in conflictFixer.denylist, which wins'
+  ]);
+});
+
+test('ineffectiveGateEntries flags an allowlist the mode never reads, once', () => {
+  const repos = [{ owner: 'me', repo: 'api', conflictFixer: false }, { owner: 'me', repo: 'web', conflictFixer: null }];
+  for (const mode of ['all', 'denylist']) {
+    assert.deepEqual(ineffectiveGateEntries(repos, { mode, allowlist: ['me/api', 'me/web'], denylist: ['me/web'] }), [
+      `conflictFixer.allowlist is not used in "${mode}" mode: every configured repository not in the denylist is fixed`
+    ]);
+    assert.deepEqual(ineffectiveGateEntries(repos, { mode, allowlist: [] }), []);
+  }
+});
+
+test('ineffectiveGateEntries stays quiet for a consistent or absent gate', () => {
+  const repos = [{ owner: 'me', repo: 'api', conflictFixer: null }, { owner: 'me', repo: 'web', conflictFixer: false }];
+  assert.deepEqual(ineffectiveGateEntries(repos, { allowlist: ['me/api'], denylist: ['me/web'] }), []);
+  assert.deepEqual(ineffectiveGateEntries(repos, { mode: 'all', denylist: ['me/api'] }), []);
+  assert.deepEqual(ineffectiveGateEntries(repos, { allowlist: ['me/nope'], denylist: ['me/nope'] }), []);
+  assert.deepEqual(ineffectiveGateEntries(repos), []);
+  assert.deepEqual(ineffectiveGateEntries(repos, undefined), []);
+  assert.deepEqual(ineffectiveGateEntries(undefined, { denylist: ['me/api'] }), []);
 });
 
 test('gateReason matches list entries case-insensitively', () => {
