@@ -2,6 +2,8 @@ import { execFile } from 'child_process';
 import os from 'os';
 
 export const DEFAULT_GIT_TIMEOUT_MS = 10 * 60 * 1000;
+// Output git may print before execFile stops it
+export const GIT_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 
 // The only variables code from the repository being tested may see; anything
 // else (tokens, cloud credentials, injected git config) is dropped
@@ -21,10 +23,18 @@ export function formatDuration(ms) {
   return `${ms} ms`;
 }
 
+function formatBytes(bytes) {
+  if (bytes % (1024 * 1024) === 0) return `${bytes / (1024 * 1024)} MiB`;
+  if (bytes % 1024 === 0) return `${bytes / 1024} KiB`;
+  return `${bytes} bytes`;
+}
+
 // execFile reports a timeout and an outside kill (the OOM killer, a manual
 // kill) only as "Command failed: git <args>", which reads like an ordinary git
-// error. Name what stopped it, so a stalled fetch or push is recognizable in
-// the fix-conflicts and babysit results. The original error is the cause.
+// error, and output past maxBuffer only as "stdout maxBuffer length exceeded",
+// which names no command at all. Name what stopped it, so a stalled fetch or
+// push, or a log or diff too large to read, is recognizable in the
+// fix-conflicts and babysit results. The original error is the cause.
 // The subcommand after git's own options (`-c key=value`, `-C dir`, `--no-pager`)
 function subcommand(args) {
   for (let i = 0; i < args.length; i++) {
@@ -34,11 +44,15 @@ function subcommand(args) {
   return null;
 }
 
-function describeFailure(error, args, timeoutMs, stderr) {
+function describeFailure(error, args, timeoutMs, stderr, maxBuffer) {
   const name = subcommand(args);
   const command = name ? `git ${name}` : 'git';
   let message = null;
-  if (error.killed && timeoutMs > 0) {
+  if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    // execFile stops git here, so its output is cut short and unusable
+    const stream = /^stderr/.test(error.message) ? 'stderr' : 'output';
+    message = `${command} ${stream} exceeded the ${formatBytes(maxBuffer)} limit and git was stopped`;
+  } else if (error.killed && timeoutMs > 0) {
     message = `${command} timed out after ${formatDuration(timeoutMs)}`;
   } else if (error.signal) {
     message = `${command} was killed by ${error.signal}`;
@@ -52,18 +66,21 @@ function describeFailure(error, args, timeoutMs, stderr) {
 }
 
 // Runs git without a shell. Non-zero exits resolve ({ code, stdout, stderr }) so
-// callers can branch on merge/push outcomes; spawn failures, timeouts and
-// signal kills reject (the last two with a message naming the cause).
+// callers can branch on merge/push outcomes; spawn failures, timeouts, signal
+// kills and output past `maxBuffer` reject (all but the first with a message
+// naming the git subcommand and the cause).
 // The user's global and system git config, and any ambient GIT_* variables, are
 // ignored so hooks, rerere, signing, a custom merge driver or an inherited
 // GIT_DIR cannot change what the fixer does. Only `env` may set GIT_* variables.
-export function runGit(args, { cwd, env = {}, baseEnv = process.env, timeoutMs = DEFAULT_GIT_TIMEOUT_MS, encoding = 'utf8' } = {}) {
+export function runGit(args, {
+  cwd, env = {}, baseEnv = process.env, timeoutMs = DEFAULT_GIT_TIMEOUT_MS, encoding = 'utf8', maxBuffer = GIT_MAX_BUFFER_BYTES
+} = {}) {
   return new Promise((resolve, reject) => {
     execFile('git', args, {
       cwd,
       encoding,
       timeout: timeoutMs,
-      maxBuffer: 64 * 1024 * 1024,
+      maxBuffer,
       env: {
         ...withoutGitVars(baseEnv),
         GIT_CONFIG_GLOBAL: os.devNull,
@@ -73,7 +90,7 @@ export function runGit(args, { cwd, env = {}, baseEnv = process.env, timeoutMs =
       }
     }, (error, stdout, stderr) => {
       if (error && typeof error.code !== 'number') {
-        reject(describeFailure(error, args, timeoutMs, stderr));
+        reject(describeFailure(error, args, timeoutMs, stderr, maxBuffer));
         return;
       }
       resolve({ code: error ? error.code : 0, stdout, stderr });
