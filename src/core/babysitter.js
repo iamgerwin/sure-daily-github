@@ -373,7 +373,15 @@ export class Babysitter {
     } catch (error) {
       logger.error('Failed to record the interruption', { error: error.message });
     }
-    for (const dir of this.activeDirs) fs.rmSync(dir, { recursive: true, force: true });
+    // A directory that cannot be removed (EACCES, EBUSY) must not skip the
+    // lock release and the exit, or the interrupted scan never exits
+    for (const dir of this.activeDirs) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch (error) {
+        logger.error('Failed to remove work directory', { dir, error: error.message });
+      }
+    }
     this.activeDirs.clear();
     this.lock?.release();
     (this.options.exit || ((code) => process.exit(code)))(signal === 'SIGINT' ? 130 : 143);
