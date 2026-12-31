@@ -83,6 +83,29 @@ test('validate does not warn when conflictFixer list entries match configured re
   assert.doesNotMatch(validate('1'), UNMATCHED);
 });
 
+const INEFFECTIVE = /^ {3}⚠️ {2}conflictFixer\.(allowlist|denylist)[^\n]*(has no effect|is not used)/m;
+
+test('validate warns about a denylist entry that the repository conflictFixer: true overrides', () => {
+  const output = validate('1', ['    conflictFixer: true', 'conflictFixer:', '  mode: "all"', '  denylist: ["me/demo"]']);
+  assert.match(output, /^ {3}⚠️ {2}conflictFixer\.denylist entry "me\/demo" has no effect: conflictFixer: true on me\/demo overrides it, so its pull requests are still fixed$/m);
+});
+
+test('validate warns about an allowlist entry the denylist outranks', () => {
+  const output = validate('1', ['conflictFixer:', '  allowlist: ["me/demo"]', '  denylist: ["Me/Demo"]']);
+  assert.match(output, /^ {3}⚠️ {2}conflictFixer\.allowlist entry "me\/demo" has no effect: me\/demo is also in conflictFixer\.denylist, which wins$/m);
+});
+
+test('validate warns that mode all does not read the allowlist', () => {
+  const output = validate('1', ['conflictFixer:', '  mode: "all"', '  allowlist: ["me/demo"]']);
+  assert.match(output, /^ {3}⚠️ {2}conflictFixer\.allowlist is not used in "all" mode: every configured repository not in the denylist is fixed$/m);
+});
+
+test('validate does not warn about a consistent conflictFixer gate', () => {
+  assert.doesNotMatch(validate('1', ['conflictFixer:', '  allowlist: ["me/demo"]']), INEFFECTIVE);
+  assert.doesNotMatch(validate('1', ['    conflictFixer: false', 'conflictFixer:', '  mode: "all"', '  denylist: ["me/demo"]']), INEFFECTIVE);
+  assert.doesNotMatch(validate('1'), INEFFECTIVE);
+});
+
 const TEMPLATE_LABELS = /^ {3}⚠️ {2}contentTemplate\.labels is not used: /m;
 
 test('validate warns that contentTemplate.labels is not used in commit or issue mode', () => {

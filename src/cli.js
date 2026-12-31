@@ -5,7 +5,7 @@ import { dirname, join } from 'path';
 import { readFileSync } from 'fs';
 import executor, { describeFailures, describeRunMode, getRunExitCode, randomizationCountsIgnoredReason, contentTemplateLabelsIgnored } from './core/executor.js';
 import scheduler, { scheduleTimezone } from './core/scheduler.js';
-import ConflictFixer, { describeFixerResult, distinctRepoCount, parseScanTimeout, unmatchedGateEntries } from './core/conflict-fixer.js';
+import ConflictFixer, { describeFixerResult, distinctRepoCount, parseScanTimeout, unmatchedGateEntries, ineffectiveGateEntries } from './core/conflict-fixer.js';
 import babysitter, { describeBabysitResult, getBabysitExitCode } from './core/babysitter.js';
 import prMaint, { describePrMaintResult, getPrMaintExitCode } from './core/pr-maint.js';
 import config, { PR_MAINT_MODES, defaultConfigPath, readGitHubToken } from './config/loader.js';
@@ -442,6 +442,11 @@ program
       // silently skip the intended repository (or fix a denylisted one)
       for (const { field, entry } of unmatchedGateEntries(cfg.repositories, cfg.conflictFixer)) {
         console.log(`   ⚠️  conflictFixer.${field} entry "${entry}" matches no configured repository`);
+      }
+      // An entry a per-repo override or the mode outranks also validates, and
+      // fix-conflicts then fixes (or skips) the repository against its intent
+      for (const message of ineffectiveGateEntries(cfg.repositories, cfg.conflictFixer)) {
+        console.log(`   ⚠️  ${message}`);
       }
     } catch (error) {
       console.error(`❌ ${validationFailureMessage(error)}`);

@@ -89,7 +89,7 @@ repositories:
 
 With no `conflictFixer` block at all, the mode is `allowlist` and the allowlist is empty, so **nothing is fixed**.
 
-List entries must name a configured repository (`owner/repo`, case-insensitive). `node src/cli.js validate` warns about any `allowlist` or `denylist` entry that matches none, since a mistyped entry would otherwise skip the intended repository or fail to block it.
+List entries must name a configured repository (`owner/repo`, case-insensitive). `node src/cli.js validate` warns about any `allowlist` or `denylist` entry that matches none, since a mistyped entry would otherwise skip the intended repository or fail to block it. It also warns about settings that match a repository but can never decide its gate: a `denylist` entry for a repository with `conflictFixer: true` (the repository is still fixed), an `allowlist` entry for a repository with `conflictFixer: false` or one that is also in the `denylist` (it is still skipped), and a non-empty `allowlist` under `mode: denylist` or `mode: all`, which never read it.
 
 ## How a PR is fixed
 
