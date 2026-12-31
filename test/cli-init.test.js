@@ -52,6 +52,24 @@ test('init --config writes there and refuses to overwrite an existing file', () 
   assert.equal(fs.readFileSync(configFile, 'utf8'), 'keep: me\n');
 });
 
+test('init quotes a --config path with spaces in the commands it prints', { skip: process.platform === 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-cli-init-'));
+  const configFile = path.join(dir, "my configs", "it's.yaml");
+
+  const result = runCli(['init', '--config', configFile], { cwd: dir });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(fs.existsSync(configFile));
+
+  // Each printed command, pasted into a shell, must pass the file as one argument
+  for (const prefix of ['3. Try it: node src/cli.js run --dry-run --config ', '4. To run on a schedule, set schedule.enabled: true, then: node src/cli.js start --config ']) {
+    const line = result.stdout.split('\n').find(l => l.startsWith(prefix));
+    assert.ok(line, `missing line starting with ${prefix}`);
+    const echoed = spawnSync('sh', ['-c', `set -- ${line.slice(prefix.length)}; printf '%s\\n' "$#" "$1"`], { encoding: 'utf8' });
+    assert.equal(echoed.status, 0, echoed.stderr);
+    assert.equal(echoed.stdout, `1\n${configFile}\n`);
+  }
+});
+
 test('init template uses the contentTemplate keys the handlers read', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-cli-init-'));
   const configFile = path.join(dir, 'config.yaml');
