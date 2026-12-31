@@ -6,6 +6,7 @@ import stateManager, { stripBom } from '../utils/state.js';
 import { getTemplateDateParts } from '../utils/template-date.js';
 import { DEFAULT_CONTENT_TEMPLATE } from '../config/loader.js';
 import { syncFile, syncParentDir } from '../utils/durable-file.js';
+import { RUN_LOCK_LOST_ERROR } from '../utils/run-lock.js';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -60,6 +61,8 @@ class AdvancedIssueHandler {
     this.stateFile = issueStateFilePath();
     // Persists the round-robin cursor shared with the simple issue handler
     this.cursorStore = stateManager;
+    // Set by the executor: true once the run lock was lost to another process
+    this.lockLost = null;
   }
 
   delay(ms) {
@@ -456,6 +459,14 @@ class AdvancedIssueHandler {
     }
 
     for (const [index, repo] of selected.entries()) {
+      // A run whose lock was taken over shares the issue state file with the
+      // new holder, so an issue created now could repeat one that run creates
+      if (!dryRun && this.lockLost?.()) {
+        logger.error('Run lock lost, not creating issue', { repo: `${repo.owner}/${repo.repo}` });
+        results.push({ success: false, lockLost: true, owner: repo.owner, repo: repo.repo, error: RUN_LOCK_LOST_ERROR });
+        continue;
+      }
+
       const repoState = this.getRepoState(state, repo);
       let issueCreated = false;
 
@@ -566,8 +577,10 @@ class AdvancedIssueHandler {
       }
     }
 
-    // Dry runs must not consume the real daily quota
-    if (!dryRun) {
+    // Dry runs must not consume the real daily quota. A run that lost its lock
+    // already saved each issue it created; saving again would overwrite the
+    // counts the new holder recorded since
+    if (!dryRun && !this.lockLost?.()) {
       await this.saveState(state);
     }
 

@@ -3,11 +3,14 @@ import state from '../utils/state.js';
 import logger from '../utils/logger.js';
 import randomizer from '../utils/randomizer.js';
 import { getTemplateDateParts } from '../utils/template-date.js';
+import { RUN_LOCK_LOST_ERROR } from '../utils/run-lock.js';
 
 class CommitHandler {
   // Without a token only the local-state methods (getStatus) are usable
   constructor(token) {
     this.client = token ? new GitHubClient(token) : null;
+    // Set by the executor: true once the run lock was lost to another process
+    this.lockLost = null;
   }
 
   delay(ms) {
@@ -95,6 +98,13 @@ class CommitHandler {
         const preview = { path: normalizeRepoPath(filePath), message };
         logger.info('[DRY RUN] Would create commit', { owner, repo, branch, ...preview });
         return { success: true, dryRun: true, preview };
+      }
+
+      // A run whose lock was taken over shares the state file with the new
+      // holder, so a commit made now could repeat one that run makes
+      if (this.lockLost?.()) {
+        logger.error('Run lock lost, not creating commit', { owner, repo });
+        return { success: false, lockLost: true, error: RUN_LOCK_LOST_ERROR };
       }
 
       // Fail before the API call: an uncounted commit would be repeated every run

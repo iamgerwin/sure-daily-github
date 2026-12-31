@@ -308,6 +308,11 @@ export function acquireRunLock({ now = Date.now(), filePath = lockFilePath(), re
   }
 }
 
+// The result error for a commit or issue a run declined to create because its
+// lock was lost: another process may be working on the same state file, and
+// both creating it would repeat the action
+export const RUN_LOCK_LOST_ERROR = 'run lock was lost to another process; stopped before writing to GitHub';
+
 function releaseRunLock(filePath, contents) {
   if (heldLocks.get(filePath) === contents) heldLocks.delete(filePath);
   // Only remove the lock if it is still this acquisition's (it may have been
