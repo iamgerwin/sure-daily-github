@@ -12,6 +12,7 @@ import config, { PR_MAINT_MODES, defaultConfigPath, readGitHubToken } from './co
 import { getTemplateDateParts, formatNextIssueTime } from './utils/template-date.js';
 import logger from './utils/logger.js';
 import { ignoredSelectionSettings } from './utils/randomizer.js';
+import { shellQuote } from './utils/shell-quote.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -497,7 +498,8 @@ contentTemplate:
         console.log('⚠️  Configuration file already exists:', configPath);
         process.exit(1);
       }
-      const configFlag = options.config ? ` --config ${options.config}` : '';
+      // Quoted so the printed commands still name this file when pasted into a shell
+      const configFlag = options.config ? ` --config ${shellQuote(options.config)}` : '';
       console.log('✅ Configuration file created:', configPath);
       console.log('\nNext steps:');
       console.log(`1. Edit ${configPath} with your settings`);
