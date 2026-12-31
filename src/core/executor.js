@@ -121,13 +121,17 @@ class Executor {
     }
 
     try {
-      return await this.run(configOverride);
+      // Once a refresh finds the lock removed or taken over, another run may be
+      // creating the same commits and issues; the handlers stop writing then
+      return await this.run(configOverride, { lockLost: () => lock.lost });
     } finally {
       lock.release();
     }
   }
 
-  async run(configOverride = null) {
+  // `lockLost` reports whether the run lock was lost; each handler checks it
+  // right before every commit or issue it would create
+  async run(configOverride = null, { lockLost = null } = {}) {
     const cfg = configOverride || config.get();
 
     logger.info('Starting execution', {
@@ -153,6 +157,7 @@ class Executor {
       } else {
         handler = new CommitHandler(token);
       }
+      handler.lockLost = lockLost;
 
       // Validate authentication
       const authResult = await handler.init();

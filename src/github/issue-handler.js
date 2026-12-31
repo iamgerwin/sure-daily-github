@@ -5,11 +5,14 @@ import logger from '../utils/logger.js';
 import randomizer from '../utils/randomizer.js';
 import { getTemplateDateParts } from '../utils/template-date.js';
 import { uniqueLabels } from './advanced-issue-handler.js';
+import { RUN_LOCK_LOST_ERROR } from '../utils/run-lock.js';
 
 class IssueHandler {
   // Without a token only the local-state methods (getStatus) are usable
   constructor(token) {
     this.client = token ? new GitHubClient(token) : null;
+    // Set by the executor: true once the run lock was lost to another process
+    this.lockLost = null;
   }
 
   delay(ms) {
@@ -148,6 +151,13 @@ class IssueHandler {
         const preview = { title, labels };
         logger.info('[DRY RUN] Would create issue', { owner, repo, ...preview });
         return { success: true, dryRun: true, preview };
+      }
+
+      // A run whose lock was taken over shares the state file with the new
+      // holder, so an issue created now could repeat one that run creates
+      if (this.lockLost?.()) {
+        logger.error('Run lock lost, not creating issue', { owner, repo });
+        return { success: false, lockLost: true, error: RUN_LOCK_LOST_ERROR };
       }
 
       // Fail before the API call: an uncounted issue would be repeated every run
