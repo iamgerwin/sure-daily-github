@@ -184,6 +184,36 @@ test('does not push when tests fail', async (t) => {
   assert.deepEqual(fs.readdirSync(fx.workRoot), []);
 });
 
+test('a test gate timeout names the testTimeoutMinutes limit', async (t) => {
+  const fx = await fixture(t);
+  const timeouts = [];
+  const { fixer } = makeFixer(fx, [fx.pr], {
+    runCommand: async (command, { timeoutMs }) => {
+      timeouts.push(timeoutMs);
+      return { code: null, signal: null, timedOut: true, output: 'still running\n' };
+    }
+  });
+  const cfg = config({ testCommand: 'npm test' });
+
+  const result = await fixer.run(cfg);
+
+  assert.equal(result.results[0].status, 'needs-manual-review');
+  assert.equal(result.results[0].reason, 'tests timed out after 1 minute (npm test)');
+  assert.equal(result.results[0].output, 'still running');
+  assert.deepEqual(timeouts, [60000]);
+  assert.equal(await fx.remoteHead(), fx.pr.headRefOid);
+
+  const fx2 = await fixture(t);
+  const { fixer: second } = makeFixer(fx2, [fx2.pr], {
+    runCommand: async () => ({ code: null, signal: null, timedOut: true, output: '' })
+  });
+  const longer = await second.run({
+    ...cfg,
+    conflictFixer: { ...cfg.conflictFixer, testTimeoutMinutes: 20 }
+  });
+  assert.equal(longer.results[0].reason, 'tests timed out after 20 minutes (npm test)');
+});
+
 test('does not push a source conflict when sourceHunks is escalate', async (t) => {
   const fx = await fixture(t);
   const { fixer } = makeFixer(fx, [fx.pr]);

@@ -4,7 +4,7 @@ import path from 'path';
 import GitHubClient, { authFailureMessage } from '../github/client.js';
 import logger from '../utils/logger.js';
 import { acquireRunLock } from '../utils/run-lock.js';
-import { runGit, gitAuthEnv, scrubEnv } from '../utils/git.js';
+import { runGit, gitAuthEnv, scrubEnv, formatDuration } from '../utils/git.js';
 import { detectTestCommand, runTestCommand, killActiveTests, tailLines, describeStepFailure } from '../utils/test-detector.js';
 import { FixerLedger, ledgerKey } from '../utils/fixer-ledger.js';
 import { resolveConflicts } from './conflict-resolver.js';
@@ -565,8 +565,10 @@ class ConflictFixer {
 
     for (const { command, label } of steps) {
       const result = await this.runCommand(command, { cwd: dir, env, timeoutMs });
+      // Name the limit, as a git step timeout and the babysit gate do, so a
+      // suite that needs more time points at conflictFixer.testTimeoutMinutes
       if (result.timedOut) {
-        return { passed: false, reason: `${label} timed out (${command})`, output: tailLines(result.output) };
+        return { passed: false, reason: `${label} timed out after ${formatDuration(timeoutMs)} (${command})`, output: tailLines(result.output) };
       }
       if (result.code !== 0) {
         return { passed: false, reason: describeStepFailure(label, command, result), output: tailLines(result.output) };
