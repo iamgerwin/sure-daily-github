@@ -205,6 +205,37 @@ function hasZigTestStep(dir) {
   return text !== null && ZIG_TEST_STEP.test(text.replace(/\/\/.*$/gm, ''));
 }
 
+// Erlang rebar3 projects: a root rebar.config. rebar3 fetches the deps it
+// lists itself, so there is no install step. `rebar3 eunit` compiles the
+// project and runs its EUnit tests (passing with none), but Common Test suites
+// only run under `rebar3 ct`, so a project with a `*_SUITE.erl` in its root
+// test/ directory, or in apps/<app>/test/ of an umbrella project, runs both.
+const REBAR_EUNIT = 'rebar3 eunit';
+const REBAR_EUNIT_CT = 'rebar3 do eunit, ct';
+const CT_SUITE = /_SUITE\.erl$/;
+
+function hasCtSuite(testDir) {
+  try {
+    return fs.readdirSync(testDir, { withFileTypes: true })
+      .some(entry => CT_SUITE.test(entry.name) && isFile(testDir, entry.name));
+  } catch (_) {
+    return false;
+  }
+}
+
+function rebarTestCommand(dir) {
+  if (!isFile(dir, 'rebar.config')) return null;
+  const testDirs = [path.join(dir, 'test')];
+  try {
+    for (const app of fs.readdirSync(path.join(dir, 'apps'), { withFileTypes: true })) {
+      testDirs.push(path.join(dir, 'apps', app.name, 'test'));
+    }
+  } catch (_) {
+    // Not an umbrella project
+  }
+  return testDirs.some(hasCtSuite) ? REBAR_EUNIT_CT : REBAR_EUNIT;
+}
+
 // Returns { install, test } shell commands, or null when the repository has no
 // test suite we can run. A configured testCommand is used as-is, but still gets
 // the dependency install a fresh clone needs.
@@ -246,6 +277,11 @@ export function detectTestCommand(dir, repoConfig = {}, { installDeps = true } =
 
   if (hasZigTestStep(dir)) {
     return { install: null, test: 'zig build test' };
+  }
+
+  const rebar = rebarTestCommand(dir);
+  if (rebar) {
+    return { install: null, test: rebar };
   }
 
   return null;

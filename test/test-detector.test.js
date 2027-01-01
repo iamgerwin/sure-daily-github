@@ -581,6 +581,68 @@ test('detectTestCommand prefers npm test, make test, Go and dotnet over zig', (t
   assert.deepEqual(detectTestCommand(dotnet), { install: null, test: 'dotnet test' });
 });
 
+const REBAR_CONFIG = '{erl_opts, [debug_info]}.\n{deps, [jsx]}.\n';
+
+test('detectTestCommand runs rebar3 eunit for a rebar.config project', (t) => {
+  const erl = repoDir(t, { 'rebar.config': REBAR_CONFIG });
+  assert.deepEqual(detectTestCommand(erl), { install: null, test: 'rebar3 eunit' });
+
+  // EUnit-only test modules do not need Common Test
+  fs.mkdirSync(path.join(erl, 'test'));
+  fs.writeFileSync(path.join(erl, 'test', 'x_tests.erl'), '-module(x_tests).\n');
+  assert.deepEqual(detectTestCommand(erl), { install: null, test: 'rebar3 eunit' });
+
+  // rebar3 fetches its deps itself, even with installDeps on and a package.json
+  const withPkg = repoDir(t, { 'rebar.config': REBAR_CONFIG, 'package.json': JSON.stringify({ dependencies: { x: '1' } }) });
+  assert.deepEqual(detectTestCommand(withPkg, {}, { installDeps: true }), { install: null, test: 'rebar3 eunit' });
+
+  // A configured testCommand still wins
+  assert.deepEqual(detectTestCommand(erl, { testCommand: 'rebar3 ct' }), { install: null, test: 'rebar3 ct' });
+});
+
+test('detectTestCommand adds rebar3 ct when the project has Common Test suites', (t) => {
+  const root = repoDir(t, { 'rebar.config': REBAR_CONFIG });
+  fs.mkdirSync(path.join(root, 'test'));
+  fs.writeFileSync(path.join(root, 'test', 'api_SUITE.erl'), '-module(api_SUITE).\n');
+  assert.deepEqual(detectTestCommand(root), { install: null, test: 'rebar3 do eunit, ct' });
+
+  // Umbrella projects keep their suites under apps/<app>/test
+  const umbrella = repoDir(t, { 'rebar.config': REBAR_CONFIG });
+  fs.mkdirSync(path.join(umbrella, 'apps', 'web', 'test'), { recursive: true });
+  fs.writeFileSync(path.join(umbrella, 'apps', 'web', 'test', 'web_SUITE.erl'), '-module(web_SUITE).\n');
+  assert.deepEqual(detectTestCommand(umbrella), { install: null, test: 'rebar3 do eunit, ct' });
+
+  // A directory named like a suite is not one
+  const dirSuite = repoDir(t, { 'rebar.config': REBAR_CONFIG });
+  fs.mkdirSync(path.join(dirSuite, 'test', 'fake_SUITE.erl'), { recursive: true });
+  assert.deepEqual(detectTestCommand(dirSuite), { install: null, test: 'rebar3 eunit' });
+});
+
+test('detectTestCommand skips a rebar.config that is not a regular root file', (t) => {
+  const dirNamed = repoDir(t);
+  fs.mkdirSync(path.join(dirNamed, 'rebar.config'));
+  assert.equal(detectTestCommand(dirNamed), null);
+
+  const nested = repoDir(t);
+  fs.mkdirSync(path.join(nested, 'apps', 'web'), { recursive: true });
+  fs.writeFileSync(path.join(nested, 'apps', 'web', 'rebar.config'), REBAR_CONFIG);
+  assert.equal(detectTestCommand(nested), null);
+});
+
+test('detectTestCommand prefers npm test, make test, Go and zig over rebar3', (t) => {
+  const npm = repoDir(t, { 'rebar.config': REBAR_CONFIG, 'package.json': pkg({ test: 'node --test' }) });
+  assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
+
+  const make = repoDir(t, { 'rebar.config': REBAR_CONFIG, Makefile: 'test:\n\trebar3 do eunit, ct, dialyzer\n' });
+  assert.deepEqual(detectTestCommand(make), { install: null, test: MAKE_TEST_COMMAND });
+
+  const go = repoDir(t, { 'rebar.config': REBAR_CONFIG, 'go.mod': 'module x\n' });
+  assert.deepEqual(detectTestCommand(go), { install: null, test: 'go test ./...' });
+
+  const zig = repoDir(t, { 'rebar.config': REBAR_CONFIG, 'build.zig': ZIG_BUILD });
+  assert.deepEqual(detectTestCommand(zig), { install: null, test: 'zig build test' });
+});
+
 test('detectTestCommand returns null without a runnable suite', (t) => {
   assert.equal(detectTestCommand(repoDir(t, { Makefile: 'build:\n\tcc x.c\n' })), null);
   assert.equal(detectTestCommand(repoDir(t)), null);
