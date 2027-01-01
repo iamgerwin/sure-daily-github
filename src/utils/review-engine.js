@@ -1,5 +1,6 @@
 import fs from 'fs';
 import os from 'os';
+import path from 'path';
 import { runProcess } from './process.js';
 import { scrubEnv } from './git.js';
 import { headChars } from './text-cut.js';
@@ -32,11 +33,56 @@ const DENIED_WRAPPERS = [
 // `git log` and `git show` take --output=<path> and write their output to any
 // path, so review text could have the engine overwrite a file under HOME
 // (~/.bashrc, ~/.ssh/authorized_keys) with a commit message it controls
-// (`git log -1 --format=%B --output=...`). The option may follow other
-// arguments, so the rule wildcards the middle, and its value may be joined
-// (`--output=<path>`) or separate (`--output <path>`). git rejects shortened
-// spellings (`--outp=`) as unrecognized, so the full name is the only form.
-export const DENIED_GIT_OPTIONS = ['git * --output*'];
+// (`git log -1 --format=%B --output=...`). git rejects shortened spellings
+// (`--outp=`) as unrecognized, so the full name is the only form. The rule
+// matches the raw command text, so it has no space before `--output`: a quote
+// or tab there (`git log "--output=..."`) still matches. Quotes inside the
+// name (`--out""put`) defeat any text rule, so the git guard below checks the
+// parsed argv as well.
+export const DENIED_GIT_OPTIONS = ['git *--output*'];
+
+// First on the engine's PATH, so the shell runs it for every `git` the engine
+// types. It sees argv after the shell removed quotes, escapes and line
+// continuations, refuses --output, and hands everything else to the real git.
+const GIT_GUARD_REFUSED = 'babysit: git --output is disabled (it writes outside the checkout)';
+export function gitGuardScript(realGit) {
+  return [
+    '#!/bin/sh',
+    'for arg in "$@"; do',
+    '  case "$arg" in',
+    `    --output|--output=*) echo '${GIT_GUARD_REFUSED}' >&2; exit 128 ;;`,
+    '  esac',
+    'done',
+    realGit ? `exec '${realGit.replace(/'/g, `'\\''`)}' "$@"` : "echo 'babysit: git not found' >&2; exit 127",
+    ''
+  ].join('\n');
+}
+
+function findExecutable(name, searchPath = '') {
+  for (const dir of searchPath.split(path.delimiter)) {
+    if (!path.isAbsolute(dir)) continue;
+    const file = path.join(dir, name);
+    try {
+      fs.accessSync(file, fs.constants.X_OK);
+      if (fs.statSync(file).isFile()) return file;
+    } catch {
+      // not here
+    }
+  }
+  return null;
+}
+
+// Writes the guard into a fresh temporary directory (outside the checkout, so
+// the engine's Edit/Write cannot replace it) and returns the PATH to use
+export function createGitGuard(env) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-git-guard-'));
+  const realGit = findExecutable('git', env.PATH);
+  fs.writeFileSync(path.join(dir, 'git'), gitGuardScript(realGit), { mode: 0o755 });
+  return {
+    PATH: env.PATH ? `${dir}${path.delimiter}${env.PATH}` : dir,
+    cleanup: () => fs.rmSync(dir, { recursive: true, force: true })
+  };
+}
 
 export function opencodePolicy() {
   const bash = { '*': 'allow' };
@@ -159,12 +205,16 @@ function errorCode(error) {
 export async function runEngine(engine, model, { cwd, prompt, timeoutMs = 0, env = scrubEnv(process.env), runner = runProcess }) {
   const command = buildEngineCommand(engine, model);
   let result;
+  let guard = null;
   try {
+    guard = createGitGuard(env);
     result = await runner(command.cmd, command.args, {
-      cwd, env: { ...env, ...ENGINE_ENV_LOCKDOWN, ...command.env }, timeoutMs, input: prompt
+      cwd, env: { ...env, ...ENGINE_ENV_LOCKDOWN, ...command.env, PATH: guard.PATH }, timeoutMs, input: prompt
     });
   } catch (error) {
     result = { code: null, error };
+  } finally {
+    guard?.cleanup();
   }
   return {
     code: result.code,
