@@ -586,6 +586,55 @@ test('resolveConflicts rejects a _test.go resolution with fewer Go tests than a 
   assert.match(result.reason, /keeps 3 tests, fewer than the 4 on one side/);
 });
 
+function dartTestFile(...names) {
+  const parts = ["import 'package:flutter_test/flutter_test.dart';\n\nvoid main() {\n"];
+  for (const name of names) parts.push(`  testWidgets('${name}', (tester) async {\n    expect(1, 1);\n  });\n`);
+  parts.push('}\n');
+  return parts.join('');
+}
+
+// Outside the root test/ directory a _test.dart file was a source file:
+// newer-wins kept only one side's testWidgets blocks
+test('resolveConflicts keeps Dart tests added on both sides of a nested _test.dart file', async (t) => {
+  for (const file of ['packages/core/test/widget_test.dart', 'integration_test/app_test.dart']) {
+    const dir = await conflictedRepo(t, {
+      base: { [file]: dartTestFile('base') },
+      master: [[{ [file]: dartTestFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+      feature: [[{ [file]: dartTestFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+    });
+
+    const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+    assert.equal(result.resolved, true, result.reason);
+    assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+    assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), dartTestFile('base', 'feature', 'master'));
+  }
+});
+
+test('resolveConflicts rejects a _test.dart resolution with fewer testWidgets than a parent', async (t) => {
+  const filler = Array.from({ length: 6 }, (_, i) => `  // spacer ${i + 1}\n`).join('');
+  const file = (top, bottom) => [
+    'void main() {\n',
+    ...top.map(name => `  testWidgets('${name}', (t) async {});\n`),
+    filler,
+    "  testWidgets('three', (t) async {});\n",
+    ...bottom.map(name => `  testWidgets('${name}', (t) async {});\n`),
+    '}\n'
+  ].join('');
+  const dir = await conflictedRepo(t, {
+    base: { 'packages/app/test/app_test.dart': file(['one', 'two'], []) },
+    // master cleanly deletes two tests at the top; both sides add one at the end
+    master: [[{ 'packages/app/test/app_test.dart': file([], ['master']) }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'packages/app/test/app_test.dart': file(['one', 'two'], ['feature']) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.equal(result.file, 'packages/app/test/app_test.dart');
+  assert.match(result.reason, /keeps 3 tests, fewer than the 4 on one side/);
+});
+
 function pyTestFile(...names) {
   const parts = ['import pytest\n'];
   for (const name of names) parts.push(`\n\ndef test_${name}():\n    assert True\n`);

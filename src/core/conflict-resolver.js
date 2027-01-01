@@ -147,12 +147,20 @@ const PYTHON_TEST_FILE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/;
 // older side added. Deno.test registrations are counted like test(...) calls.
 const DENO_TEST_FILE = /_test\.(?:ts|tsx|mts|js|mjs|jsx)$/;
 
+// `dart test` and `flutter test` run the *_test.dart files under test/, and
+// Flutter's integration tests live in integration_test/. In a Dart monorepo
+// (packages/<name>/test/) or integration_test/ the root test/ rule does not
+// apply, so a conflict there kept only the newer side and dropped the tests
+// the older side added while the suite still passed.
+const DART_TEST_FILE = /_test\.dart$/;
+
 export function isTestFile(file) {
   return TEST_FILE_PATTERNS.some(pattern => pattern.test(file))
     || TEST_FILE_SUFFIX.test(file)
     || GO_TEST_FILE.test(file)
     || PYTHON_TEST_FILE.test(file)
-    || DENO_TEST_FILE.test(file);
+    || DENO_TEST_FILE.test(file)
+    || DART_TEST_FILE.test(file);
 }
 
 const blankOut = (text) => text.replace(/[^\n]/g, ' ');
@@ -259,14 +267,29 @@ function stripCommentsAndStrings(text) {
 // on a suite type (`func (s *Suite) TestX(`), as `go test` and testify find them
 const GO_TEST_FUNC = /^func[ \t]+(?:\([^)\n]*\)[ \t]*)?(?:Test|Benchmark|Fuzz|Example)\w*[ \t]*\(/gm;
 
+// A package:test `test(...)` or flutter_test `testWidgets(...)` registration
+// at the start of a line. Dart has no chained modifiers (skip is a named
+// argument), and group(...) is a group, not a test. Counted as JavaScript, a
+// widget-test file read as 0 tests, so dropping a testWidgets block passed.
+const DART_TEST_CALL = /^[ \t]*(?:test|testWidgets)[ \t]*\(/gm;
+// Any other line-start call whose name holds "test" or "Test" (blocTest<...>,
+// testGoldens, patrolTest): a file that registers tests only that way cannot
+// be counted, so it fails closed instead of reading as 0 tests
+const DART_OTHER_TEST_CALL = /^[ \t]*\w*[Tt]est\w*[ \t]*(?:<[^>\n]*>)?[ \t]*\(/m;
+
 // Number of test registrations in `text`, or null when it cannot be told.
 // `file` picks the language: a *_test.go file counts Go test functions, a
 // Python file (`file` ending in .py, wherever it sits) counts `def test...(`
-// functions and methods, and anything else counts JavaScript test(...)/it(...)
+// functions and methods, a .dart file counts test(...)/testWidgets(...)
+// registrations, and anything else counts JavaScript test(...)/it(...)
 // registrations.
 export function countTests(text, file = '') {
   if (GO_TEST_FILE.test(file)) return (text.match(GO_TEST_FUNC) || []).length;
   if (/\.py$/.test(file)) return (text.match(PYTHON_TEST_DEF) || []).length;
+  if (/\.dart$/.test(file)) {
+    const count = (text.match(DART_TEST_CALL) || []).length;
+    return count === 0 && DART_OTHER_TEST_CALL.test(text) ? null : count;
+  }
   const count = (text.match(TEST_CALL) || []).length;
   return count === 0 && ANY_TEST_CALL.test(stripCommentsAndStrings(text)) ? null : count;
 }
