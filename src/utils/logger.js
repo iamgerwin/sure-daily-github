@@ -63,6 +63,7 @@ export class Logger {
     this.logDir = logDir;
     this.color = color;
     this.fileErrorReported = false;
+    this.fileErrorSince = null;
     this.lastPrunedDay = null;
     this.reportedInvalidLevel = null;
     this.reportedInvalidRetention = null;
@@ -124,11 +125,43 @@ export class Logger {
     }
   }
 
-  // Warn once per process so a broken log directory does not flood the console
+  // Warn once per outage so a broken log directory does not flood the console.
+  // A later successful write ends the outage (see write), so a second outage
+  // in a long-running scheduler (the disk fills again) is reported again.
   reportFileError(error) {
     if (this.fileErrorReported) return;
     this.fileErrorReported = true;
+    this.fileErrorSince = new Date();
     console.error(`Log file output unavailable (${this.logDir}), logging to console only: ${error.message}`);
+  }
+
+  // The line written ahead of the first line after an outage, so the log file
+  // itself shows since when lines are missing; null while there is no outage
+  fileRecoveryNotice(now) {
+    if (!this.fileErrorReported) return null;
+    return this.format('warn', 'Log file output restored; lines logged while it was unavailable went to the console only',
+      { since: this.fileErrorSince.toISOString() }, now);
+  }
+
+  // Appends text to the daily file. Returns true when it was written.
+  appendToFile(logFile, text) {
+    try {
+      fs.appendFileSync(logFile, text);
+      return true;
+    } catch (error) {
+      // A long-running scheduler can outlive a deleted logs directory: recreate it once
+      if (error.code !== 'ENOENT' || !this.ensureLogDir()) {
+        this.reportFileError(error);
+        return false;
+      }
+      try {
+        fs.appendFileSync(logFile, text);
+        return true;
+      } catch (retryError) {
+        this.reportFileError(retryError);
+        return false;
+      }
+    }
   }
 
   // Where log lines are written, for the `start` banner: the absolute log
@@ -201,19 +234,15 @@ export class Logger {
     // File output
     this.pruneIfDue(now);
     const logFile = path.join(this.logDir, `${now.toISOString().split('T')[0]}.log`);
-    try {
-      fs.appendFileSync(logFile, formatted + '\n');
-    } catch (error) {
-      // A long-running scheduler can outlive a deleted logs directory: recreate it once
-      if (error.code !== 'ENOENT' || !this.ensureLogDir()) {
-        this.reportFileError(error);
-        return;
-      }
-      try {
-        fs.appendFileSync(logFile, formatted + '\n');
-      } catch (retryError) {
-        this.reportFileError(retryError);
-      }
+    // After an outage the notice goes in the same append as the line, so it
+    // is only written (and the outage only ended) once the file takes lines
+    const notice = this.fileRecoveryNotice(now);
+    const written = this.appendToFile(logFile, `${notice === null ? '' : `${notice}\n`}${formatted}\n`);
+    if (written && notice !== null) {
+      this.fileErrorReported = false;
+      this.fileErrorSince = null;
+      const stderrColor = this.color ?? shouldUseColor(process.stderr);
+      console.error(stderrColor ? `${colors.warn}${notice}${reset}` : notice);
     }
   }
 
