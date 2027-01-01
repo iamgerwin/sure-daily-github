@@ -144,6 +144,50 @@ test('isTestFile matches the _test files Deno finds by default', () => {
   }
 });
 
+test('isTestFile matches Dart _test.dart files at any depth', () => {
+  for (const file of ['a_test.dart', 'packages/core/test/model_test.dart', 'integration_test/app_test.dart',
+    'apps/mobile/integration_test/login_test.dart']) {
+    assert.equal(isTestFile(file), true, file);
+  }
+  for (const file of ['lib/main.dart', 'lib/test.dart', 'lib/a_tests.dart', 'lib/atest.dart', 'lib/a_test.dart.orig',
+    'packages/core/lib/test_utils.dart', 'integration_test/driver.dart.bak']) {
+    assert.equal(isTestFile(file), false, file);
+  }
+});
+
+test('countTests counts Dart test and testWidgets registrations, not groups', () => {
+  const text = [
+    "import 'package:flutter_test/flutter_test.dart';",
+    '',
+    'void main() {',
+    "  group('counter', () {",
+    "    test('starts at zero', () {",
+    '      expect(0, 0);',
+    '    });',
+    "    testWidgets('renders', (tester) async {",
+    '      await tester.pumpWidget(const App());',
+    '    });',
+    "    test('skipped', () {}, skip: true);",
+    '  });',
+    '  setUp(() {});',
+    '}',
+    ''
+  ].join('\n');
+  assert.equal(countTests(text, 'packages/app/test/counter_test.dart'), 3);
+  // Counted as JavaScript, a widget-test file read as 0 tests
+  const widgetsOnly = "void main() {\n  testWidgets('a', (t) async {});\n  testWidgets('b', (t) async {});\n}\n";
+  assert.equal(countTests(widgetsOnly, 'integration_test/app_test.dart'), 2);
+  assert.equal(countTests("void main() {\n  group('empty', () {});\n}\n", 'test/a_test.dart'), 0);
+});
+
+test('countTests fails closed on a Dart file that registers tests only through other helpers', () => {
+  const bloc = "void main() {\n  blocTest<CounterCubit, int>(\n    'emits 1',\n    build: CounterCubit.new,\n  );\n}\n";
+  assert.equal(countTests(bloc, 'test/counter_cubit_test.dart'), null);
+  assert.equal(countTests("void main() {\n  testGoldens('golden', (t) async {});\n}\n", 'test/golden_test.dart'), null);
+  // A counted registration next to a helper one still counts the registration
+  assert.equal(countTests("void main() {\n  test('a', () {});\n  patrolTest('b', (\$) async {});\n}\n", 'integration_test/a_test.dart'), 1);
+});
+
 test('countTests counts Deno.test registrations, including .only and .ignore', () => {
   const text = [
     "import { assertEquals } from 'jsr:@std/assert';",
