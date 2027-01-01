@@ -217,12 +217,91 @@ test('append failures keep console output, warn once, and allow later file write
     assert.match(lines.error[0], /\[ERROR\] first append failure$/);
     assert.match(lines.error[1], /logging to console only: disk full$/);
     assert.match(lines.error[2], /\[WARN\] second append failure$/);
-    assert.equal(lines.error.length, 3);
+    assert.match(lines.error[3], /\[WARN\] Log file output restored/);
+    assert.equal(lines.error.length, 4);
     assert.match(lines.log[0], /\[INFO\] disk recovered$/);
     const [file] = fs.readdirSync(dir);
     const written = fs.readFileSync(path.join(dir, file), 'utf8');
     assert.match(written, /disk recovered/);
     assert.doesNotMatch(written, /append failure/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the first line written after an outage is preceded by a notice in the file', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-logger-'));
+  try {
+    const fileLogger = new Logger({ logDir: dir, color: false });
+    const append = fs.appendFileSync;
+    let failing = true;
+    t.mock.method(fs, 'appendFileSync', (...args) => {
+      if (failing) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      return append(...args);
+    });
+    const lines = captureConsole(() => withRetention(undefined, () => withLogLevel('info', () => {
+      fileLogger.error('lost line');
+      failing = false;
+      fileLogger.info('first line back');
+      fileLogger.info('second line back');
+    })));
+    const [file] = fs.readdirSync(dir);
+    const written = fs.readFileSync(path.join(dir, file), 'utf8').trimEnd().split('\n');
+    assert.equal(written.length, 3);
+    assert.match(written[0], /\[WARN\] Log file output restored; lines logged while it was unavailable went to the console only \{"since":"\d{4}-\d{2}-\d{2}T[^"]+Z"\}$/);
+    assert.match(written[1], /\[INFO\] first line back$/);
+    assert.match(written[2], /\[INFO\] second line back$/);
+    assert.equal(lines.error.filter(line => /Log file output restored/.test(line)).length, 1, 'recovery is reported once');
+    assert.equal(fileLogger.describeDestination(), dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a second outage after file output recovered is reported again', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-logger-'));
+  try {
+    const fileLogger = new Logger({ logDir: dir, color: false });
+    const append = fs.appendFileSync;
+    let failing = true;
+    t.mock.method(fs, 'appendFileSync', (...args) => {
+      if (failing) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      return append(...args);
+    });
+    const lines = captureConsole(() => withRetention(undefined, () => withLogLevel('info', () => {
+      fileLogger.error('first outage');
+      failing = false;
+      fileLogger.info('recovered');
+      failing = true;
+      fileLogger.error('second outage');
+      fileLogger.error('still out');
+    })));
+    assert.equal(lines.error.filter(line => /logging to console only/.test(line)).length, 2);
+    assert.equal(fileLogger.describeDestination(), `console only (${dir} is not writable)`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('no recovery notice is written while file output keeps failing or never failed', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-logger-'));
+  try {
+    const healthy = new Logger({ logDir: dir, color: false });
+    const lines = captureConsole(() => withRetention(undefined, () => withLogLevel('info', () => {
+      healthy.info('one');
+      healthy.info('two');
+    })));
+    assert.equal(lines.error.length, 0);
+    const [file] = fs.readdirSync(dir);
+    assert.doesNotMatch(fs.readFileSync(path.join(dir, file), 'utf8'), /restored/);
+
+    const broken = new Logger({ logDir: dir, color: false });
+    t.mock.method(fs, 'appendFileSync', () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); });
+    const brokenLines = captureConsole(() => withRetention(undefined, () => withLogLevel('info', () => {
+      broken.error('a');
+      broken.error('b');
+    })));
+    assert.equal(brokenLines.error.filter(line => /restored/.test(line)).length, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
