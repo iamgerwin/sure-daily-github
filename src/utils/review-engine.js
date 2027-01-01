@@ -28,6 +28,15 @@ const DENIED_WRAPPERS = [
   'git -c', 'git -C', 'git --git-dir', 'git --work-tree', 'git --exec-path', 'git --config-env',
   'env', 'eval', 'exec', 'command', 'xargs', 'bash -c', 'sh -c', 'zsh -c'
 ];
+// Options of allowed git commands that reach outside the checkout. `git diff`,
+// `git log` and `git show` take --output=<path> and write their output to any
+// path, so review text could have the engine overwrite a file under HOME
+// (~/.bashrc, ~/.ssh/authorized_keys) with a commit message it controls
+// (`git log -1 --format=%B --output=...`). The option may follow other
+// arguments, so the rule wildcards the middle, and its value may be joined
+// (`--output=<path>`) or separate (`--output <path>`). git rejects shortened
+// spellings (`--outp=`) as unrecognized, so the full name is the only form.
+export const DENIED_GIT_OPTIONS = ['git * --output*'];
 
 export function opencodePolicy() {
   const bash = { '*': 'allow' };
@@ -42,6 +51,7 @@ export function opencodePolicy() {
     }
   }
   bash['*/git *'] = 'deny';
+  for (const pattern of DENIED_GIT_OPTIONS) bash[pattern] = 'deny';
   return {
     permission: {
       edit: 'allow',
@@ -63,6 +73,7 @@ export const CLAUDE_ALLOWED_TOOLS = [
 ];
 export const CLAUDE_DISALLOWED_TOOLS = [
   ...DENIED_COMMANDS.map(command => `Bash(${command}:*)`),
+  ...DENIED_GIT_OPTIONS.map(pattern => `Bash(${pattern})`),
   'WebFetch', 'WebSearch'
 ];
 

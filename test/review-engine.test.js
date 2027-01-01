@@ -7,6 +7,7 @@ import {
   ENGINES,
   CLAUDE_ALLOWED_TOOLS,
   CLAUDE_DISALLOWED_TOOLS,
+  DENIED_GIT_OPTIONS,
   ENGINE_ENV_LOCKDOWN,
   MAX_BATCH_CHARS,
   batchBySize,
@@ -93,6 +94,31 @@ test('the claude policy only allows file tools and local git, and denies push, g
   assert.ok(CLAUDE_ALLOWED_TOOLS.every(tool => !/push|pull|fetch|remote|config|gh|curl|ssh/.test(tool)), CLAUDE_ALLOWED_TOOLS.join());
   for (const tool of ['Bash(git push:*)', 'Bash(gh:*)', 'Bash(curl:*)', 'Bash(wget:*)', 'Bash(ssh:*)', 'Bash(scp:*)', 'Bash(git config:*)', 'WebFetch', 'WebSearch']) {
     assert.ok(CLAUDE_DISALLOWED_TOOLS.includes(tool), tool);
+  }
+});
+
+// Both engines read `*` in a Bash rule as any run of characters
+const matchesRule = (pattern, command) =>
+  new RegExp(`^${pattern.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`).test(command);
+
+test('both engines deny git --output, which writes outside the checkout', () => {
+  const { permission } = opencodePolicy();
+  for (const pattern of DENIED_GIT_OPTIONS) {
+    assert.equal(permission.bash[pattern], 'deny', pattern);
+    assert.ok(CLAUDE_DISALLOWED_TOOLS.includes(`Bash(${pattern})`), pattern);
+  }
+  // The allowed read commands may put --output after any other argument
+  for (const command of [
+    'git diff --output=/home/u/.bashrc',
+    'git log -1 --format=%B --output=/home/u/.ssh/authorized_keys',
+    'git show HEAD --output ../../.profile',
+    'git diff HEAD~1 -- src --output=/tmp/x'
+  ]) {
+    assert.ok(DENIED_GIT_OPTIONS.some(pattern => matchesRule(pattern, command)), command);
+  }
+  // Ordinary local git use stays allowed
+  for (const command of ['git diff', 'git diff HEAD~1 -- src', 'git log --oneline -5', 'git show HEAD', 'git status', 'git commit -m "fix: output"', 'git add src/output.js']) {
+    assert.ok(!DENIED_GIT_OPTIONS.some(pattern => matchesRule(pattern, command)), command);
   }
 });
 

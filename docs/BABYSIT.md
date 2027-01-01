@@ -95,6 +95,8 @@ system**, not by the prompt:
   - bypass forms: `git -c/-C/--git-dir/--work-tree/...`, `*/git …`, `env`,
     `eval`, `exec`, `command`, `xargs`, `bash/sh/zsh -c`, and each non-git
     command above by absolute path (`*/curl …`, `*/sh -c …`)
+  - `git * --output*`: `git diff`, `git log`, and `git show` write their
+    output to any path with `--output`, including files outside the checkout
 
   `edit` is allowed, `external_directory` is denied (edits and reads stay in
   the checkout), and `webfetch` and `websearch` are denied.
@@ -106,7 +108,9 @@ system**, not by the prompt:
   `Read`, `Glob`, `Grep`, `Edit`, `Write`, `TodoWrite`, and local git
   (`status`, `diff`, `log`, `show`, `add`, `commit`). `--disallowedTools`
   additionally denies push, pull, fetch, remote, clone, config, `gh`, the
-  network tools, `WebFetch`, and `WebSearch`. `--setting-sources user` and
+  network tools, `git * --output*` (the allowed `diff`, `log`, and `show`
+  would otherwise write to any path outside the checkout), `WebFetch`, and
+  `WebSearch`. `--setting-sources user` and
   `--strict-mcp-config` ignore the PR's `.claude/settings.json` (permissions,
   hooks) and `.mcp.json`.
 - **Both engines.** On top of the scrubbed environment, the engine gets:
