@@ -632,6 +632,46 @@ test('resolveConflicts runs the test-count guard on a Python test file', async (
   assert.match(result.reason, /resolution keeps \d+ tests, fewer than/);
 });
 
+// Every version of a Rust file counted 0 tests, so a union that dropped the
+// tests one side deleted cleanly passed the guard and reached the test gate
+test('resolveConflicts runs the test-count guard on a Rust integration test file', async (t) => {
+  const filler = Array.from({ length: 6 }, (_, i) => `// spacer ${i + 1}\n`).join('');
+  const file = (top, bottom) => [
+    'use app::run;\n',
+    ...top.map(name => `#[test] fn ${name}() { assert!(run()); }\n`),
+    filler,
+    '#[test] fn three() { assert!(run()); }\n',
+    ...bottom.map(name => `#[test] fn ${name}() { assert!(run()); }\n`)
+  ].join('');
+  const dir = await conflictedRepo(t, {
+    base: { 'tests/app.rs': file(['one', 'two'], []) },
+    // master cleanly deletes two tests at the top; both sides add one at the end
+    master: [[{ 'tests/app.rs': file([], ['master']) }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'tests/app.rs': file(['one', 'two'], ['feature']) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.equal(result.file, 'tests/app.rs');
+  assert.match(result.reason, /keeps 3 tests, fewer than the 4 on one side/);
+});
+
+test('resolveConflicts keeps Rust tests added on both sides of an integration test file', async (t) => {
+  const file = (...names) => ['use app::run;\n', ...names.map(name => `\n#[tokio::test] async fn ${name}() { assert!(run()); }\n`)].join('');
+  const dir = await conflictedRepo(t, {
+    base: { 'tests/app.rs': file('base') },
+    master: [[{ 'tests/app.rs': file('base', 'master') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ 'tests/app.rs': file('base', 'feature') }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file: 'tests/app.rs', hunks: ['union'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, 'tests/app.rs'), 'utf8'), file('base', 'feature', 'master'));
+});
+
 test('resolveConflicts resolves a file that already had a marker-like line outside the hunks', async (t) => {
   // A Markdown heading underlined with exactly seven "=" reads like a separator
   const readme = (overrides) => `License\n=======\n\n${numbered(overrides)}`;

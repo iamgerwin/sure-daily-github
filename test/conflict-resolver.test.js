@@ -437,6 +437,53 @@ test('countTests counts Python test functions and methods in a .py file', () => 
   assert.equal(countTests('def helper():\n    pass\n', 'test_app.py'), 0);
 });
 
+test('countTests counts Rust test attributes in a .rs file', () => {
+  const text = [
+    'use app::run;\n',
+    '\n',
+    '#[test]\n',
+    'fn plain() {\n',
+    '    assert!(run("test("));\n',
+    '}\n',
+    '\n',
+    '#[test]\n',
+    '#[ignore]\n',
+    '#[should_panic]\n',
+    'fn ignored_and_panicking() {}\n',
+    '\n',
+    '#[tokio::test(flavor = "multi_thread")]\n',
+    'async fn on_tokio() {}\n',
+    '\n',
+    '#[async_std::test]\n',
+    'async fn on_async_std() {}\n',
+    '\n',
+    '#[rstest]\n',
+    'fn with_fixture() {}\n',
+    '\n',
+    '#[test_case(1 ; "one")]\n',
+    '#[test_case(2 ; "two")]\n',
+    'fn cases(n: u32) {}\n',
+    '\n',
+    '#[cfg(test)]\n',
+    'mod tests {\n',
+    '    use super::*;\n',
+    '\n',
+    '    #[test]\n',
+    '    fn nested() {}\n',
+    '}\n',
+    '\n',
+    '#[testing_helper]\n',
+    'fn not_a_test() {}\n',
+    '// #[test]\n',
+    'fn commented_out() {}\n'
+  ].join('');
+  assert.equal(countTests(text, 'tests/app.rs'), 8);
+  assert.equal(countTests(text, 'tests/common/mod.rs'), 8);
+  assert.equal(countTests('pub fn helper() {}\n', 'tests/common/mod.rs'), 0);
+  // The same text in a JavaScript file is still counted as JavaScript
+  assert.equal(countTests('#[test]\nfn a() {}\n', 'test/app.js'), 0);
+});
+
 test('unionHunk keeps a decorator both sides added with each decorated function', () => {
   const union = unionHunk({
     base: [],
