@@ -7,6 +7,8 @@ import {
   ENGINES,
   CLAUDE_ALLOWED_TOOLS,
   CLAUDE_DISALLOWED_TOOLS,
+  DENIED_GIT_OPTIONS,
+  createGitGuard,
   ENGINE_ENV_LOCKDOWN,
   MAX_BATCH_CHARS,
   batchBySize,
@@ -94,6 +96,94 @@ test('the claude policy only allows file tools and local git, and denies push, g
   for (const tool of ['Bash(git push:*)', 'Bash(gh:*)', 'Bash(curl:*)', 'Bash(wget:*)', 'Bash(ssh:*)', 'Bash(scp:*)', 'Bash(git config:*)', 'WebFetch', 'WebSearch']) {
     assert.ok(CLAUDE_DISALLOWED_TOOLS.includes(tool), tool);
   }
+});
+
+// Both engines read `*` in a Bash rule as any run of characters. This checks
+// the rules' intent on the raw command text only; the git guard test below
+// runs the commands through a real shell and git.
+const matchesRule = (pattern, command) =>
+  new RegExp(`^${pattern.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 's').test(command);
+
+test('both engines deny git --output, which writes outside the checkout', () => {
+  const { permission } = opencodePolicy();
+  for (const pattern of DENIED_GIT_OPTIONS) {
+    assert.equal(permission.bash[pattern], 'deny', pattern);
+    assert.ok(CLAUDE_DISALLOWED_TOOLS.includes(`Bash(${pattern})`), pattern);
+  }
+  // The allowed read commands may put --output after any other argument, and
+  // a quote, tab or line continuation before it does not hide it
+  for (const command of [
+    'git diff --output=/home/u/.bashrc',
+    'git log -1 --format=%B --output=/home/u/.ssh/authorized_keys',
+    'git show HEAD --output ../../.profile',
+    'git diff HEAD~1 -- src --output=/tmp/x',
+    'git log "--output=/home/u/.bashrc" --format=%B',
+    "git log '--output=/home/u/.bashrc'",
+    'git log\t--output=/home/u/.profile',
+    'git log \\\n--output=/home/u/.profile'
+  ]) {
+    assert.ok(DENIED_GIT_OPTIONS.some(pattern => matchesRule(pattern, command)), command);
+  }
+  // git commands that create files or directories at any path are denied too
+  for (const command of ['git format-patch', 'git bundle', 'git archive', 'git worktree', 'git init']) {
+    assert.equal(permission.bash[command], 'deny', command);
+    assert.equal(permission.bash[`${command} *`], 'deny', command);
+    assert.ok(CLAUDE_DISALLOWED_TOOLS.includes(`Bash(${command}:*)`), command);
+    assert.ok(!CLAUDE_ALLOWED_TOOLS.some(tool => tool.startsWith(`Bash(${command}`)), command);
+  }
+  // Ordinary local git use stays allowed
+  for (const command of ['git diff', 'git diff HEAD~1 -- src', 'git log --oneline -5', 'git show HEAD', 'git status', 'git commit -m "fix: output"', 'git add src/output.js']) {
+    assert.ok(!DENIED_GIT_OPTIONS.some(pattern => matchesRule(pattern, command)), command);
+  }
+});
+
+test('the git guard refuses --output however the shell command spells it, and runs other git commands', async (t) => {
+  const dir = tmpDir();
+  const repo = path.join(dir, 'repo');
+  const target = path.join(dir, 'outside.txt');
+  const guard = createGitGuard({ PATH: process.env.PATH });
+  t.after(guard.cleanup);
+  const env = { ...process.env, ...ENGINE_ENV_LOCKDOWN, PATH: guard.PATH };
+  // Commands go through a real shell, as the engine's Bash tool runs them
+  const sh = (command) => runProcess('/bin/sh', ['-c', command], { cwd: repo, env });
+  fs.mkdirSync(repo);
+  assert.equal((await sh('git init -q && git -c user.name=x -c user.email=x@example.com commit -q --allow-empty -m "fix: output"')).code, 0);
+
+  for (const command of [
+    `git log -1 --format=%B --output=${target}`,
+    `git log -1 --output ${target}`,
+    `git log -1 "--output=${target}" --format=%B`,
+    `git log -1 '--output'=${target}`,
+    `git log -1\t--output=${target}`,
+    `git log -1 \\\n--output=${target}`,
+    `git log -1 --out""put=${target}`,
+    `git log -1 --o\\utput=${target}`,
+    `git show HEAD --output=${target}`,
+    `git diff HEAD --output=${target}`
+  ]) {
+    const result = await sh(command);
+    assert.equal(result.code, 128, command);
+    assert.match(result.stderr, /git --output is disabled/, command);
+    assert.equal(fs.existsSync(target), false, command);
+  }
+  // The real git still runs everything else
+  const log = await sh('git log -1 --format=%B');
+  assert.equal(log.code, 0, log.stderr);
+  assert.equal(log.stdout.trim(), 'fix: output');
+  assert.equal((await sh('git status --porcelain')).code, 0);
+  assert.equal((await sh('git diff --output-indicator-new=+ HEAD')).code, 0);
+});
+
+test('runEngine puts the git guard first on the engine PATH and removes it afterwards', async () => {
+  let guardDir = null;
+  const runner = async (cmd, args, opts) => {
+    guardDir = opts.env.PATH.split(path.delimiter)[0];
+    assert.ok(fs.existsSync(path.join(guardDir, 'git')));
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  await runEngine('claude', 'm', { cwd: '/w', prompt: 'p', runner, env: { PATH: '/usr/bin' } });
+  assert.match(path.basename(guardDir), /^sdg-git-guard-/);
+  assert.equal(fs.existsSync(guardDir), false);
 });
 
 test('runEngine sends the prompt on stdin, never in argv, in the PR workdir', async () => {
@@ -590,7 +680,8 @@ test('runEngine never passes the GitHub token or git auth env to the engine by d
   // The only git env config is the lockdown, never an auth header
   assert.equal(env.GIT_CONFIG_COUNT, ENGINE_ENV_LOCKDOWN.GIT_CONFIG_COUNT);
   assert.ok(Object.values(env).every(value => !/extraheader|AUTHORIZATION/i.test(value)));
-  assert.equal(env.PATH, process.env.PATH);
+  // Only the git guard is put in front of the caller's PATH
+  assert.equal(env.PATH.split(path.delimiter).slice(1).join(path.delimiter), process.env.PATH);
 });
 
 test('the engine env lockdown keeps hooks, fsmonitor and gpg.program planted in the clone from running', async () => {
