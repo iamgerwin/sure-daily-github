@@ -517,3 +517,40 @@ test('getPeriodKeys keys the midnight hour as 00 even where hour12:false means h
   assert.equal(keys.hourly, '2026-12-13T00');
   assert.equal(keys.daily, '2026-12-13');
 });
+
+test('reload picks up counts another process saved since this instance loaded', () => {
+  const filePath = tmpStateFile();
+  const now = new Date('2026-10-14T10:00:00Z');
+  // The long-running scheduler's instance, loaded before the other run
+  const scheduler = new StateManager({ filePath });
+  assert.equal(scheduler.isCommitNeeded('me', 'demo', 1, 'UTC', now), true);
+
+  // A manual `run` in another process commits and saves
+  const manual = new StateManager({ filePath });
+  manual.recordCommit('me', 'demo', 'UTC', now);
+  manual.setRoundRobinIndex(3);
+
+  // Without reloading, the stale copy still needs the commit
+  assert.equal(scheduler.isCommitNeeded('me', 'demo', 1, 'UTC', now), true);
+
+  scheduler.reload();
+  assert.equal(scheduler.isCommitNeeded('me', 'demo', 1, 'UTC', now), false);
+  assert.equal(scheduler.getRoundRobinIndex(), 3);
+
+  // Its next save keeps the other run's count instead of overwriting it
+  scheduler.recordCommit('other', 'repo', 'UTC', now);
+  const saved = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  assert.equal(saved.repositories['me/demo'].counters.daily.count, 1);
+  assert.equal(saved.repositories['other/repo'].counters.daily.count, 1);
+  assert.equal(saved.roundRobin.index, 3);
+});
+
+test('reload of a missing state file starts from empty state', () => {
+  const filePath = tmpStateFile();
+  const sm = new StateManager({ filePath });
+  sm.recordCommit('me', 'demo', 'UTC');
+  fs.rmSync(filePath);
+
+  sm.reload();
+  assert.deepEqual(sm.state, { repositories: {}, meta: { version: 2 } });
+});

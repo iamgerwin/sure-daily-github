@@ -6,6 +6,7 @@ import IssueHandler from '../github/issue-handler.js';
 import AdvancedIssueHandler from '../github/advanced-issue-handler.js';
 import { authFailureMessage } from '../github/client.js';
 import logger from '../utils/logger.js';
+import state from '../utils/state.js';
 import { acquireRunLock } from '../utils/run-lock.js';
 import { ledgerFilePath } from '../utils/ledger-file.js';
 import config from '../config/loader.js';
@@ -121,6 +122,11 @@ class Executor {
     }
 
     try {
+      // Another process may have updated the state file since this one last
+      // read it (a manual `run` between two scheduler ticks). Read it again
+      // under the lock, so targets are checked against its counts and the
+      // next save does not overwrite them.
+      state.reload();
       return await this.run(configOverride);
     } finally {
       lock.release();

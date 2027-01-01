@@ -118,3 +118,35 @@ test('execute reclaims a lock left by a process that is gone', async (t) => {
   assert.equal(result.success, true);
   assert.equal(fs.existsSync(lockFile), false);
 });
+
+test('execute re-reads the state file under the lock before running', async (t) => {
+  useLockFile(t);
+  const { default: state } = await import('../src/utils/state.js');
+  const now = new Date('2026-10-14T10:00:00Z');
+  // The scheduler process loaded the state before another process committed
+  state.reload();
+  const other = new (state.constructor)({ filePath: state.filePath });
+  other.recordCommit('me', 'demo', 'UTC', now);
+  assert.equal(state.isCommitNeeded('me', 'demo', 1, 'UTC', now), true);
+
+  let neededDuringRun = null;
+  mock.method(executor, 'run', async () => {
+    neededDuringRun = state.isCommitNeeded('me', 'demo', 1, 'UTC', now);
+    return { success: true };
+  });
+
+  assert.equal((await executor.execute({})).success, true);
+  assert.equal(neededDuringRun, false);
+});
+
+test('execute does not read the state file when another process holds the lock', async (t) => {
+  const lockFile = useLockFile(t);
+  fs.writeFileSync(lockFile, JSON.stringify({ pid: process.ppid, startedAt: Date.now() }));
+  const { default: state } = await import('../src/utils/state.js');
+  const reload = mock.method(state, 'reload');
+
+  const result = await executor.execute({});
+
+  assert.equal(result.locked, true);
+  assert.equal(reload.mock.callCount(), 0);
+});

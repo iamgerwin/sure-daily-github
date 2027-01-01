@@ -74,6 +74,17 @@ export class StateManager {
     return { repositories: {}, meta: { version: 2 } };
   }
 
+  // Re-reads the state file, for the start of every execution. The scheduler
+  // keeps this instance for its whole life, while a manual `cli.js run`
+  // between two ticks updates the file. Without re-reading it, the next tick
+  // would check targets against stale counts (repeating commits and issues
+  // the other run already made) and its first save would overwrite that run's
+  // counts and round-robin cursor.
+  reload() {
+    this.state = this.load();
+    return this.state;
+  }
+
   // The next save replaces the file with the reset state, so the message says
   // whether the original survived: a file that cannot be read (permissions)
   // cannot be copied either, and keeping quiet about it would hide that every
