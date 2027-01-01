@@ -124,6 +124,13 @@ test('both engines deny git --output, which writes outside the checkout', () => 
   ]) {
     assert.ok(DENIED_GIT_OPTIONS.some(pattern => matchesRule(pattern, command)), command);
   }
+  // git commands that create files or directories at any path are denied too
+  for (const command of ['git format-patch', 'git bundle', 'git archive', 'git worktree', 'git init']) {
+    assert.equal(permission.bash[command], 'deny', command);
+    assert.equal(permission.bash[`${command} *`], 'deny', command);
+    assert.ok(CLAUDE_DISALLOWED_TOOLS.includes(`Bash(${command}:*)`), command);
+    assert.ok(!CLAUDE_ALLOWED_TOOLS.some(tool => tool.startsWith(`Bash(${command}`)), command);
+  }
   // Ordinary local git use stays allowed
   for (const command of ['git diff', 'git diff HEAD~1 -- src', 'git log --oneline -5', 'git show HEAD', 'git status', 'git commit -m "fix: output"', 'git add src/output.js']) {
     assert.ok(!DENIED_GIT_OPTIONS.some(pattern => matchesRule(pattern, command)), command);

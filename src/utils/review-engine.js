@@ -19,7 +19,11 @@ const INFRA_ERROR_CODES = new Set(['E2BIG', 'ENOENT', 'EACCES']);
 // that talks to the network, touches credentials, or edits outside the clone.
 const DENIED_COMMANDS = [
   'git push', 'git pull', 'git fetch', 'git remote', 'git clone', 'git submodule',
-  'git config', 'git credential', 'gh',
+  'git config', 'git credential',
+  // Create files or directories at any path (format-patch -o, bundle create,
+  // archive -o, worktree add, init <dir>); claude's allowlist excludes them
+  'git format-patch', 'git bundle', 'git archive', 'git worktree', 'git init',
+  'gh',
   'curl', 'wget', 'ssh', 'scp', 'sftp', 'rsync', 'nc', 'ncat', 'socat', 'telnet', 'ftp',
   'sudo'
 ];

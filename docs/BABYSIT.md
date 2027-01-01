@@ -88,6 +88,9 @@ system**, not by the prompt:
   command, even with `--auto`. Rules are evaluated last match wins, so the
   catch-all `*` comes first. Denied:
   - `git push/pull/fetch/remote/clone/submodule/config/credential`
+  - `git format-patch/bundle/archive/worktree/init`, which create files or
+    directories at any path (`-o <dir>`, `bundle create <path>`,
+    `worktree add ../x`, `init <dir>`)
   - `gh`
   - network tools: `curl`, `wget`, `ssh`, `scp`, `sftp`, `rsync`, `nc`,
     `ncat`, `socat`, `telnet`, `ftp`
@@ -109,7 +112,8 @@ system**, not by the prompt:
   and refuses everything else without a prompt. The allowed tools are
   `Read`, `Glob`, `Grep`, `Edit`, `Write`, `TodoWrite`, and local git
   (`status`, `diff`, `log`, `show`, `add`, `commit`). `--disallowedTools`
-  additionally denies push, pull, fetch, remote, clone, config, `gh`, the
+  additionally denies push, pull, fetch, remote, clone, config,
+  format-patch, bundle, archive, worktree, init, `gh`, the
   network tools, `git *--output*` (the allowed `diff`, `log`, and `show`
   would otherwise write to any path outside the checkout), `WebFetch`, and
   `WebSearch`. `--setting-sources user` and
@@ -142,7 +146,9 @@ system**, not by the prompt:
 **Residual risk.** opencode's bash policy matches command prefixes. It allows
 arbitrary interpreters (`node -e`, `python -c`, `npm run`), which the engine
 needs to run the PR's tests, and those can still open network connections or
-read files under `HOME` (for example `~/.ssh` keys) directly. The environment
+read or write files under `HOME` (for example `~/.ssh` keys, `~/.bashrc`)
+directly, so for opencode the git rules above close git's own ways out of
+the checkout, not every write outside it. The environment
 lockdown removes the git and `gh` credentials those programs would normally
 pick up, and the engine never has the GitHub token. Full isolation of
 arbitrary PR code needs an OS sandbox (container or dedicated user), which is
