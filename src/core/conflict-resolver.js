@@ -39,6 +39,14 @@ const ANY_TEST_CALL = /\b(?:test|it)\b(?:\.\w+)*[ \t]*\(/;
 // of a line, optionally async. pytest collects `test`-prefixed functions and
 // methods by default, and unittest runs `test`-prefixed methods.
 const PYTHON_TEST_DEF = /^[ \t]*(?:async[ \t]+)?def[ \t]+test\w*[ \t]*\(/gm;
+// A Rust test attribute at the start of a line: `#[test]`, a path ending in
+// `test` such as `#[tokio::test]` or `#[async_std::test(...)]`, and the
+// `#[rstest]` and `#[test_case(...)]` forms (one attribute per case). Rust
+// tests have no call to count, so without this every version of a Cargo
+// integration test (tests/*.rs) counted 0 and a resolution that dropped tests
+// passed the guard. `#[cfg(test)]`, `#[ignore]` and `#[should_panic]` are not
+// tests and do not match.
+const RUST_TEST_ATTR = /^[ \t]*#\[[ \t]*(?:\w+[ \t]*::[ \t]*)*(?:test|rstest|test_case)\b/gm;
 export const SOURCE_HUNK_STRATEGIES = ['push', 'claude', 'escalate'];
 
 // Raised for anything the newer-wins rule must not guess at; the PR is then
@@ -262,11 +270,12 @@ const GO_TEST_FUNC = /^func[ \t]+(?:\([^)\n]*\)[ \t]*)?(?:Test|Benchmark|Fuzz|Ex
 // Number of test registrations in `text`, or null when it cannot be told.
 // `file` picks the language: a *_test.go file counts Go test functions, a
 // Python file (`file` ending in .py, wherever it sits) counts `def test...(`
-// functions and methods, and anything else counts JavaScript test(...)/it(...)
-// registrations.
+// functions and methods, a Rust file (`.rs`) counts test attributes, and
+// anything else counts JavaScript test(...)/it(...) registrations.
 export function countTests(text, file = '') {
   if (GO_TEST_FILE.test(file)) return (text.match(GO_TEST_FUNC) || []).length;
   if (/\.py$/.test(file)) return (text.match(PYTHON_TEST_DEF) || []).length;
+  if (/\.rs$/.test(file)) return (text.match(RUST_TEST_ATTR) || []).length;
   const count = (text.match(TEST_CALL) || []).length;
   return count === 0 && ANY_TEST_CALL.test(stripCommentsAndStrings(text)) ? null : count;
 }
