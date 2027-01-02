@@ -39,6 +39,14 @@ const ANY_TEST_CALL = /\b(?:test|it)\b(?:\.\w+)*[ \t]*\(/;
 // of a line, optionally async. pytest collects `test`-prefixed functions and
 // methods by default, and unittest runs `test`-prefixed methods.
 const PYTHON_TEST_DEF = /^[ \t]*(?:async[ \t]+)?def[ \t]+test\w*[ \t]*\(/gm;
+// An ExUnit test at the start of a line: `test "name" do`, `test "name", ctx do`,
+// `test("name", do: ...)`, a bodiless pending `test "name"`, a StreamData
+// `property "name" do`, or a `doctest Module` line (one per documented module).
+// ExUnit's `test` is a macro called without parentheses, so the test(...)
+// counter found none of them and the count check passed with 0 on every side.
+// `describe` groups and setup callbacks are not tests.
+// A name held in a variable (`test name, ctx do` in a comprehension) counts too.
+const EXUNIT_TEST = /^[ \t]*(?:test|property|doctest)(?:[ \t]*\(|[ \t]+(?=["'~A-Za-z_@]))/gm;
 export const SOURCE_HUNK_STRATEGIES = ['push', 'claude', 'escalate'];
 
 // Raised for anything the newer-wins rule must not guess at; the PR is then
@@ -147,12 +155,18 @@ const PYTHON_TEST_FILE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/;
 // older side added. Deno.test registrations are counted like test(...) calls.
 const DENO_TEST_FILE = /_test\.(?:ts|tsx|mts|js|mjs|jsx)$/;
 
+// ExUnit's default test_pattern is `*_test.exs`, and an umbrella project keeps
+// each app's suite under apps/<app>/test/, outside the root test/ directory.
+// Resolved newer-wins, a conflict there dropped the tests the older side added.
+const ELIXIR_TEST_FILE = /_test\.exs$/;
+
 export function isTestFile(file) {
   return TEST_FILE_PATTERNS.some(pattern => pattern.test(file))
     || TEST_FILE_SUFFIX.test(file)
     || GO_TEST_FILE.test(file)
     || PYTHON_TEST_FILE.test(file)
-    || DENO_TEST_FILE.test(file);
+    || DENO_TEST_FILE.test(file)
+    || ELIXIR_TEST_FILE.test(file);
 }
 
 const blankOut = (text) => text.replace(/[^\n]/g, ' ');
@@ -262,11 +276,12 @@ const GO_TEST_FUNC = /^func[ \t]+(?:\([^)\n]*\)[ \t]*)?(?:Test|Benchmark|Fuzz|Ex
 // Number of test registrations in `text`, or null when it cannot be told.
 // `file` picks the language: a *_test.go file counts Go test functions, a
 // Python file (`file` ending in .py, wherever it sits) counts `def test...(`
-// functions and methods, and anything else counts JavaScript test(...)/it(...)
-// registrations.
+// functions and methods, an Elixir script (`.exs`) counts ExUnit tests, and
+// anything else counts JavaScript test(...)/it(...) registrations.
 export function countTests(text, file = '') {
   if (GO_TEST_FILE.test(file)) return (text.match(GO_TEST_FUNC) || []).length;
   if (/\.py$/.test(file)) return (text.match(PYTHON_TEST_DEF) || []).length;
+  if (/\.exs$/.test(file)) return (text.match(EXUNIT_TEST) || []).length;
   const count = (text.match(TEST_CALL) || []).length;
   return count === 0 && ANY_TEST_CALL.test(stripCommentsAndStrings(text)) ? null : count;
 }
