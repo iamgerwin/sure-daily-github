@@ -36,8 +36,7 @@ export function maxExecutionMs() {
 
 // The raw SDG_MAX_EXECUTION_MINUTES when it is set but not whole minutes, so
 // the scheduler can warn that hung executions will go undetected; else null.
-export function invalidMaxExecutionMinutes() {
-  const raw = process.env.SDG_MAX_EXECUTION_MINUTES;
+export function invalidMaxExecutionMinutes(raw = process.env.SDG_MAX_EXECUTION_MINUTES) {
   const text = String(raw ?? '').trim();
   return text === '' || /^[0-9]+$/.test(text) ? null : raw;
 }

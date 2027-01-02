@@ -103,7 +103,9 @@ The `.env` in the current directory is read first; the `.env` in the install dir
 ### 4. Test
 
 ```bash
-# Validate configuration (pretty prints mode, ranges/randomization)
+# Validate configuration (pretty prints mode, ranges/randomization; also warns
+# about LOG_LEVEL, LOG_RETENTION_DAYS, SDG_MAX_EXECUTION_MINUTES,
+# SDG_RUN_LOCK_STALE_MS or GITHUB_REQUEST_RETRIES values that would be ignored)
 node src/cli.js validate
 
 # Test with dry-run (no actual writes; logs the issue title and labels, or the
