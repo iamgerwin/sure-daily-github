@@ -437,6 +437,62 @@ test('countTests counts Python test functions and methods in a .py file', () => 
   assert.equal(countTests('def helper():\n    pass\n', 'test_app.py'), 0);
 });
 
+test('isTestFile matches ExUnit _test.exs files at any depth', () => {
+  for (const file of ['test/app_test.exs', 'apps/core/test/core_test.exs', 'lib/deep/thing_test.exs']) {
+    assert.equal(isTestFile(file), true, file);
+  }
+  for (const file of ['mix.exs', 'apps/core/mix.exs', 'apps/core/test/test_helper.exs', 'lib/app_test.ex',
+    'apps/core/lib/tester.exs', 'apps/core/test/app_test.exs.orig']) {
+    assert.equal(isTestFile(file), false, file);
+  }
+});
+
+test('countTests counts ExUnit tests, properties and doctests in a .exs file', () => {
+  const text = [
+    'defmodule AppTest do\n',
+    '  use ExUnit.Case, async: true\n',
+    '  use ExUnitProperties\n',
+    '  doctest App\n',
+    '\n',
+    '  setup do\n',
+    '    {:ok, user: :alice}\n',
+    '  end\n',
+    '\n',
+    '  describe "add/2" do\n',
+    '    test "adds numbers" do\n',
+    '      assert App.add(1, 2) == 3\n',
+    '    end\n',
+    '\n',
+    '    @tag :slow\n',
+    '    test "uses context", %{user: user} do\n',
+    '      assert user\n',
+    '    end\n',
+    '  end\n',
+    '\n',
+    '  test("keyword form", do: assert(true))\n',
+    '  test "pending"\n',
+    '  test ~s(sigil name) do\n',
+    '  end\n',
+    '\n',
+    '  property "is commutative" do\n',
+    '    check all a <- integer(), b <- integer(), do: assert(App.add(a, b) == App.add(b, a))\n',
+    '  end\n',
+    '\n',
+    '  for name <- ["a", "b"] do\n',
+    '    test name, do: assert(name)\n',
+    '  end\n',
+    '\n',
+    '  # test "commented out" do\n',
+    '  defp test_helper, do: :ok\n',
+    '  test_value = 1\n',
+    'end\n'
+  ].join('');
+  assert.equal(countTests(text, 'apps/core/test/app_test.exs'), 8);
+  // A .exs file under the root test/ directory is counted the same way
+  assert.equal(countTests(text, 'test/app_test.exs'), 8);
+  assert.equal(countTests('defmodule Helper do\nend\n', 'test/support/helper.exs'), 0);
+});
+
 test('unionHunk keeps a decorator both sides added with each decorated function', () => {
   const union = unionHunk({
     base: [],

@@ -632,6 +632,58 @@ test('resolveConflicts runs the test-count guard on a Python test file', async (
   assert.match(result.reason, /resolution keeps \d+ tests, fewer than/);
 });
 
+function exunitTestFile(...names) {
+  const parts = ['defmodule AppTest do\n', '  use ExUnit.Case\n'];
+  for (const name of names) parts.push(`\n  test "${name}", do: assert(App.${name}() == 1)\n`);
+  parts.push('end\n');
+  return parts.join('');
+}
+
+// An umbrella app's tests sit outside the root test/ directory, so they were
+// source files: newer-wins kept only one side's tests
+test('resolveConflicts keeps ExUnit tests added on both sides in an umbrella app', async (t) => {
+  const file = 'apps/core/test/core_test.exs';
+  const dir = await conflictedRepo(t, {
+    base: { [file]: exunitTestFile('base') },
+    master: [[{ [file]: exunitTestFile('base', 'master') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ [file]: exunitTestFile('base', 'feature') }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir, sourceHunks: 'escalate' });
+
+  assert.equal(result.resolved, true, result.reason);
+  assert.deepEqual(result.files, [{ file, hunks: ['union'] }]);
+  assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), exunitTestFile('base', 'feature', 'master'));
+});
+
+// Counted as test(...) calls, every ExUnit file read as 0 tests, so a union
+// that lost a test cleanly deleted on one side passed the guard
+test('resolveConflicts runs the test-count guard on an ExUnit test file', async (t) => {
+  const filler = Array.from({ length: 6 }, (_, i) => `  # spacer ${i + 1}\n`).join('');
+  const body = (top, bottom) => [
+    'defmodule AppTest do\n',
+    '  use ExUnit.Case\n',
+    ...top.map(name => `  test "${name}", do: assert(true)\n`),
+    filler,
+    '  test "three", do: assert(true)\n',
+    ...bottom.map(name => `  test "${name}", do: assert(true)\n`),
+    'end\n'
+  ].join('');
+  const file = 'test/app_test.exs';
+  // master deletes "three" cleanly; both sides add a test at the top
+  const dir = await conflictedRepo(t, {
+    base: { [file]: body([], ['four']) },
+    master: [[{ [file]: body(['master'], []).replace('  test "three", do: assert(true)\n', '') }, '2026-02-01T00:00:00Z']],
+    feature: [[{ [file]: body(['feature'], ['four']) }, '2026-01-01T00:00:00Z']]
+  });
+
+  const result = await resolveConflicts({ cwd: dir });
+
+  assert.equal(result.resolved, false);
+  assert.equal(result.file, file);
+  assert.match(result.reason, /resolution keeps \d+ tests, fewer than/);
+});
+
 test('resolveConflicts resolves a file that already had a marker-like line outside the hunks', async (t) => {
   // A Markdown heading underlined with exactly seven "=" reads like a separator
   const readme = (overrides) => `License\n=======\n\n${numbered(overrides)}`;
