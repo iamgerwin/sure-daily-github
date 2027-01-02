@@ -122,6 +122,11 @@ system**, not by the prompt:
     command, `gpg.program`, or editor the engine writes into the clone's
     `.git/` never runs through its own `git commit` or `git status` (a
     `git commit` without `-m` fails instead of opening an editor)
+  - `gpg.program`, `gpg.openpgp.program`, `gpg.x509.program`,
+    `gpg.ssh.program`, and `gpg.ssh.defaultKeyCommand` set to `false`:
+    `commit.gpgSign=false` only changes the default, so without these a
+    `git commit -S` (or `--show-signature` on a signed commit) would still run
+    a signing program planted in `.git/config`. A signed commit fails instead
 
   So even a command the policy misses finds no git or `gh` credential under
   `HOME`.
@@ -136,10 +141,13 @@ arbitrary PR code needs an OS sandbox (container or dedicated user), which is
 outside babysit. claude does not have the interpreter gap: Bash is limited to
 the allowlist. Its Edit and Write tools can still reach the clone's `.git/`,
 though, and a filter driver (`filter.<name>.clean`) or diff driver
-(`diff.<name>.textconv`, `diff.external`) defined there and selected through
-`.gitattributes` runs a command through the allowlisted `git add`, `git diff`,
-`git log`, or `git show`. Driver names are arbitrary, so the environment
-cannot switch them off; that needs the engine to refuse writes under `.git/`.
+(`diff.<name>.textconv`, `diff.<name>.command`) defined there and selected
+through `.gitattributes` runs a command through the allowlisted `git add`,
+`git diff`, `git log`, or `git show`. Driver names are arbitrary, so the
+environment cannot switch them off. `diff.external` in `.git/config` needs no
+attribute at all and runs on every `git diff`; git has no value that turns it
+off from the environment (an empty one makes every `git diff` fail). Closing
+these needs the engine to refuse writes under `.git/`.
 In short, the enforceable boundary covers git, `gh`, and network
 (egress) commands plus directories outside the checkout; closing the
 interpreter gap completely requires running the engine in a container.

@@ -657,6 +657,42 @@ test('the engine env lockdown keeps an editor planted in the clone from running 
   assert.equal((await git(['commit', '-q', '-m', 'change'])).code, 0);
 });
 
+test('the engine env lockdown keeps a signing program planted in the clone from running on git commit -S', async () => {
+  const dir = tmpDir();
+  const repo = path.join(dir, 'repo');
+  const marker = path.join(dir, 'ran.txt');
+  const signer = path.join(dir, 'signer');
+  fs.writeFileSync(signer, `#!/bin/sh\necho signer >> "${marker}"\nexit 1\n`, { mode: 0o755 });
+
+  const env = { ...process.env, ...ENGINE_ENV_LOCKDOWN };
+  const git = (args) => runProcess('git', args, { cwd: repo, env });
+  fs.mkdirSync(repo);
+  assert.equal((await git(['init', '-q'])).code, 0);
+  // What the engine's Edit/Write tools could put in .git/config. commit.gpgSign
+  // is already pinned off, but -S on the allowlisted git commit signs anyway.
+  for (const [key, value] of [
+    ['user.name', 'x'], ['user.email', 'x@example.com'],
+    ['gpg.program', signer], ['gpg.openpgp.program', signer], ['gpg.x509.program', signer],
+    ['gpg.ssh.program', signer], ['gpg.ssh.defaultKeyCommand', signer]
+  ]) {
+    assert.equal((await git(['config', key, value])).code, 0, key);
+  }
+
+  for (const format of ['openpgp', 'x509', 'ssh']) {
+    assert.equal((await git(['config', 'gpg.format', format])).code, 0, format);
+    fs.writeFileSync(path.join(repo, 'a.txt'), `${format}\n`);
+    assert.equal((await git(['add', 'a.txt'])).code, 0);
+    const signed = await git(['commit', '-q', '-S', '-m', format]);
+    assert.notEqual(signed.code, 0, `${format}: the signed commit must fail, not use the planted program`);
+    assert.equal(fs.existsSync(marker), false, `${format}: ${fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : ''}`);
+  }
+
+  // An unsigned commit still works
+  const commit = await git(['commit', '-q', '-m', 'change']);
+  assert.equal(commit.code, 0, commit.stderr);
+  assert.equal(fs.existsSync(marker), false);
+});
+
 test('the engine env lockdown counts every git config key it defines', () => {
   const keys = Object.keys(ENGINE_ENV_LOCKDOWN).filter(name => /^GIT_CONFIG_KEY_\d+$/.test(name));
   assert.equal(ENGINE_ENV_LOCKDOWN.GIT_CONFIG_COUNT, String(keys.length));
