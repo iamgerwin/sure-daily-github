@@ -383,6 +383,52 @@ test('detectTestCommand ignores a wrapper path that is not a regular file', (t) 
   assert.deepEqual(detectTestCommand(dir), { install: null, test: 'gradle test' });
 });
 
+test('detectTestCommand ignores manifest paths that are directories and falls through to the next detector', (t) => {
+  const withDirs = (files, dirs) => {
+    const dir = repoDir(t, files);
+    for (const name of dirs) fs.mkdirSync(path.join(dir, name));
+    return dir;
+  };
+
+  // Nothing but directories named like manifests: no suite, not a failing command
+  assert.equal(detectTestCommand(withDirs({}, ['go.mod', 'Cargo.toml', 'Package.swift', 'pom.xml', 'build.gradle', 'deno.json'])), null);
+
+  // A directory go.mod does not shadow the real Cargo package behind it
+  assert.deepEqual(detectTestCommand(withDirs({ 'Cargo.toml': '[package]\n' }, ['go.mod'])), { install: null, test: 'cargo test' });
+
+  // Nor does a directory pom.xml shadow a Gradle build
+  assert.deepEqual(detectTestCommand(withDirs({ 'settings.gradle': '\n' }, ['pom.xml'])), { install: null, test: 'gradle test' });
+
+  // A directory deno.json leaves the deno.jsonc and its test task
+  const deno = withDirs({ 'deno.jsonc': JSON.stringify({ tasks: { test: 'deno test -A' } }) }, ['deno.json']);
+  assert.deepEqual(detectTestCommand(deno), { install: null, test: 'deno task test' });
+});
+
+test('detectTestCommand ignores lockfile paths that are directories', (t) => {
+  const withDirs = (files, dirs) => {
+    const dir = repoDir(t, files);
+    for (const name of dirs) fs.mkdirSync(path.join(dir, name));
+    return dir;
+  };
+  const script = pkg({ test: 'node --test' });
+
+  // npm ci would fail on it; the next real lockfile picks the install instead
+  assert.deepEqual(
+    detectTestCommand(withDirs({ 'package.json': script, 'pnpm-lock.yaml': '' }, ['package-lock.json'])),
+    { install: 'pnpm install --frozen-lockfile', test: 'npm test' }
+  );
+
+  // A directory yarn.lock neither installs with yarn nor switches the test to yarn test
+  assert.deepEqual(detectTestCommand(withDirs({ 'package.json': script }, ['yarn.lock'])), { install: null, test: 'npm test' });
+
+  // Without a real lockfile, declared dependencies still get the unlocked install
+  const declared = JSON.stringify({ name: 'x', scripts: { test: 'node --test' }, devDependencies: { tap: '1' } });
+  assert.deepEqual(
+    detectTestCommand(withDirs({ 'package.json': declared }, ['package-lock.json'])),
+    { install: 'npm install --no-package-lock --no-audit --no-fund', test: 'npm test' }
+  );
+});
+
 test('detectTestCommand prefers npm test, make test, Go and Cargo over Maven and Gradle', (t) => {
   const npm = repoDir(t, { 'pom.xml': '<project/>\n', 'package.json': pkg({ test: 'node --test' }) });
   assert.deepEqual(detectTestCommand(npm), { install: null, test: 'npm test' });
@@ -608,10 +654,15 @@ test('detectTestCommand does not block on a FIFO or device planted as a makefile
   // Opening the FIFO or reading /dev/zero would hang (or exhaust memory) here
   assert.deepEqual(detectTestCommand(dir), { install: null, test: 'cargo test' });
 
-  // The Deno config is read for its tasks the same way
+  // A device is not a Deno config at all, so it is neither read nor detected
   const deno = repoDir(t);
   fs.symlinkSync('/dev/zero', path.join(deno, 'deno.json'));
-  assert.deepEqual(detectTestCommand(deno), { install: null, test: 'deno test' });
+  assert.equal(detectTestCommand(deno), null);
+
+  // It does not shadow a real deno.jsonc either
+  const jsonc = repoDir(t, { 'deno.jsonc': JSON.stringify({ tasks: { test: 'deno test -A' } }) });
+  fs.symlinkSync('/dev/zero', path.join(jsonc, 'deno.json'));
+  assert.deepEqual(detectTestCommand(jsonc), { install: null, test: 'deno task test' });
 });
 
 test('runTestCommand reports exit code and output', async (t) => {

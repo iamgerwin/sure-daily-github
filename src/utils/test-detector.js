@@ -18,6 +18,19 @@ function readRegularFile(filePath) {
   }
 }
 
+// Whether dir/file is a regular file (after following symlinks). Manifests,
+// lockfiles and wrappers only count as one: a directory named go.mod or
+// package-lock.json in PR code is not a build file, and taking it for one
+// would run a command (`go test`, `npm ci`) that fails on it and blocks the
+// gate instead of falling through to the next detector.
+const isFile = (dir, file) => {
+  try {
+    return fs.statSync(path.join(dir, file)).isFile();
+  } catch (_) {
+    return false;
+  }
+};
+
 function readJson(dir, file, { stripBom = false } = {}) {
   const text = readRegularFile(path.join(dir, file));
   if (text === null) return null;
@@ -105,7 +118,7 @@ function declaresDependencies(pkg) {
 
 // The first lockfile entry found, or undefined
 function findLockfile(dir) {
-  return LOCKFILE_INSTALLS.find(([file]) => fs.existsSync(path.join(dir, file)));
+  return LOCKFILE_INSTALLS.find(([file]) => isFile(dir, file));
 }
 
 function lockfileInstall(dir) {
@@ -137,18 +150,10 @@ const JVM_BUILDS = [
   }
 ];
 
-const isFile = (dir, file) => {
-  try {
-    return fs.statSync(path.join(dir, file)).isFile();
-  } catch (_) {
-    return false;
-  }
-};
-
 function nativeTestCommand(dir) {
-  const native = NATIVE_TEST_COMMANDS.find(([file]) => fs.existsSync(path.join(dir, file)))?.[1];
+  const native = NATIVE_TEST_COMMANDS.find(([file]) => isFile(dir, file))?.[1];
   if (native) return native;
-  const build = JVM_BUILDS.find(({ manifests }) => manifests.some(file => fs.existsSync(path.join(dir, file))));
+  const build = JVM_BUILDS.find(({ manifests }) => manifests.some(file => isFile(dir, file)));
   if (!build) return null;
   return isFile(dir, build.wrapper) ? `sh ./${build.wrapper} ${build.args}` : `${build.tool} ${build.args}`;
 }
@@ -161,7 +166,7 @@ function nativeTestCommand(dir) {
 const DENO_CONFIG_FILES = ['deno.json', 'deno.jsonc'];
 
 function denoTestCommand(dir) {
-  const name = DENO_CONFIG_FILES.find(file => fs.existsSync(path.join(dir, file)));
+  const name = DENO_CONFIG_FILES.find(file => isFile(dir, file));
   if (!name) return null;
   const task = readJson(dir, name)?.tasks?.test;
   // A task is a command string, or (Deno 2) an object with a command and/or
