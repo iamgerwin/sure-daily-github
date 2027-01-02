@@ -305,6 +305,20 @@ test('verify-status reads SDG_HEARTBEAT_FILE from the app .env when the environm
   assert.doesNotMatch(output, /No scheduler heartbeat/);
 });
 
+test('verify-status strips backtick quotes from a .env value, as dotenv does', (t) => {
+  const appDir = makeAppDir();
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+
+  fs.mkdirSync(path.join(appDir, 'run'));
+  fs.writeFileSync(path.join(appDir, 'run/tick.json'), JSON.stringify({ lastTickAt: '2026-11-04T02:00:00.000Z', pid: 1 }));
+  fs.writeFileSync(path.join(appDir, '.env'), 'GITHUB_TOKEN=ghp_x\nSDG_HEARTBEAT_FILE=`run/tick.json`\n');
+
+  const output = run(appDir);
+
+  assert.match(output, /Last tick: 2026-11-04T02:00:00\.000Z/);
+  assert.doesNotMatch(output, /No scheduler heartbeat/);
+});
+
 test('verify-status prefers SDG_HEARTBEAT_FILE from the environment over .env', (t) => {
   const appDir = makeAppDir();
   t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));

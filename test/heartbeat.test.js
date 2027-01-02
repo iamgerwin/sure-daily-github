@@ -384,6 +384,21 @@ test('health-check reads an unquoted .env value without its comment or trailing 
   assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
 });
 
+// dotenv strips backtick quotes as it does single and double quotes, so the
+// service uses the quoted path; the script must not keep the backticks
+test('health-check strips backtick quotes from a .env value, as dotenv does', (t) => {
+  const dir = tmpDir(t);
+  const heartbeat = path.join(dir, 'elsewhere', 'tick.json');
+  const { calls, log } = runHealthCheck(t, {
+    dir,
+    heartbeat,
+    heartbeatAgeMinutes: 120,
+    dotenv: `SDG_HEARTBEAT_FILE=\`${heartbeat}\`\nHEARTBEAT_MAX_AGE_MINUTES=\`90\`\n`
+  });
+  assert.ok(calls.includes('restart sure-daily-github'), calls.join('\n'));
+  assert.match(log, /heartbeat is 120 minutes old/);
+});
+
 test('health-check resolves a relative SDG_HEARTBEAT_FILE against the app directory', (t) => {
   const dir = tmpDir(t);
   const { calls } = runHealthCheck(t, {
