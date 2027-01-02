@@ -74,13 +74,19 @@ export const CLAUDE_DISALLOWED_TOOLS = [
 // engine writes there (Write and Edit reach .git/) cannot run a command
 // through the allowlisted `git commit` and `git status`. A `git commit`
 // without -m fails on the `false` editor instead of opening a planted one.
+// commit.gpgSign only changes the default: `git commit -S`, and `git log
+// --show-signature` or `log.showSignature` on a signed commit, still run the
+// signing program of the configured gpg.format, and an SSH signature without
+// user.signingKey runs gpg.ssh.defaultKeyCommand. Each is pinned to `false`,
+// so signing fails and verification reports a bad signature instead.
 // Filter and diff drivers are named per attribute, so they cannot be
-// switched off here (see docs/BABYSIT.md, Residual risk).
+// switched off here, and diff.external has no "unset" value: pinning it would
+// break every `git diff` (see docs/BABYSIT.md, Residual risk).
 export const ENGINE_ENV_LOCKDOWN = {
   GIT_CONFIG_GLOBAL: os.devNull,
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_TERMINAL_PROMPT: '0',
-  GIT_CONFIG_COUNT: '8',
+  GIT_CONFIG_COUNT: '13',
   GIT_CONFIG_KEY_0: 'credential.helper',
   GIT_CONFIG_VALUE_0: '',
   GIT_CONFIG_KEY_1: 'protocol.ext.allow',
@@ -97,6 +103,16 @@ export const ENGINE_ENV_LOCKDOWN = {
   GIT_CONFIG_VALUE_6: 'false',
   GIT_CONFIG_KEY_7: 'core.editor',
   GIT_CONFIG_VALUE_7: 'false',
+  GIT_CONFIG_KEY_8: 'gpg.program',
+  GIT_CONFIG_VALUE_8: 'false',
+  GIT_CONFIG_KEY_9: 'gpg.openpgp.program',
+  GIT_CONFIG_VALUE_9: 'false',
+  GIT_CONFIG_KEY_10: 'gpg.x509.program',
+  GIT_CONFIG_VALUE_10: 'false',
+  GIT_CONFIG_KEY_11: 'gpg.ssh.program',
+  GIT_CONFIG_VALUE_11: 'false',
+  GIT_CONFIG_KEY_12: 'gpg.ssh.defaultKeyCommand',
+  GIT_CONFIG_VALUE_12: 'false',
   GIT_SSH_COMMAND: 'false',
   GH_CONFIG_DIR: os.devNull
 };
