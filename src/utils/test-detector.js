@@ -58,6 +58,21 @@ const MAKE_TEST_RULE = /^(?:[^\s:#=]+[ \t]+)*test(?:[ \t]+[^\s:#=]+)*[ \t]*::?(?
 // the recipe always run; prerequisites are still built as usual.
 export const MAKE_TEST_COMMAND = "make --eval='.PHONY: test' test";
 
+// A target-specific variable (`test: FOO = 1`, `test: export CFLAGS += -g`,
+// `test: private X := 1`) reads like a rule but gives make no recipe: with
+// the target forced phony, `make test` prints "Nothing to be done" and exits
+// 0, so the gate would pass without running a test. Only a line whose text
+// after the colon is not such an assignment counts as a test rule.
+const MAKE_TEST_RULE_LINES = new RegExp(`${MAKE_TEST_RULE.source}(.*)$`, 'gm');
+const MAKE_TARGET_VARIABLE = /^[ \t]*(?:(?:export|override|private|unexport)[ \t]+)*[^\s:#=;]+[ \t]*(?::{1,3}|[+?!])?=/;
+
+function hasMakeTestRule(text) {
+  for (const match of text.matchAll(MAKE_TEST_RULE_LINES)) {
+    if (!MAKE_TARGET_VARIABLE.test(match[1])) return true;
+  }
+  return false;
+}
+
 function hasMakeTestTarget(dir) {
   // make reads only the first of these that exists, so a test target in a
   // later one is never reachable by `make test`
@@ -67,7 +82,7 @@ function hasMakeTestTarget(dir) {
   // stops make itself ("Is a directory. Stop."), so there is no reachable test
   // target, and throwing here would end the attempt as an error instead
   const text = readRegularFile(path.join(dir, name));
-  return text !== null && MAKE_TEST_RULE.test(text);
+  return text !== null && hasMakeTestRule(text);
 }
 
 // The first lockfile found picks the install command, so npm keeps precedence

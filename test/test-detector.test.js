@@ -203,6 +203,31 @@ test('detectTestCommand ignores test variables, prerequisites, and similar names
   }
 });
 
+test('detectTestCommand does not take a target-specific test variable for a test rule', (t) => {
+  // make runs no recipe for these, so the phony `make test` exits 0 having run nothing
+  const variables = [
+    'test: FOO = 1', 'test: FOO=1', 'test: CFLAGS += -g', 'test: X := 1', 'test: X ::= 1', 'test: X :::= 1',
+    'test: X ?= 1', 'test: X != echo 1', 'test: export FOO = 1', 'test: override X = 1',
+    'test: private X := 1', 'test: export private X = 1', 'unit test: X = 1', 'test:FOO=1\r'
+  ];
+  for (const line of variables) {
+    const dir = repoDir(t, { Makefile: `build:\n\tcc x.c\n\n${line}\n` });
+    assert.equal(detectTestCommand(dir), null, line);
+  }
+
+  // A real rule still counts alongside a variable line, in either order
+  for (const makefile of ['test: FOO = 1\ntest:\n\t./run\n', 'test: build\n\t./run\ntest: export FOO = 1\n']) {
+    const dir = repoDir(t, { Makefile: makefile });
+    assert.deepEqual(detectTestCommand(dir), { install: null, test: MAKE_TEST_COMMAND }, makefile);
+  }
+
+  // Rules whose prerequisites, recipe or comment merely contain `=` are rules
+  for (const line of ['test: build lint', 'test: ; FOO=1 ./run', 'test: ;x=1 ./run', 'test: build # x = 1', 'test: export']) {
+    const dir = repoDir(t, { Makefile: `${line}\n` });
+    assert.deepEqual(detectTestCommand(dir), { install: null, test: MAKE_TEST_COMMAND }, line);
+  }
+});
+
 test('detectTestCommand reads only the makefile that make itself would use', (t) => {
   const shadowed = repoDir(t, { GNUmakefile: 'build:\n\tcc x.c\n', Makefile: 'test:\n\t./run\n' });
   assert.equal(detectTestCommand(shadowed), null);
