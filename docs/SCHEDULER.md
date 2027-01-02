@@ -13,7 +13,7 @@ schedule:
   timezone: "Asia/Manila" # Your timezone
 ```
 
-`cron` takes the standard 5 fields (minute, hour, day of month, month, day of week). A 6-field expression is also accepted, with a leading seconds field, but that field must be a single number (e.g. `30 */15 * * * *`): every execution makes GitHub API calls, so `validate` and `start` reject a seconds field such as `*` or `*/10` that would run several times a minute. More than 6 fields is rejected too, since the scheduler would silently ignore the extra fields (a trailing year included).
+`cron` takes the standard 5 fields (minute, hour, day of month, month, day of week). A 6-field expression is also accepted, with a leading seconds field, but that field must be a single number (e.g. `30 */15 * * * *`): every execution makes GitHub API calls, so `validate` and `start` reject a seconds field such as `*` or `*/10` that would run several times a minute. More than 6 fields is rejected too, since the scheduler would silently ignore the extra fields (a trailing year included). An expression that no calendar date can match is rejected as well, such as `0 0 30 2 *` (February never has a 30th) or `0 9 31 4,6,9,11 *`: the scheduler would start and never fire. Note that the scheduler requires the day-of-month and day-of-week fields both to match (standard cron runs when either matches), so `0 0 13 * 5` runs only on a Friday the 13th.
 
 ## Common Interval Patterns
 

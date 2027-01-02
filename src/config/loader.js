@@ -4,11 +4,15 @@ import yaml from 'js-yaml';
 import './env.js';
 import cron from 'node-cron';
 import { fileURLToPath } from 'url';
+import { createRequire } from 'module';
 import logger from '../utils/logger.js';
 import { SOURCE_HUNK_STRATEGIES } from '../core/conflict-resolver.js';
 import { MODES, DEFAULT_CAPS } from '../core/policy.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// node-cron's own expression expander (names, ranges, steps and 7 as Sunday),
+// so the date check below reads the fields exactly as the scheduler will
+const expandCron = createRequire(import.meta.url)('node-cron/src/convert-expression');
 
 function isValidTimezone(timezone) {
   if (typeof timezone !== 'string') return false;
@@ -150,6 +154,30 @@ export function cronFieldError(expression) {
     return `schedule.cron seconds field must be a single number so the scheduler runs at most once a minute, got "${fields[0]}": ${expression}`;
   }
   return null;
+}
+
+// One 400-year Gregorian cycle: every day-of-month, month and weekday
+// combination that ever occurs occurs within it
+const GREGORIAN_CYCLE_DAYS = 146097;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// node-cron accepts a day of month that its month never has (`0 0 30 2 *`,
+// `0 9 31 4,6 *`), and it requires the day-of-month and day-of-week fields
+// both to match, not either as standard cron does (`0 0 13 2 5` is only a
+// Friday the 13th in February). When no date matches, `start` succeeds but
+// the cron never fires: nothing runs and the health check keeps restarting
+// the service over a stale heartbeat. Returns the problem, or null when some
+// date matches. Expects an expression cron.validate() accepted.
+export function cronDateError(expression) {
+  const fields = expandCron(String(expression)).split(' ');
+  const [days, months, weekdays] = fields.slice(3, 6).map(field => new Set(field.split(',').map(Number)));
+  for (let i = 0; i < GREGORIAN_CYCLE_DAYS; i++) {
+    const date = new Date(Date.UTC(2000, 0, 1) + i * DAY_MS);
+    if (days.has(date.getUTCDate()) && months.has(date.getUTCMonth() + 1) && weekdays.has(date.getUTCDay())) {
+      return null;
+    }
+  }
+  return `schedule.cron never runs: no date matches its day-of-month, month and day-of-week fields together (the scheduler requires all three to match): ${expression}`;
 }
 
 // A quoted " daily-updates " would otherwise commit into a folder whose name
@@ -641,7 +669,7 @@ class ConfigLoader {
       // Otherwise `validate` passes and the scheduler only throws once `start` runs
       errors.push(`schedule.cron is not a valid cron expression: ${config.schedule.cron}`);
     } else if (config.schedule?.enabled === true) {
-      const cronError = cronFieldError(config.schedule.cron);
+      const cronError = cronFieldError(config.schedule.cron) ?? cronDateError(config.schedule.cron);
       if (cronError) errors.push(cronError);
     }
 

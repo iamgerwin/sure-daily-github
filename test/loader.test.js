@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import yaml from 'js-yaml';
-import config, { readGitHubToken, MAX_LABEL_NAME_LENGTH, MAX_ISSUE_TITLE_LENGTH, MAX_COUNT_RANGE_VALUE } from '../src/config/loader.js';
+import config, { cronDateError, readGitHubToken, MAX_LABEL_NAME_LENGTH, MAX_ISSUE_TITLE_LENGTH, MAX_COUNT_RANGE_VALUE } from '../src/config/loader.js';
 
 process.env.GITHUB_TOKEN = 'ghp_test';
 
@@ -272,6 +272,36 @@ test('validate rejects cron fields past the sixth that node-cron would ignore', 
     () => config.validate({ repositories: [baseRepo], schedule: { enabled: true, cron: '0 0 9 * * * 2027' } }),
     /schedule\.cron has 7 fields/
   );
+});
+
+test('validate rejects a schedule.cron whose day and month never occur together', () => {
+  for (const expression of ['0 0 30 2 *', '0 9 31 4,6,9,11 *', '0 0 30-31 FEB *', '30 0 9 31 JUN *']) {
+    assert.throws(
+      () => config.validate({ repositories: [baseRepo], schedule: { enabled: true, cron: expression } }),
+      /schedule\.cron never runs: no date matches its day-of-month, month and day-of-week fields/,
+      `${JSON.stringify(expression)} should be rejected`
+    );
+  }
+});
+
+test('validate accepts rare but reachable cron dates and ignores dates when the schedule is disabled', () => {
+  // Feb 29, Feb 29 on a Monday (node-cron requires day and weekday both),
+  // a 31st in a mixed month list, Friday the 13th and Sunday written as 7
+  for (const expression of ['0 0 29 2 *', '0 0 29 2 1', '0 0 31 2-4 *', '0 0 13 * 5', '0 0 * * 7', '0 0 31 * *']) {
+    const cfg = config.validate({ repositories: [baseRepo], schedule: { enabled: true, cron: expression } });
+    assert.equal(cfg.schedule.cron, expression);
+  }
+  const cfg = config.validate({ repositories: [baseRepo], schedule: { enabled: false, cron: '0 0 30 2 *' } });
+  assert.equal(cfg.schedule.enabled, false);
+});
+
+test('cronDateError reads the fields as node-cron does', () => {
+  assert.equal(cronDateError('*/3 * * * *'), null);
+  assert.equal(cronDateError('0 0 9 * * 1-5'), null);
+  // Day 31 only in months that never have one
+  assert.match(cronDateError('0 0 31 apr,jun *'), /never runs/);
+  // A Sunday the 31st in February cannot happen even with a weekday restriction
+  assert.match(cronDateError('0 0 31 2 0'), /never runs/);
 });
 
 test('validate accepts a 6-field cron with a fixed second and ignores field shape when the schedule is disabled', () => {
