@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
-import { runGit, gitAuthEnv, scrubEnv, formatDuration } from '../src/utils/git.js';
+import { runGit, gitAuthEnv, scrubEnv, formatDuration, gitSubcommand } from '../src/utils/git.js';
 
 test('gitAuthEnv passes the token as a GitHub-scoped header, not in plain text', () => {
   const env = gitAuthEnv('ghp_secret');
@@ -217,4 +217,41 @@ test('runGit keeps the original error for a git that cannot be started', async (
       return true;
     }
   );
+});
+
+test('gitSubcommand skips the value of git options that take a separate argument', () => {
+  assert.equal(gitSubcommand(['-c', 'core.pager=cat', 'fetch']), 'fetch');
+  assert.equal(gitSubcommand(['-C', '/tmp/repo', 'status']), 'status');
+  assert.equal(gitSubcommand(['--git-dir', '/tmp/x.git', 'fetch', 'origin']), 'fetch');
+  assert.equal(gitSubcommand(['--work-tree', 'checkout', 'merge', 'origin/main']), 'merge');
+  assert.equal(gitSubcommand(['--namespace', 'ns', 'push']), 'push');
+  assert.equal(gitSubcommand(['--config-env', 'http.extraheader=AUTH', 'fetch']), 'fetch');
+  assert.equal(gitSubcommand(['--attr-source', 'HEAD', 'diff']), 'diff');
+});
+
+test('gitSubcommand reads the joined --option=value form as one argument', () => {
+  assert.equal(gitSubcommand(['--git-dir=/tmp/x.git', '--no-pager', 'log']), 'log');
+  assert.equal(gitSubcommand(['--work-tree=/tmp/w', 'status']), 'status');
+});
+
+test('gitSubcommand returns null when only options are given', () => {
+  assert.equal(gitSubcommand(['--version']), null);
+  assert.equal(gitSubcommand(['--git-dir', '/tmp/x.git']), null);
+  assert.equal(gitSubcommand([]), null);
+});
+
+test('runGit names the subcommand, not the --git-dir value, when git is killed', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdg-git-gitdir-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'git'), '#!/bin/sh\nkill -KILL $$\n', { mode: 0o755 });
+    await assert.rejects(
+      runGit(['--git-dir', '/tmp/x.git', 'fetch', 'origin'], {
+        cwd: dir,
+        baseEnv: { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}` }
+      }),
+      { message: 'git fetch was killed by SIGKILL', signal: 'SIGKILL' }
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

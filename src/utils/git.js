@@ -25,17 +25,26 @@ export function formatDuration(ms) {
 // kill) only as "Command failed: git <args>", which reads like an ordinary git
 // error. Name what stopped it, so a stalled fetch or push is recognizable in
 // the fix-conflicts and babysit results. The original error is the cause.
-// The subcommand after git's own options (`-c key=value`, `-C dir`, `--no-pager`)
-function subcommand(args) {
+// git's own options that may take their value as the next argument
+// (`--git-dir <path>` as well as `--git-dir=<path>`). Without skipping that
+// value, a failure would be named after it: "git /tmp/x.git timed out".
+const OPTIONS_WITH_VALUE = new Set([
+  '-c', '-C', '--git-dir', '--work-tree', '--namespace', '--config-env', '--attr-source', '--super-prefix'
+]);
+
+// The subcommand after git's own options (`-c key=value`, `-C dir`,
+// `--git-dir <path>`, `--no-pager`), or null when there is none
+export function gitSubcommand(args) {
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === '-c' || args[i] === '-C') i++;
-    else if (!String(args[i]).startsWith('-')) return args[i];
+    const arg = String(args[i]);
+    if (OPTIONS_WITH_VALUE.has(arg)) i++;
+    else if (!arg.startsWith('-')) return args[i];
   }
   return null;
 }
 
 function describeFailure(error, args, timeoutMs, stderr) {
-  const name = subcommand(args);
+  const name = gitSubcommand(args);
   const command = name ? `git ${name}` : 'git';
   let message = null;
   if (error.killed && timeoutMs > 0) {
