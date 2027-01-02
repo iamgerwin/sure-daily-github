@@ -12,6 +12,7 @@ import config, { PR_MAINT_MODES, defaultConfigPath, readGitHubToken } from './co
 import { getTemplateDateParts, formatNextIssueTime } from './utils/template-date.js';
 import logger from './utils/logger.js';
 import { ignoredSelectionSettings } from './utils/randomizer.js';
+import { ignoredEnvSettings } from './config/env-settings.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -442,6 +443,11 @@ program
       // silently skip the intended repository (or fix a denylisted one)
       for (const { field, entry } of unmatchedGateEntries(cfg.repositories, cfg.conflictFixer)) {
         console.log(`   ⚠️  conflictFixer.${field} entry "${entry}" matches no configured repository`);
+      }
+
+      // Environment typos are otherwise only warned about in a later run's log
+      for (const message of ignoredEnvSettings()) {
+        console.log(`   ⚠️  ${message}`);
       }
     } catch (error) {
       console.error(`❌ ${validationFailureMessage(error)}`);

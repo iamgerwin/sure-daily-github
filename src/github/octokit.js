@@ -52,20 +52,26 @@ function reportRetriesValue(raw, message) {
   logger.warn(message, { value: raw });
 }
 
-export function getRequestRetries() {
-  const raw = process.env.GITHUB_REQUEST_RETRIES;
+// The retry count a GITHUB_REQUEST_RETRIES value gives, and the warning for a
+// value that is ignored or capped (null otherwise). Shared with `validate`.
+export function readRequestRetries(raw = process.env.GITHUB_REQUEST_RETRIES) {
   const text = String(raw ?? '').trim();
-  if (text === '') return DEFAULT_REQUEST_RETRIES;
+  if (text === '') return { retries: DEFAULT_REQUEST_RETRIES, problem: null };
   const value = Number(text);
   if (!/^\d+$/.test(text) || !Number.isSafeInteger(value)) {
-    reportRetriesValue(raw, `Ignoring GITHUB_REQUEST_RETRIES (expected a whole number); using ${DEFAULT_REQUEST_RETRIES}`);
-    return DEFAULT_REQUEST_RETRIES;
+    return { retries: DEFAULT_REQUEST_RETRIES, problem: `Ignoring GITHUB_REQUEST_RETRIES (expected a whole number); using ${DEFAULT_REQUEST_RETRIES}` };
   }
   if (value > MAX_REQUEST_RETRIES) {
-    reportRetriesValue(raw, `Capping GITHUB_REQUEST_RETRIES at ${MAX_REQUEST_RETRIES}`);
-    return MAX_REQUEST_RETRIES;
+    return { retries: MAX_REQUEST_RETRIES, problem: `Capping GITHUB_REQUEST_RETRIES at ${MAX_REQUEST_RETRIES}` };
   }
-  return value;
+  return { retries: value, problem: null };
+}
+
+export function getRequestRetries() {
+  const raw = process.env.GITHUB_REQUEST_RETRIES;
+  const { retries, problem } = readRequestRetries(raw);
+  if (problem) reportRetriesValue(raw, problem);
+  return retries;
 }
 
 // A secondary (abuse) limit may arrive as a 403 without any rate limit

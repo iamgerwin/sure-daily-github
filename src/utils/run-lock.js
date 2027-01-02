@@ -45,12 +45,19 @@ function lockFilePath() {
 // lock refresh re-reading it does not repeat the warning.
 let warnedStaleValue;
 
+// The stale age a value names in whole milliseconds, or null when it names none
+function parseStaleMs(raw) {
+  const text = String(raw ?? '').trim();
+  const ms = Number(text);
+  return /^[0-9]+$/.test(text) && Number.isSafeInteger(ms) && ms > 0 ? ms : null;
+}
+
 export function staleMs(...args) {
   const fromEnv = args.length === 0;
   const raw = fromEnv ? process.env.SDG_RUN_LOCK_STALE_MS : args[0];
   const text = String(raw ?? '').trim();
-  const ms = Number(text);
-  const valid = /^[0-9]+$/.test(text) && Number.isSafeInteger(ms) && ms > 0;
+  const ms = parseStaleMs(raw);
+  const valid = ms !== null;
   if (fromEnv && (valid || text === '')) warnedStaleValue = undefined;
   if (valid) return ms;
   if (fromEnv && text !== '' && warnedStaleValue !== raw) {
@@ -58,6 +65,12 @@ export function staleMs(...args) {
     logger.warn('Ignoring SDG_RUN_LOCK_STALE_MS (expected a positive whole number of milliseconds); using the 2-hour default', { value: raw });
   }
   return DEFAULT_STALE_MS;
+}
+
+// The raw SDG_RUN_LOCK_STALE_MS when it is set but staleMs ignores it, so
+// `validate` can report it without going through the logger; else null
+export function invalidStaleMs(raw = process.env.SDG_RUN_LOCK_STALE_MS) {
+  return String(raw ?? '').trim() === '' || parseStaleMs(raw) !== null ? null : raw;
 }
 
 // Contents of each lock this process currently holds, by path. A lock naming
